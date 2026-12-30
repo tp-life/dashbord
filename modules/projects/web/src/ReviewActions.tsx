@@ -1,0 +1,213 @@
+/** 平台评审编辑器。页面内保留未发评论和不确定回执，禁止将正文、票据或账号写入浏览器持久存储。 */
+import { useRef, useState } from 'react'
+import { CurrentReviewRules, ReviewLines, ReviewRules } from './ReviewContext'
+import { Dialog, Notice } from './runtime'
+import { collabApi, type RemotePR, type ReviewAction, type ReviewAnchor, type ReviewIntent, type ReviewPreview, type ReviewReceipt } from './api'
+
+const labels: Record<ReviewAction, string> = { comment: '发表评论', inline: '行内评论', approve: '批准', merge: '合并', close: '关闭请求' }
+type Props = {
+  project: string
+  target: RemotePR
+  latest?: RemotePR
+  actions: ReviewAction[]
+  showPolicy: boolean
+  dismiss: () => void
+  refresh: () => void
+  done: (message: string) => void
+}
+type Confirmation = { preview: ReviewPreview; intent: ReviewIntent }
+
+/** 按项目 project、已选请求 target、列表快照 latest 和平台能力 actions 渲染操作窗口，返回 React 元素。
+ * showPolicy 指示是否展示平台规则，dismiss、refresh、done 分别用于关闭、刷新和完成通知。读取失败保留原文，确认断线后禁止自动重发。
+ */
+export function ReviewActions({ project, target, latest, actions, showPolicy, dismiss, refresh, done }: Props) {
+  const [subject, setSubject] = useState(target)
+  const [anchor, setAnchor] = useState<ReviewAnchor>()
+  // 选行和已加载页面的核对结果分开保存。退出预览后，只有重读的页面仍含原坐标才允许再次预览。
+  const [verified, setVerified] = useState<ReviewAnchor>()
+  const [previous, setPrevious] = useState<ReviewAnchor>()
+  const [revision, setRevision] = useState(0)
+  const [discard, setDiscard] = useState(false)
+  const [action, setAction] = useState<ReviewAction>('comment')
+  const [body, setBody] = useState('')
+  const [plan, setPlan] = useState<Confirmation>()
+  const [receipt, setReceipt] = useState<ReviewReceipt>()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const lock = useRef(false)
+  const pr = plan?.preview
+  const pending = !!receipt && receipt.outcome !== 'rejected'
+  const changed = !!latest && (latest.head_sha !== subject.head_sha || latest.target_branch !== subject.target_branch ||
+    latest.source_branch !== subject.source_branch || latest.state !== subject.state || latest.draft !== subject.draft)
+  const commenting = action === 'comment' || action === 'inline'
+  const missing = (commenting && !body.trim()) || (action === 'inline' && (!anchor || (!pr && verified !== anchor)))
+  const supported = actions.includes(action) && subject.state === 'open' && !!subject.head_sha && !!subject.source_key && !!subject.object_id
+
+  /** 按 next（用户点选的坐标，空值表示过期）变更定位，无返回值。旧行只用于高亮，不能复用其批准。 */
+  function locate(next?: ReviewAnchor) {
+    if (lock.current || (next && next === anchor)) return
+    if (!next && anchor) setPrevious(anchor)
+    setVerified(undefined)
+    setAnchor(next)
+    setPlan(undefined)
+    setError('')
+  }
+
+  /** 无参刷新列表及评审上下文，无返回值。仅在可编辑时触发，失效后必须重新选择行及预览。 */
+  function reload() {
+    if (lock.current || pending) return
+    locate(undefined)
+    setRevision(value => value + 1)
+    refresh()
+  }
+
+  /** 无参关闭请求，无返回值。误触遮罩和退出键时不能静默丢弃未提交的文字或未核对的回执。 */
+  function close() {
+    if (lock.current || pending) return
+    if (body) {
+      setDiscard(true)
+      return
+    }
+    dismiss()
+  }
+
+  /** 传入 next（更新的同一对象，可选），清除旧确认且保留草稿，无返回值。版本变化时要求重新选择审批动作。 */
+  function edit(next?: RemotePR) {
+    if (lock.current) return
+    setError('')
+    setDiscard(false)
+    setReceipt(undefined)
+    setPlan(undefined)
+    if (anchor) setPrevious(anchor)
+    if (next) {
+      locate(undefined)
+      setSubject(next)
+      if (action !== 'inline') setAction('comment')
+    }
+  }
+
+  /** 接收 step（预览、确认或只读查询），返回 Promise<void>。本地互斥在首个异步调用前生效。
+   * 请求失败保留正文。提交一旦发出，只能查询原批准，直至得到终态或用户亲自到平台核实。
+   */
+  async function submit(step: 'preview' | 'confirm' | 'receipt') {
+    if (lock.current || (step !== 'receipt' && (changed || !supported || pending || missing))) return
+    lock.current = true
+    setBusy(true)
+    setError('')
+    try {
+      if (step === 'preview') {
+        const intent: ReviewIntent = {
+          source_key: subject.source_key!, object_id: subject.object_id!, head_sha: subject.head_sha!,
+          action, body: commenting ? body : '', anchor: action === 'inline' ? anchor : undefined,
+        }
+        const preview = await collabApi.previewReview(project, subject.number, intent)
+        setPlan({ preview, intent })
+        return
+      }
+      if (!plan) return
+      const result = step === 'receipt'
+        ? await collabApi.reviewReceipt(project, subject.number, plan.preview.ticket)
+        : await collabApi.confirmReview(project, subject.number, plan.intent, plan.preview.ticket)
+      if (result.outcome === 'done') {
+        done(labels[plan.intent.action] + '成功 · #' + subject.number)
+      } else if (result.outcome === 'rejected') {
+        if (anchor) {
+          setPrevious(anchor)
+          setAnchor(undefined)
+          setRevision(value => value + 1)
+        }
+        setError(result.message)
+        setPlan(undefined)
+        setReceipt(undefined)
+        refresh()
+      } else {
+        setReceipt(result)
+      }
+    } catch (cause) {
+      // 即使源提交未变，目标分支或差异版本也可能已经变化。旧位置只可用于提示候选。
+      if (step === 'preview' && anchor) {
+        setPrevious(anchor)
+        setAnchor(undefined)
+        setRevision(value => value + 1)
+      }
+      if (step !== 'preview') setReceipt({ outcome: 'unknown', message: '未收到确定回执，请查询或在平台核对，请勿重发。' })
+      setError(cause instanceof Error ? cause.message : '请求失败，草稿已保留')
+    } finally {
+      setBusy(false)
+      lock.current = false
+    }
+  }
+
+  return (
+    <Dialog
+      title={'评审 #' + subject.number}
+      description={pr?.title || subject.title}
+      onClose={close}
+      footer={<>
+        {discard ? <>
+          <button type="button" className="ui-btn" onClick={() => setDiscard(false)}>继续编辑</button>
+          <button type="button" className="ui-btn text-tone-error" onClick={dismiss}>确认放弃草稿</button>
+        </> : pending ? <>
+          <button type="button" className="ui-btn" disabled={busy || receipt?.outcome === 'running'} onClick={dismiss}>已在平台核对，退出</button>
+          <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={() => void submit('receipt')}>查询回执</button>
+        </> : <>
+          <button type="button" className="ui-btn" disabled={busy} onClick={() => pr ? edit() : close()}>{pr ? '返回修改' : body ? '放弃草稿' : '取消'}</button>
+          <button type="button" className="ui-btn ui-btn-primary"
+            disabled={busy || changed || !supported || missing}
+            onClick={() => void submit(pr ? 'confirm' : 'preview')}>
+            {busy ? '处理中…' : pr ? '确认' + labels[action] : '核对并预览'}
+          </button>
+        </>}
+      </>}
+    >
+      <div className="min-w-0 space-y-3 break-words text-[13px] [overflow-wrap:anywhere]">
+        <div className="flex flex-wrap items-center gap-3">
+          {subject.web_url && <a href={subject.web_url} target="_blank" rel="noreferrer" className="underline">在平台核对 #{subject.number} ↗</a>}
+          {!pending && <button type="button" className="ui-btn ui-btn-ghost" disabled={busy} onClick={reload}>刷新列表</button>}
+        </div>
+        {changed && latest && !pending && <Notice tone="warn">
+          已过期。原提交 {subject.head_sha?.slice(0, 12)}，当前 {latest.head_sha?.slice(0, 12)} · {latest.source_branch} → {latest.target_branch}。
+          {latest.state === 'open' && <button type="button" disabled={busy} className="underline" onClick={() => edit(latest)}>保留评论并重新核对</button>}
+        </Notice>}
+        {pr ? <>
+          <div className="space-y-1 rounded border p-3">
+            <div>{pr.provider} · {pr.account}（@{pr.login}）</div>
+            <div className="break-all">{pr.instance} · {pr.repo} #{subject.number}</div>
+            <div>来源 {pr.source_branch} <code className="break-all">{pr.head_sha}</code></div>
+            <div>目标 {pr.target_branch} <code className="break-all">{pr.base_sha}</code></div>
+            <strong className="block">{labels[action]}{pr.draft && ' · 草稿'}</strong>
+            {pr.line?.anchor && <div>
+              <p className="break-all">{pr.line.anchor.path} · {pr.line.anchor.side === 'LEFT' ? '旧' : '新'}第 {pr.line.anchor.line} 行</p>
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all">{pr.line.kind}{pr.line.text}</pre>
+              {pr.line.no_lf && <p className="text-tone-warn">文件末尾无换行</p>}
+            </div>}
+            {plan?.intent.body && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words">{plan.intent.body}</pre>}
+          </div>
+          {pr.policy && <ReviewRules policy={pr.policy} />}
+          {action === 'merge' && <Notice tone="warn">确认后立即请求平台合并到 {pr.target_branch}，不强制跳过检查。</Notice>}
+          {(action === 'close' || action === 'comment') && <p className="text-muted">此操作作用于整个请求。提交前会再次读取版本，平台写入期间仍可能有新的推送。</p>}
+        </> : <>
+          {showPolicy && !changed && <CurrentReviewRules key={revision} project={project} subject={subject} />}
+          <div>{subject.source_branch} → {subject.target_branch} · <code>{subject.head_sha?.slice(0, 12)}</code></div>
+          <div className="flex flex-wrap gap-2">
+            {actions.map(key => <button type="button" key={key} aria-pressed={action === key}
+              className={action === key ? 'ui-btn ui-btn-primary' : 'ui-btn'}
+              disabled={busy || (key !== 'comment' && key !== 'inline' && !!body) || (subject.draft && (key === 'merge' || key === 'approve'))}
+              onClick={() => { if (action !== key) locate(undefined); setAction(key) }}>{labels[key]}</button>)}
+          </div>
+          {action === 'inline' && !changed && <ReviewLines key={String(revision) + ':' + subject.head_sha}
+            project={project} subject={subject} previous={previous} selected={anchor} disabled={busy} select={locate} verified={setVerified} />}
+          {commenting && <>
+            <textarea className="ui-input min-h-32 w-full max-w-full text-base sm:text-[13px]" aria-label="评论正文" value={body} disabled={busy}
+              onChange={event => setBody(event.target.value)} placeholder="写下对这次变更的意见…" />
+            <p className="text-muted">草稿仅保留在当前窗口。请先处理评论，再批准、合并或关闭。</p>
+          </>}
+        </>}
+        {!supported && !pending && <Notice tone="warn">缺少平台能力、凭据或提交版本，请在平台处理。</Notice>}
+        {discard && <Notice tone="warn">退出会丢失未发送的评论。</Notice>}
+        {receipt && <Notice tone="warn">{receipt.message}</Notice>}
+        {error && <Notice tone="error">{error}</Notice>}
+      </div>
+    </Dialog>
+  )
+}

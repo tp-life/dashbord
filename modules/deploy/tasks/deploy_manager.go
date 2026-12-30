@@ -1,3 +1,4 @@
+// 部署任务管理器保留当前进程的执行现场，持久化回执独立于可清理的任务日志。
 package tasks
 
 import (
@@ -5,16 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/tp-life/workbench/events"
 
 	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/deploy/domain/delivery"
 	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/records"
+	"dashbord/modules/deploy/targetguard"
 	"dashbord/modules/hostkit/model"
 )
 
@@ -36,7 +37,10 @@ type DeployInstanceState struct {
 	Message string `json:"message,omitempty"`
 }
 
+// DeployTaskSnapshot 是任务实时状态或已归档的最小回执，归档结果不能取消或重启。
 type DeployTaskSnapshot struct {
+	Replayed       bool                           `json:"replayed,omitempty"`
+	ReceiptOnly    bool                           `json:"receipt_only,omitempty"`
 	ID             string                         `json:"id"`
 	Kind           string                         `json:"kind"` // single | batch
 	ProjectID      string                         `json:"project_id"`
@@ -45,7 +49,7 @@ type DeployTaskSnapshot struct {
 	DeploymentIDs  []string                       `json:"deployment_ids,omitempty"`
 	Title          string                         `json:"title"`
 	Action         string                         `json:"action"` // deploy | rollback | config_sync
-	Status         string                         `json:"status"` // running | success | error | cancelled
+	Status         string                         `json:"status"` // running | success | error | cancelled | unverified
 	Summary        string                         `json:"summary,omitempty"`
 	Error          string                         `json:"error,omitempty"`
 	InstanceStatus map[string]DeployInstanceState `json:"instance_status,omitempty"`
@@ -64,28 +68,51 @@ type DeployTaskEvent struct {
 	Message      string               `json:"message,omitempty"`
 }
 
+// DeployTaskRequest 描述当前交付意图，ExpectedVersions 只用于本次执行，绝不进入任务历史或备份。
 type DeployTaskRequest struct {
-	Kind             string   `json:"kind"` // single | batch
-	DeploymentID     string   `json:"deployment_id"`
-	ProjectID        string   `json:"project_id"`
-	DeploymentIDs    []string `json:"deployment_ids"`
-	Mode             string   `json:"mode"`     // deploy | rollback
-	Action           string   `json:"action"`   // deploy | config_sync
-	Strategy         string   `json:"strategy"` // rolling | parallel
-	StopOnError      bool     `json:"stop_on_error"`
-	ArtifactID       string   `json:"artifact_id"`
-	BuildNow         bool     `json:"build_now"`
-	SkipBuild        bool     `json:"skip_build"`
-	Incremental      bool     `json:"incremental"`
-	OverridePath     string   `json:"override_path"`
-	OverrideConfigs  []string `json:"override_configs"`
-	FillMissingPaths []string `json:"fill_missing_paths"`
-	ReinitPaths      []string `json:"reinit_paths"`
-	TargetVersion    string   `json:"target_version"`
-	Notes            string   `json:"notes"`
+	// RequestID 由一次用户确认生成，digest 只由本机计算，拒绝从客户端接收预计算摘要。
+	RequestID string `json:"request_id,omitempty"`
+	// 可选运行编号仅代表核对意图，平台、仓库、提交与是否成功一律从项目所有者读取。
+	CIRun string `json:"ci_run,omitempty"`
+	// 时间只表达用户选择。授权及运行证据仅在服务器核对一次性确认后绑定，JSON 无法传入。
+	StartAt       *time.Time `json:"start_at,omitempty"`
+	AuthorizeOnce bool       `json:"authorize_once,omitempty"`
+	scheduled     *reviewPermit
+	// 确认号只在本机进程消费，不计入历史输入摘要。级别属于用户意图，更改级别必须重新确认。
+	Level               delivery.Level `json:"level,omitempty"`
+	Confirmation        string         `json:"confirmation,omitempty"`
+	AcknowledgeWarnings bool           `json:"acknowledge_warnings,omitempty"`
+	reviewedSource      deployer.ReviewedSource
+	// 仅受理后由服务端赋值。批次间重读平台必须与同一次确认的运行完全一致。
+	ciSnapshot       delivery.CheckRun
+	approved         map[string]deployer.TargetBinding
+	digest           string
+	ExpectedVersions delivery.TargetVersions `json:"expected_versions,omitempty"`
+	Kind             string                  `json:"kind"` // single | batch
+	DeploymentID     string                  `json:"deployment_id"`
+	ProjectID        string                  `json:"project_id"`
+	DeploymentIDs    []string                `json:"deployment_ids"`
+	Mode             string                  `json:"mode"`     // deploy | rollback
+	Action           string                  `json:"action"`   // deploy | config_sync
+	Strategy         string                  `json:"strategy"` // 串行、有限并行、滚动或金丝雀
+	Rollout          *delivery.Rollout       `json:"rollout,omitempty"`
+	StopOnError      bool                    `json:"stop_on_error"`
+	ArtifactID       string                  `json:"artifact_id"`
+	BuildNow         bool                    `json:"build_now"`
+	SkipBuild        bool                    `json:"skip_build"`
+	Incremental      bool                    `json:"incremental"`
+	OverridePath     string                  `json:"override_path"`
+	OverrideConfigs  []string                `json:"override_configs"`
+	FillMissingPaths []string                `json:"fill_missing_paths"`
+	ReinitPaths      []string                `json:"reinit_paths"`
+	TargetVersion    string                  `json:"target_version"`
+	Notes            string                  `json:"notes"`
 }
 
+// deployTask 只持有当前进程中的执行状态，后台协程结束前写入终态回执。
 type deployTask struct {
+	receipts       records.DeliveryReceipts
+	digest         string
 	mu             sync.Mutex
 	id             string
 	kind           string
@@ -94,6 +121,7 @@ type deployTask struct {
 	deploymentID   string
 	deploymentIDs  []string
 	title          string
+	conditional    bool
 	action         string
 	status         string
 	summary        string
@@ -227,27 +255,36 @@ func (t *deployTask) setInstanceState(depID, status, msg string) {
 	t.mu.Unlock()
 }
 
+// finish 接收 status、summary、errMsg（string，终态、提示与错误），无返回值。
+// 当前任务只有一个完成方。先写固定状态，避免广播成功后进程退出仍然没有回执，回执失败时只提示核实。
 func (t *deployTask) finish(status, summary, errMsg string) {
 	now := time.Now().UTC()
+	if t.receipts != nil {
+		if err := t.receipts.FinishDelivery(t.id, t.digest, status, now); err != nil {
+			status = "unverified"
+			summary = "任务已结束，但终态回执保存失败。请核实发布历史，切勿重复执行"
+			errMsg = summary
+		}
+	}
 	t.mu.Lock()
+	// 构建、选包或预检阶段失败时，未启动的实例不能永久显示为排队中。
+	for id, state := range t.instanceStatus {
+		if state.Status == "queued" {
+			t.instanceStatus[id] = DeployInstanceState{Status: "skipped", Message: "任务已结束，未开始"}
+		}
+	}
 	t.status = status
 	t.summary = summary
 	t.errMsg = errMsg
 	t.finishedAt = &now
-	evType := "done"
-	if status == "error" {
-		evType = "error"
-	} else if status == "cancelled" {
-		evType = "cancelled"
-	}
+	evType := TerminalEventType(status)
 	snap := t.snapshotLocked(false)
 	t.broadcastLocked(DeployTaskEvent{
 		Type:    evType,
 		Task:    &snap,
 		Message: summary,
 	})
-	// Close every subscriber channel so listeners always observe task completion,
-	// even when the terminal event above was dropped because a buffer was full.
+	// 慢客户端可能因缓冲区已满错过终态事件。关闭通道后由订阅者主动读取最终快照。
 	for ch := range t.subs {
 		close(ch)
 	}
@@ -256,15 +293,15 @@ func (t *deployTask) finish(status, summary, errMsg string) {
 	t.publish(false)
 }
 
-// TerminalEventType maps a finished task status to the WebSocket event type.
+// TerminalEventType 接收 status（string，终态），返回实时事件名，无错误。只有明确成功才发送完成事件。
 func TerminalEventType(status string) string {
 	switch status {
-	case "error":
-		return "error"
+	case "success":
+		return "done"
 	case "cancelled":
 		return "cancelled"
 	default:
-		return "done"
+		return "error"
 	}
 }
 
@@ -277,18 +314,26 @@ func (t *deployTask) broadcastLocked(ev DeployTaskEvent) {
 	}
 }
 
-// DeployManager runs single and multi-instance deployments in detached background goroutines
-// so closing modals, switching tabs, or refreshing the browser never interrupts builds/transfers.
+// DeployManager 独立管理单项和批量交付，关闭弹窗、切换标签或刷新页面只断开观察连接。
 type DeployManager struct {
-	store    records.Records
-	deployer *deployer.Engine
-	// Events receives task lifecycle events for the task tray; nil disables them.
+	// admission 只序列化同进程的受理，跨进程是否首次执行由数据库主键决定。
+	admission sync.Mutex
+	// 恢复与发布共用受理锁，仅保护标识登记，网络调用期间不持有受理锁。
+	recovering map[string]bool
+	session    *automaticSession
+	reviews    map[string]reviewPermit
+	Checks     RunReader
+	store      records.Records
+	deployer   *deployer.Engine
+	// Events 向任务中心发布生命周期事件，未配置时跳过。
 	Events *events.Bus
 
 	mu    sync.RWMutex
 	tasks map[string]*deployTask
 }
 
+// NewDeployManager 接收 st（records.Records，本机仓储）和 eng（*deployer.Engine，执行器），返回空的运行现场，无错误。
+// 重启时不扫描或重新执行已受理任务，旧回执按需查询。
 func NewDeployManager(st records.Records, eng *deployer.Engine) *DeployManager {
 	return &DeployManager{
 		store:    st,
@@ -297,13 +342,14 @@ func NewDeployManager(st records.Records, eng *deployer.Engine) *DeployManager {
 	}
 }
 
+// Start 接收 req（DeployTaskRequest，模块内请求），返回任务快照或受理错误。
+// 内部调用没有额外的 HTTP 授权版本，但必须使用同一回执协议。
 func (m *DeployManager) Start(req DeployTaskRequest) (*DeployTaskSnapshot, error) {
-	if req.Kind == "batch" || len(req.DeploymentIDs) > 0 {
-		return m.startBatch(req)
-	}
-	return m.startSingle(req)
+	return m.StartAuthorized(context.Background(), req, nil)
 }
 
+// startSingle 接收 req（DeployTaskRequest，单项任务），返回任务快照或目标错误。
+// 启动前校验授权版本，后台执行仍要在取得实例锁后复核。
 func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot, error) {
 	if req.DeploymentID == "" {
 		return nil, errors.New("缺少部署实例 ID")
@@ -311,6 +357,9 @@ func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot,
 	dep, err := m.store.GetDeployment(req.DeploymentID)
 	if err != nil {
 		return nil, err
+	}
+	if dep.HostMissing || req.ExpectedVersions.Check(dep.ID, dep.UpdatedAt) != nil {
+		return nil, delivery.ErrTargetChanged
 	}
 	action := req.Action
 	if req.Mode == "rollback" {
@@ -324,9 +373,19 @@ func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot,
 		title += " (" + dep.InstanceName + ")"
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	parent := context.Background()
+	initial := DeployInstanceState{Status: "running"}
+	if req.Level == delivery.Conditional {
+		if req.scheduled == nil || req.scheduled.session == nil {
+			return nil, delivery.ErrAutomationUnavailable
+		}
+		parent = req.scheduled.session.ctx
+		initial = DeployInstanceState{Status: "queued", Message: "等待定时窗口，尚未执行"}
+		title = "L3 · " + req.scheduled.plan.From.Local().Format("2006-01-02 15:04 MST") + " · " + title
+	}
+	ctx, cancel := context.WithCancel(deployer.WithReviewedSource(deployer.WithConfirmation(targetguard.WithRequest(parent, req.RequestID), req.approved), req.reviewedSource))
 	task := &deployTask{
-		id:             uuid.NewString(),
+		id:             req.RequestID,
 		kind:           "single",
 		projectID:      dep.ProjectID,
 		projectName:    dep.ProjectName,
@@ -335,41 +394,58 @@ func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot,
 		title:          title,
 		action:         action,
 		status:         "running",
-		instanceStatus: map[string]DeployInstanceState{dep.ID: {Status: "running"}},
+		conditional:    req.Level == delivery.Conditional,
+		instanceStatus: map[string]DeployInstanceState{dep.ID: initial},
 		startedAt:      time.Now().UTC(),
 		cancel:         cancel,
 		subs:           make(map[chan DeployTaskEvent]struct{}),
 	}
 
-	task.bus = m.Events
-	m.mu.Lock()
-	m.tasks[task.id] = task
-	m.pruneLocked()
-	m.mu.Unlock()
+	// 尚未共享任务时复制初始状态，避免取消或订阅并发读写。未抢到受理权的候选必须释放上下文。
+	snap := task.snapshotLocked(true)
+	if prior, err := m.admit(req, task); prior != nil || err != nil {
+		cancel()
+		return prior, err
+	}
 	task.publish(true)
 
-	snap := task.snapshotLocked(true)
-
+	// 无参数的后台执行函数不返回结果，错误通过任务终态上报。只有首次占用成功才会启动。
 	go func() {
 		defer cancel()
 		onLog := func(stage, msg string) {
 			task.emitLog(dep.ID, "", stage, msg)
 		}
 		var runErr error
+		if req.Level == delivery.Conditional {
+			task.emitLog(dep.ID, "", "schedule", "已登记一次授权，计划开始于 "+req.scheduled.plan.From.Format(time.RFC3339)+"，可在任务列表中止")
+			ctx, runErr = m.awaitSchedule(ctx, req)
+			if runErr != nil {
+				if ctx.Err() != nil {
+					task.setInstanceState(dep.ID, "skipped", "授权已撤销，未开始")
+					task.finish("cancelled", "定时发布已中止，未开始", "授权已撤销")
+				} else {
+					task.setInstanceState(dep.ID, "skipped", "到时核对未通过")
+					task.finish("error", "定时发布未开始："+runErr.Error(), runErr.Error())
+				}
+				return
+			}
+			task.setInstanceState(dep.ID, "running", "正在核对目标机占用与当前版本")
+		}
 		if req.Mode == "rollback" {
-			_, runErr = m.deployer.Rollback(ctx, dep.ID, req.TargetVersion, onLog)
+			_, runErr = m.deployer.RollbackChecked(ctx, dep.ID, req.TargetVersion, dep.UpdatedAt, onLog)
 		} else {
 			_, runErr = m.deployer.Deploy(ctx, dep.ID, deployer.DeployOptions{
-				ArtifactID:       req.ArtifactID,
-				BuildNow:         req.BuildNow,
-				SkipBuild:        req.SkipBuild,
-				Incremental:      req.Incremental,
-				OverridePath:     req.OverridePath,
-				OverrideConfigs:  req.OverrideConfigs,
-				FillMissingPaths: req.FillMissingPaths,
-				ReinitPaths:      req.ReinitPaths,
-				Notes:            req.Notes,
-				Action:           req.Action,
+				ExpectedUpdatedAt: dep.UpdatedAt,
+				ArtifactID:        req.ArtifactID,
+				BuildNow:          req.BuildNow,
+				SkipBuild:         req.SkipBuild,
+				Incremental:       req.Incremental,
+				OverridePath:      req.OverridePath,
+				OverrideConfigs:   req.OverrideConfigs,
+				FillMissingPaths:  req.FillMissingPaths,
+				ReinitPaths:       req.ReinitPaths,
+				Notes:             req.Notes,
+				Action:            req.Action,
 			}, onLog)
 		}
 		if runErr != nil {
@@ -394,6 +470,18 @@ func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot,
 	return &snap, nil
 }
 
+// wavePlan 无额外参数，返回由请求中有序目标与策略派生的分批计划或输入错误。
+// 兼容旧客户端的策略字段。无论旧版是否勾选遇错即停，后续批次都必须等待上一批全部通过。
+func (req DeployTaskRequest) wavePlan() (delivery.WavePlan, error) {
+	var policy delivery.Rollout
+	if req.Rollout != nil {
+		policy = *req.Rollout
+	}
+	return delivery.PlanWaves(req.DeploymentIDs, req.Strategy, policy)
+}
+
+// startBatch 接收 req（DeployTaskRequest，批量任务），返回已接收快照或选择、目标错误。
+// 批量构建可能持续较久，每次实际交付仍需核对排队时的实例配置，不能忽略未能解析的选择。
 func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, error) {
 	if req.ProjectID == "" || len(req.DeploymentIDs) == 0 {
 		return nil, errors.New("请选择服务与至少一个部署实例")
@@ -403,6 +491,10 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 		return nil, err
 	}
 
+	plan, err := req.wavePlan()
+	if err != nil {
+		return nil, err
+	}
 	type targetItem struct {
 		dep   *deploymodel.Deployment
 		host  *deploymodel.Host
@@ -413,14 +505,22 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 	initState := make(map[string]DeployInstanceState, len(req.DeploymentIDs))
 	validIDs := make([]string, 0, len(req.DeploymentIDs))
 
+	if err := req.ExpectedVersions.Validate(req.DeploymentIDs); err != nil {
+		return nil, err
+	}
 	for _, did := range req.DeploymentIDs {
 		dep, err := m.store.GetDeployment(did)
-		if err != nil || dep.ProjectID != proj.ID {
-			continue
+		if err != nil || dep.ProjectID != proj.ID || dep.HostMissing || req.ExpectedVersions.Check(did, dep.UpdatedAt) != nil {
+			return nil, delivery.ErrTargetChanged
 		}
 		host, err := m.store.GetHost(dep.HostID)
 		if err != nil {
-			continue
+			return nil, delivery.ErrTargetChanged
+		}
+		// 批量打包会在单实例执行锁之前运行，必须先核对实际读取到的构建项目和主机。
+		binding, bindErr := deployer.BindTarget(dep, proj, host)
+		if bindErr != nil || req.approved[did] != binding {
+			return nil, delivery.ErrTargetChanged
 		}
 		lbl := host.Name
 		if dep.InstanceName != "" {
@@ -443,9 +543,9 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 		action = "deploy"
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(deployer.WithReviewedSource(deployer.WithConfirmation(targetguard.WithRequest(context.Background(), req.RequestID), req.approved), req.reviewedSource))
 	task := &deployTask{
-		id:             uuid.NewString(),
+		id:             req.RequestID,
 		kind:           "batch",
 		projectID:      proj.ID,
 		projectName:    proj.Name,
@@ -459,31 +559,32 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 		subs:           make(map[chan DeployTaskEvent]struct{}),
 	}
 
-	task.bus = m.Events
-	m.mu.Lock()
-	m.tasks[task.id] = task
-	m.pruneLocked()
-	m.mu.Unlock()
+	// 尚未共享任务时复制初始状态，避免取消或订阅并发读写。未抢到受理权的候选必须释放上下文。
+	snap := task.snapshotLocked(true)
+	if prior, err := m.admit(req, task); prior != nil || err != nil {
+		cancel()
+		return prior, err
+	}
 	task.publish(true)
 
-	snap := task.snapshotLocked(true)
-
+	// 无参数的后台执行函数不返回结果，错误通过任务终态上报。只有首次占用成功才会启动。
 	go func() {
 		defer cancel()
+		// 一次占用覆盖所有平台的构建和传输，中途失败也必须释放，避免清理先构建的架构。
+		defer m.deployer.RetainBatch(proj)()
 		artifactByArch := make(map[string]string)
+		needArch := make(map[string]bool)
+		for _, t := range targets {
+			if deployer.UsesPackage(proj, t.dep, action) {
+				needArch[t.arch] = true
+			}
+		}
 		if action != "config_sync" {
 			if req.ArtifactID != "" && !req.BuildNow {
-				for _, t := range targets {
-					artifactByArch[t.arch] = req.ArtifactID
+				for arch := range needArch {
+					artifactByArch[arch] = req.ArtifactID
 				}
 			} else {
-				needArch := make(map[string]bool)
-				for _, t := range targets {
-					isDockerImageOnly := t.dep.ProcessMode == "docker" && (t.dep.DockerConfig.DeployMode == "image" || (t.dep.DockerConfig.DeployMode == "" && strings.TrimSpace(t.dep.DockerConfig.Image) != "" && strings.TrimSpace(proj.LocalDir) == ""))
-					if t.dep.ProcessMode != "legacy" && !isDockerImageOnly {
-						needArch[t.arch] = true
-					}
-				}
 				for arch := range needArch {
 					task.emitLog("", "全局构建", "build", fmt.Sprintf("正在为架构 %s 统一构建并打包产物（同架构实例自动共享）...", arch))
 					art, err := m.deployer.BuildAndArchiveWithOptions(ctx, proj, deployer.BuildOptions{
@@ -507,107 +608,69 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 			}
 		}
 
-		var okCount, failCount int
-		var countMu sync.Mutex
-
-		runOne := func(t targetItem) error {
-			task.setInstanceState(t.dep.ID, "running", "正在发布...")
-			task.emitLog(t.dep.ID, t.label, "deploy", fmt.Sprintf("开始发布实例 %s (%s)", t.label, t.dep.RemoteDir))
-			_, err := m.deployer.Deploy(ctx, t.dep.ID, deployer.DeployOptions{
-				ArtifactID:       artifactByArch[t.arch],
-				BuildNow:         false,
-				Incremental:      req.Incremental,
-				OverrideConfigs:  req.OverrideConfigs,
-				FillMissingPaths: req.FillMissingPaths,
-				ReinitPaths:      req.ReinitPaths,
-				Action:           action,
-				Notes:            req.Notes,
-			}, func(stage, msg string) {
-				task.emitLog(t.dep.ID, t.label, stage, msg)
-			})
-			countMu.Lock()
-			if err != nil {
-				failCount++
-			} else {
-				okCount++
-			}
-			countMu.Unlock()
-			if err != nil {
-				task.setInstanceState(t.dep.ID, "failed", err.Error())
-				return err
-			}
-			task.setInstanceState(t.dep.ID, "success", "发布成功")
-			return nil
-		}
-
-		const skippedMsg = "已跳过（前序实例失败，遇错即停）"
-		var skipCount int
-		if req.Strategy == "parallel" {
-			// With stop_on_error, the first failure stops instances that have not started yet.
-			var stopped bool
-			var wg sync.WaitGroup
-			sem := make(chan struct{}, 4)
-			for _, t := range targets {
-				t := t
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					sem <- struct{}{}
-					defer func() { <-sem }()
-					if ctx.Err() != nil {
-						task.setInstanceState(t.dep.ID, "failed", "已取消")
-						return
-					}
-					countMu.Lock()
-					skip := stopped
-					if skip {
-						skipCount++
-					}
-					countMu.Unlock()
-					if skip {
-						task.setInstanceState(t.dep.ID, "skipped", skippedMsg)
-						return
-					}
-					if err := runOne(t); err != nil && req.StopOnError && ctx.Err() == nil {
-						countMu.Lock()
-						if !stopped {
-							stopped = true
-							task.emitLog("", "批量发布", "error", "已开启「遇错即停」，未开始的节点将不再发布")
-						}
-						countMu.Unlock()
-					}
-				}()
-			}
-			wg.Wait()
-		} else {
-			for i, t := range targets {
-				if ctx.Err() != nil {
-					task.setInstanceState(t.dep.ID, "failed", "已取消")
-					continue
-				}
-				if err := runOne(t); err != nil && req.StopOnError && ctx.Err() == nil {
-					task.emitLog("", "批量发布", "error", "已开启「遇错即停」，停止后续节点发布")
-					for _, rest := range targets[i+1:] {
-						task.setInstanceState(rest.dep.ID, "skipped", skippedMsg)
-						skipCount++
-					}
-					break
-				}
+		// 发布任意一台之前，先核对整批已锁定的标识。通用构建键也必须按主机实际平台校验用户选包。
+		selected := make(map[string]string)
+		for _, t := range targets {
+			if deployer.UsesPackage(proj, t.dep, action) {
+				selected[t.host.TargetPlatform()] = artifactByArch[t.arch]
 			}
 		}
-
-		if ctx.Err() == context.Canceled {
-			task.finish("cancelled", fmt.Sprintf("批量发布已中止（已完成 %d/%d）", okCount, len(targets)), "用户手动中止")
+		if err := m.deployer.CheckBatchPackages(proj.ID, selected); err != nil {
+			task.finish("error", "产物预检失败", err.Error())
 			return
 		}
-		summary := fmt.Sprintf("批量发布完成：成功 %d 台，失败 %d 台（共 %d 台）", okCount, failCount, len(targets))
-		if skipCount > 0 {
-			summary += fmt.Sprintf("，跳过 %d 台", skipCount)
+		byID := make(map[string]targetItem, len(targets))
+		for _, item := range targets {
+			byID[item.dep.ID] = item
 		}
-		if failCount > 0 {
-			task.finish("error", summary, summary)
+		// runOne 接收 id（已核对的批次成员），返回本机执行与观察的最终结论。不在失败或失联后重发。
+		runOne := func(id string) waveResult {
+			t := byID[id]
+			task.emitLog(id, t.label, "deploy", "开始发布实例 "+t.label)
+			release, runErr := m.deployer.Deploy(ctx, id, deployer.DeployOptions{
+				ExpectedUpdatedAt: t.dep.UpdatedAt, ArtifactID: artifactByArch[t.arch], Incremental: req.Incremental,
+				OverrideConfigs: req.OverrideConfigs, FillMissingPaths: req.FillMissingPaths, ReinitPaths: req.ReinitPaths, Action: action, Notes: req.Notes,
+				// 阶段和消息由引擎产生，无返回值。按实例隔离日志以便并行时回查。
+			}, func(stage, msg string) { task.emitLog(id, t.label, stage, msg) })
+			if release != nil && (release.Status == "unverified" || release.Status == "success" && runErr != nil) {
+				return waveResult{"unverified", "执行结果待核实，停止后续批次"}
+			}
+			if runErr != nil {
+				if ctx.Err() != nil && release == nil {
+					return waveResult{"unverified", "操作中止，尚未核实远端结果"}
+				}
+				return waveResult{"failed", "发布失败，请核对实例日志"}
+			}
+			if release == nil || release.Status != "success" {
+				return waveResult{"unverified", "未收到成功回执"}
+			}
+			if plan.ObserveSeconds > 0 {
+				task.setInstanceState(id, "observing", "正在观察健康状态")
+				task.emitLog(id, t.label, "health", fmt.Sprintf("开始 %d 秒观察，确认后才进入下一批", plan.ObserveSeconds))
+				if err := m.deployer.ObserveRelease(ctx, t.dep, release, time.Duration(plan.ObserveSeconds)*time.Second); err != nil {
+					task.emitLog(id, t.label, "error", "发布完成但观察未通过，停止后续批次")
+					return waveResult{"unverified", "已切换，观察结果待核实"}
+				}
+			}
+			return waveResult{"success", "发布成功"}
+		}
+		var recheck func() error
+		if req.CIRun != "" {
+			// 无参数，返回批次间核对错误。上一批观察期间平台可能已重跑或撤权，每批只采样一次，不能按实例并发放大请求。
+			recheck = func() error {
+				current, err := m.checkArchive(ctx, proj.ID, req.CIRun, req.reviewedSource)
+				if err != nil || current != req.ciSnapshot {
+					task.emitLog("", "批次预检", "error", "指定 CI 运行已变化或无法核实，停止后续批次")
+					return delivery.ErrRunEvidence
+				}
+				return nil
+			}
+		}
+		status, summary := runWaves(ctx, plan, runOne, task.setInstanceState, recheck)
+		if status == "success" {
+			task.finish(status, summary, "")
 		} else {
-			task.finish("success", summary, "")
+			task.finish(status, summary, summary)
 		}
 	}()
 
@@ -634,17 +697,12 @@ func (m *DeployManager) List(includeLogs bool) []DeployTaskSnapshot {
 	return out
 }
 
+// Get 接收 id（string，任务标识）和 includeLogs（bool，是否附带运行日志），返回当前任务或只读回执及查询错误。
 func (m *DeployManager) Get(id string, includeLogs bool) (*DeployTaskSnapshot, error) {
-	m.mu.RLock()
-	t, ok := m.tasks[id]
-	m.mu.RUnlock()
-	if !ok {
-		return nil, model.ErrNotFound
+	if snap := m.liveSnapshot(id, includeLogs); snap != nil {
+		return snap, nil
 	}
-	t.mu.Lock()
-	snap := t.snapshotLocked(includeLogs)
-	t.mu.Unlock()
-	return &snap, nil
+	return m.archivedSnapshot(id)
 }
 
 func (m *DeployManager) Cancel(id string) (*DeployTaskSnapshot, error) {
@@ -665,6 +723,7 @@ func (m *DeployManager) Cancel(id string) (*DeployTaskSnapshot, error) {
 	return &snap, nil
 }
 
+// ClearFinished 无参数，返回已清理的内存任务数，无错误。保留本机回执，历史请求不能重新取得执行权。
 func (m *DeployManager) ClearFinished() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -681,12 +740,17 @@ func (m *DeployManager) ClearFinished() int {
 	return removed
 }
 
+// Subscribe 接收 id（string，任务标识），返回快照、事件通道、取消函数及查询错误。
+// 已归档任务只交付一次快照，不建立后台监听或重新执行。
 func (m *DeployManager) Subscribe(id string) (*DeployTaskSnapshot, <-chan DeployTaskEvent, func(), error) {
 	m.mu.RLock()
 	t, ok := m.tasks[id]
 	m.mu.RUnlock()
 	if !ok {
-		return nil, nil, nil, model.ErrNotFound
+		snap, err := m.archivedSnapshot(id)
+		// 无参数，无返回值或错误。归档快照没有占用订阅资源，兼容统一释放流程。
+		release := func() {}
+		return snap, nil, release, err
 	}
 
 	ch := make(chan DeployTaskEvent, 256)
@@ -697,6 +761,7 @@ func (m *DeployManager) Subscribe(id string) (*DeployTaskSnapshot, <-chan Deploy
 	}
 	t.mu.Unlock()
 
+	// 取消订阅无参数、返回值或错误。与结束广播共用任务锁，防止并发修改集合。
 	unsub := func() {
 		t.mu.Lock()
 		delete(t.subs, ch)

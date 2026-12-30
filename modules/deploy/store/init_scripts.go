@@ -1,3 +1,4 @@
+// 部署模块管理内置与自定义初始化脚本。初始化只写脚本定义，不执行脚本。
 package deploystore
 
 import (
@@ -9,11 +10,11 @@ import (
 	"github.com/google/uuid"
 )
 
-// SeedBuiltinInitScripts inserts the builtin init scripts (keeping user edits).
+// SeedBuiltinInitScripts 无参数，使用当前仓储补齐内置脚本，返回事务或写入错误。
 func (s *Store) SeedBuiltinInitScripts() error { return SeedBuiltinInitScripts(s.db) }
 
-// SeedBuiltinInitScripts seeds the builtin init scripts into db; the flagship calls it while
-// opening the database, before the kernel store wrapper exists.
+// SeedBuiltinInitScripts 接收 db（*sql.DB，已迁移的部署库），返回事务或写入错误。
+// 稳定标识由各安装共享，已有脚本保留用户修改。安装不算用户编辑，首次同步仍由完整导出提供脚本。
 func SeedBuiltinInitScripts(db *sql.DB) error {
 	now := time.Now().UTC()
 	builtins := []InitScript{
@@ -129,21 +130,28 @@ echo ">>> Docker 安装并启用完成"
 
 	builtins = append(builtins, darwinBuiltinInitScripts()...)
 
+	// 同一事务补齐全部平台，失败时回滚本次安装。由 SQLite 串行化写入，
+	// 使用主键冲突和空字段条件保护已有脚本，无需在查询和写入之间持有进程锁。
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	for _, sc := range builtins {
-		_, err := db.Exec(`
+		_, err := tx.Exec(`
 			INSERT OR IGNORE INTO init_scripts (id, name, description, category, script, platforms, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		`, sc.ID, sc.Name, sc.Description, sc.Category, sc.Script, sc.Platforms, now, now)
 		if err != nil {
 			return err
 		}
-		// Builtins seeded before multi-OS support have no platform tag; tag them without touching user edits.
-		if _, err := db.Exec(`UPDATE init_scripts SET platforms=? WHERE id=? AND category='builtin' AND platforms=''`,
+		// 旧脚本缺少平台标记时只补平台。自定义脚本和已指定平台的内置脚本都必须保留原值。
+		if _, err := tx.Exec(`UPDATE init_scripts SET platforms=? WHERE id=? AND category='builtin' AND platforms=''`,
 			sc.Platforms, sc.ID); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func normalizeScriptExecMode(mode string) string {
@@ -258,9 +266,14 @@ func (s *Store) DeleteInitScript(id string) error {
 	return nil
 }
 
-// SyncUpsertInitScript inserts or updates an init script (custom or builtin overrides/pinning)
-// from sync/restore without emitting to sync_outbox.
+// SyncUpsertInitScript 接收 sc（InitScript，远端脚本），返回写入错误。单条合入不登记本机出站。
 func (s *Store) SyncUpsertInitScript(sc InitScript) error {
+	return upsertInitScript(s.db, sc)
+}
+
+// upsertInitScript 接收 dst（syncRecordWriter，数据库或恢复事务）及 sc（脚本记录）。
+// 返回规范化后的单条写入错误。批量恢复共用调用者的事务，失败后由调用者回滚整批脚本与主机。
+func upsertInitScript(dst syncRecordWriter, sc InitScript) error {
 	now := time.Now().UTC()
 	cat := strings.TrimSpace(sc.Category)
 	if cat != "builtin" {
@@ -268,7 +281,7 @@ func (s *Store) SyncUpsertInitScript(sc InitScript) error {
 	}
 	execMode := normalizeScriptExecMode(sc.ExecMode)
 	platforms := NormalizePlatforms(sc.Platforms)
-	_, err := s.db.Exec(`
+	_, err := dst.Exec(`
 		INSERT INTO init_scripts (id, name, description, category, script, platforms, pinned_to_host_menu, exec_mode, sort_order, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET

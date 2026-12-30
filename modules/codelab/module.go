@@ -1,3 +1,4 @@
+// 源码阅读模块装配自身的仓库、定位与阅读能力。
 package codelab
 
 import (
@@ -160,10 +161,12 @@ func (m *Module) Summary(_ context.Context) (module.Summary, error) {
 	}, nil
 }
 
+// Mount 接收 r（宿主路由），登记源码阅读接口，无返回值。路由冲突由宿主在注册时报告。
 func (m *Module) Mount(r chi.Router) {
 	r.Route("/codelab", func(r chi.Router) {
 		r.Get("/recommended", m.handleRecommended)
 		r.Get("/projects-importable", m.handleImportableProjects)
+		r.Post("/project-reader", m.handleProjectReader)
 		r.Get("/settings", m.handleGetSettings)
 		r.Put("/settings", m.handlePutSettings)
 

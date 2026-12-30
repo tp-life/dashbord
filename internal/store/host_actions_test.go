@@ -1,3 +1,4 @@
+// 宿主集成场景核对机器快捷偏好、设备开关和脚本的持久化边界。
 package store
 
 import (
@@ -51,6 +52,8 @@ func TestResolveHostExtensionVisibility(t *testing.T) {
 	}
 }
 
+// TestHostActionsPrefsAndInitScriptsPersistence 接收 t（*testing.T），无返回值。
+// 在临时库依次改变连接器和已保存的偏好，读取失败或可见性异常时终止测试。
 func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 	dir := t.TempDir()
 	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
@@ -63,8 +66,9 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 	}
 	defer st.Close()
 
-	// Default settings with connectors off
-	settings, err := st.GetHostActionsSettings()
+	// 在同一部署仓储中读取多次，连接器变更应立即生效。
+	ds := st.DeployStore()
+	settings, err := ds.GetHostActionsSettings()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +80,7 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 	if _, err := st.SaveConnector("proxyd", ConnectorInput{Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	settings, err = st.GetHostActionsSettings()
+	settings, err = ds.GetHostActionsSettings()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +107,7 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 		t.Fatalf("expected explicit empty PinnedBuiltin to stay empty, got %v", saved.PinnedBuiltin)
 	}
 
-	settings, err = st.GetHostActionsSettings()
+	settings, err = ds.GetHostActionsSettings()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,8 +115,7 @@ func TestHostActionsPrefsAndInitScriptsPersistence(t *testing.T) {
 		t.Fatalf("overrides did not persist: %+v", settings.EffectiveExtensions)
 	}
 
-	// Host components persistence
-	ds := st.DeployStore()
+	// 主机组件与菜单共用仓储，组件写入不能覆盖已保存的快捷偏好。
 	h, err := ds.CreateHost(deploymodel.HostInput{Name: "srv", Host: "10.0.0.2", Port: 22, Username: "root", AuthType: "password", Password: "p"})
 	if err != nil {
 		t.Fatal(err)

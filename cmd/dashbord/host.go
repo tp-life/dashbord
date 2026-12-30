@@ -1,3 +1,4 @@
+// 旗舰宿主按注册结果装配公共服务、模块与同步引擎。
 package main
 
 import (
@@ -43,7 +44,6 @@ import (
 	"dashbord/internal/toolregistry"
 	"dashbord/internal/trending"
 	"dashbord/internal/weekly"
-	deploystore "dashbord/modules/deploy/store"
 	"dashbord/modules/hostkit/cmdkit"
 	"dashbord/modules/hostkit/sshkit"
 	"dashbord/modules/hostkit/syncledger"
@@ -117,7 +117,7 @@ func newHostServices(cfg *config.Config, st *store.Store, panelConsoleAddr, even
 	st.SetModuleBroker(h.capBroker)
 
 	// External tools (plan B): separate processes integrated through their API or CLI.
-	h.localRunner = cmdkit.NewExecRunner(st.LocalServicesStore().LocalSudoPassword)
+	h.localRunner = systemRunner(h.capBroker)
 	h.proxydInteg = proxyd.New()
 	h.proxydInteg.Local = h.localRunner
 	h.proxydInteg.ConsoleAddr = panelConsoleAddr
@@ -191,7 +191,7 @@ func newHostServices(cfg *config.Config, st *store.Store, panelConsoleAddr, even
 	return h, nil
 }
 
-// buildServer wires the home engine, weekly review, trending widget and every module into apphost.Server.
+// buildServer 接收 mods（*moduleBundle，已发现模块），返回装配后的宿主服务。实际注册错误由启动流程处理。
 func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 	work := newHome(h.st, h.connectors, mods.homeBuiltins...)
 	trendingMod := trending.New()
@@ -225,22 +225,28 @@ func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 
 	allMods := append([]module.Module{h.featReg, h.capBroker}, mods.builtins...)
 
-	// F2: Unified cross-module search (GET /api/search + workbench.search.v1) and backlinks graph
-	// (GET /api/refs + workbench.backlinks.v1).
-	searchMod := search.New(search.DefaultProviders(h.st, buildSearchNetworkPeers(h, mods.remoteAccess), h.capBroker)...)
+	// 将已发现模块交给检索端按公开插槽装配，不向搜索提供业务仓储或宿主数据库连接。
+	searchMod := search.New(search.DefaultProviders(mods.builtins, buildSearchNetworkPeers(h, mods.remoteAccess), h.capBroker)...)
 	// 输入搜索提供者 id，返回本机可用性。未安装行情时不创建搜索分组或发出查询。
 	searchMod.ModuleAllowed = func(id string) bool {
 		if id == "market" {
 			return work.BlockEnabled(id)
 		}
+		// 检索插槽本身没有外部接口，调用前后均以宿主登记状态为准。虚拟网络入口由组网开关独立控制。
+		if app := h.appRef.Load(); app != nil && id != "network" && !app.ModuleEnabled(id) {
+			return false
+		}
 		if id == "local" {
 			return h.featReg.Enabled("projects") && h.caps.Available(features.CapLocalServices)
+		}
+		if id == "deploy" {
+			return h.featReg.Enabled("projects")
 		}
 		if id == "books" {
 			return h.featReg.Enabled("rss")
 		}
 		if id == "network" || id == "frp" {
-			return true
+			return h.featReg.Enabled("network")
 		}
 		return h.featReg.Enabled(id)
 	}
@@ -321,8 +327,13 @@ func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 // registerSync 接收 app（已完成迁移与注册的工作台），装配同步适配器，无返回值。
 // 订阅已就绪且同步引擎尚未启动。账号恢复失败时仅暂停有关的数据通道，其他模块和本机页面仍可使用。
 func (h *hostServices) registerSync(app *workbench.App) {
+	// 密钥删除与账号解绑分别补登。单独的密钥登记失败只暂停偏好，不阻断项目拉取。
+	keyErr := h.st.RecoverSSHKeyRemovals()
 	recoveryErr := h.st.RecoverGitAccountChanges()
-	for _, sm := range app.SyncModules() {
+	modules := app.SyncModules()
+	// 先连接实际注册的所有者。部署缺席时不能仅凭旧表仍存在就创建部署仓储。
+	bindProjectPartitions(modules)
+	for _, sm := range modules {
 		// 删除通知可能已提交项目解绑却未登记出站。仅替换实际装配的通道，裁剪版不增加缺席的模块。
 		if recoveryErr != nil && sm.Adapter.Module() == store.SyncModProjects {
 			sm.Adapter = syncledger.Paused(store.SyncModProjects)
@@ -330,19 +341,20 @@ func (h *hostServices) registerSync(app *workbench.App) {
 		h.syncMod.RegisterModule(sm.Adapter, sm.Meta, sm.Refresh)
 	}
 	registerHostSync(h.syncMod, h.st, h.wbStore, h.proxydInteg, h.tailscaleInteg, h.extConns, app.PrefSpecs())
-	if recoveryErr != nil {
+	if recoveryErr != nil || keyErr != nil {
 		// 内核按模块名替换适配器，保留设置页元数据。日志不输出账号、待办或密钥内容。
 		h.syncMod.Register(syncledger.Paused(store.SyncModPreferences))
-		log.Print("Git 账号待办恢复失败，本次启动暂停偏好和项目同步，请检查数据库后重启")
+		if recoveryErr != nil {
+			log.Print("Git 账号待办恢复失败，本次启动暂停偏好和项目同步，请检查数据库后重启")
+		} else {
+			log.Print("托管密钥待办恢复失败，本次启动暂停偏好同步，请检查数据库后重启")
+		}
 	}
 }
 
-// registerHostSync registers the sync modules the host itself owns: machines and scripts, the
-// proxyd / Tailscale integrations, preferences, plugins, structured records and connector
-// registrations (their catalog entries are internal/syncer's hostModules). modulePrefs are the
-// preference items modules contribute (App.PrefSpecs).
+// registerHostSync 接收同步引擎 e、宿主仓储 st、内核仓储 wb、代理 px、组网 ts、连接器 conns 及偏好声明 modulePrefs。
+// 只注册宿主自有通道，无返回值或错误。机器与脚本跟随部署模块，未注册部署的发行版不实例化该仓储。
 func registerHostSync(e *syncer.Engine, st *store.Store, wb *wbstore.Store, px *proxyd.Integration, ts *tailscale.Integration, conns *wbconnectors.Module, modulePrefs []wbsyncer.PrefEntitySpec) {
-	e.Register(deploystore.NewHostsAdapter(st.DeployStore()))
 	e.Register(syncadapters.NewProxydAdapter(st, px))
 	e.Register(syncadapters.NewTailscaleAdapter(st))
 	e.OnTailscaleSynced = ts.ReloadFromStore

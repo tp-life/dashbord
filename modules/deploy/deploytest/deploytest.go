@@ -89,15 +89,15 @@ func OpenAt(t testing.TB, dbPath string, cip *crypto.Cipher) *Records {
 		projects:    memProjects{items: map[string]records.Project{}},
 	}
 	ds := deploystore.NewStore(wb, deploystore.Hooks{
-		GetProject: r.GetProject,
-        DeleteManagedKey:r.deleteManagedKey,
-        // 接收 id（密钥标识），返回测试库是否存在该标识，无查询错误。与写入共用互斥锁，不读取密钥内容。
-        ManagedKeyExists: func(id string)(bool,error){
-            r.mu.Lock()
-            defer r.mu.Unlock()
-            _,ok:=r.keys[id]
-            return ok,nil
-        },
+		GetProject:       r.GetProject,
+		DeleteManagedKey: r.deleteManagedKey,
+		// 接收 id（密钥标识），返回测试库是否存在该标识，无查询错误。与写入共用互斥锁，不读取密钥内容。
+		ManagedKeyExists: func(id string) (bool, error) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			_, ok := r.keys[id]
+			return ok, nil
+		},
 		ManagedKey: func(id string) (deploystore.ManagedKey, bool) {
 			k, err := r.GetSSHKey(id)
 			if err != nil {

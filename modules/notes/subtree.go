@@ -16,10 +16,14 @@ import (
 
 const subtreeV1 = "notes.subtree.v1"
 
-// subtreeRequest 指定单一根节点。默认只核实授权状态，必须显式请求才返回可见目录。
+// subtreeRequest 选择单一根节点或一批独立标题。批量入口禁止附带目录、正文和模型用途。
 type subtreeRequest struct {
-	ID   string `json:"id"`
-	Tree bool   `json:"tree"`
+	Headers []string `json:"headers,omitempty"`
+	ID      string   `json:"id"`
+	Tree    bool     `json:"tree"`
+	Header  bool     `json:"header,omitempty"`
+	ForAI   bool     `json:"for_ai,omitempty"`
+	Body    bool     `json:"body,omitempty"`
 }
 
 // subtreeNode 仅含显示和排序后构造层级所需的字段，根节点不披露上级目录标识。
@@ -32,12 +36,20 @@ type subtreeNode struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// subtreeEvidence 只描述已授权单篇笔记。候选阶段只给出版本，不提供正文、标题、目录或附属文件。
+type subtreeEvidence struct {
+	Updated time.Time `json:"updated_at"`
+	Title   string    `json:"title,omitempty"`
+	Content *string   `json:"content,omitempty"`
+}
+
 // subtreeReply 仅回显调用者已知的标识。拒绝或失效时不附带标题、子项或计数。
 type subtreeReply struct {
-	ID       string        `json:"id"`
-	Status   string        `json:"status"`
-	Root     *subtreeNode  `json:"root,omitempty"`
-	Children []subtreeNode `json:"children,omitempty"`
+	Evidence *subtreeEvidence `json:"evidence,omitempty"`
+	ID       string           `json:"id"`
+	Status   string           `json:"status"`
+	Root     *subtreeNode     `json:"root,omitempty"`
+	Children []subtreeNode    `json:"children,omitempty"`
 }
 
 // readSubtree 接收 ctx（context.Context）、caller（broker.Caller，内核身份）和 arg（any，原生 JSON 请求）。
@@ -48,7 +60,17 @@ func (m *Module) readSubtree(ctx context.Context, caller broker.Caller, arg any)
 	}
 	raw, ok := arg.(json.RawMessage)
 	var req subtreeRequest
-	if !ok || json.Unmarshal(raw, &req) != nil || req.ID == "" || req.ID != strings.TrimSpace(req.ID) {
+	if !ok || json.Unmarshal(raw, &req) != nil {
+		return nil, errors.New("笔记引用请求无效")
+	}
+	if req.Headers != nil {
+		// 单项请求的权限用途不能继承到其他页面，混合消息整批拒绝。
+		if req.ID != "" || req.Tree || req.Header || req.ForAI || req.Body {
+			return nil, broker.ErrCapabilityDenied
+		}
+		return m.st.sharedHeaders(ctx, req.Headers)
+	}
+	if req.ID == "" || req.ID != strings.TrimSpace(req.ID) {
 		return nil, errors.New("缺少有效的笔记标识")
 	}
 	reply, err := m.st.visibleSubtree(ctx, req)
@@ -61,6 +83,10 @@ func (m *Module) readSubtree(ctx context.Context, caller broker.Caller, arg any)
 // visibleSubtree 按 ctx（context.Context）和 req（subtreeRequest）返回授权投影或数据库错误。
 // 祖先校验和子树读取使用同一只读快照，无需写锁。事务内没有跨模块调用，取消或失败不返回部分目录。
 func (s *Store) visibleSubtree(ctx context.Context, req subtreeRequest) (subtreeReply, error) {
+	// 目录供用户浏览，不能当作模型资料批量读取。缺少明确用途的正文请求也要拒绝。
+	if req.Header && (req.Tree || req.ForAI || req.Body) || req.ForAI && req.Tree || req.Body && !req.ForAI {
+		return subtreeReply{}, broker.ErrCapabilityDenied
+	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return subtreeReply{}, err
@@ -73,13 +99,37 @@ func (s *Store) visibleSubtree(ctx context.Context, req subtreeRequest) (subtree
 		reply.Status = "missing"
 	case err != nil:
 		return subtreeReply{}, err
-	case !complete || p.EffectiveLocked:
+	case !complete || p.EffectiveLocked || req.ForAI && p.EffectiveAIExclude:
 		// 不完整祖先链无法确认继承权限。保护状态优先于回收状态，避免泄露受保护目录是否被删除。
 		reply.Status = "denied"
 	case p.Trashed:
 		reply.Status = "missing"
 	default:
 		reply.Status = "available"
+		if req.ForAI {
+			// 权限和版本必须来自同一事务。过长正文整篇拒绝，避免在脱敏前截断密钥块或把附件当成普通文本。
+			var v subtreeEvidence
+			if req.Body {
+				err = tx.QueryRowContext(ctx, `SELECT updated_at,title,content FROM notes_pages WHERE id=? AND length(CAST(content AS BLOB))<=65536`, req.ID).Scan(&v.Updated, &v.Title, &v.Content)
+			} else {
+				err = tx.QueryRowContext(ctx, "SELECT updated_at FROM notes_pages WHERE id=?", req.ID).Scan(&v.Updated)
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				reply.Status = "denied"
+			} else if err != nil {
+				return subtreeReply{}, err
+			} else {
+				reply.Evidence = &v
+			}
+		}
+		if req.Header {
+			// 资料引用只读取单篇投影，不递归展开其子树，不暴露父级。授权与标题使用相同只读事务。
+			var root subtreeNode
+			if err := tx.QueryRowContext(ctx, "SELECT id,title,icon,updated_at FROM notes_pages WHERE id=?", req.ID).Scan(&root.ID, &root.Title, &root.Icon, &root.UpdatedAt); err != nil {
+				return subtreeReply{}, err
+			}
+			reply.Root = &root
+		}
 		if req.Tree {
 			if err := reply.load(ctx, tx); err != nil {
 				return subtreeReply{}, err

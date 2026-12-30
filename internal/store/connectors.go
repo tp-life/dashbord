@@ -1,3 +1,4 @@
+// 宿主连接器仓储管理本机启用状态与受保护配置，按调用场景提供最小查询。
 package store
 
 import (
@@ -486,4 +487,11 @@ func (s *Store) SyncSaveTailscalePortableSettings(loginServers, headscaleUser, h
 		ON CONFLICT(id) DO UPDATE SET config_enc=excluded.config_enc, updated_at=excluded.updated_at
 	`, boolToInt(cur.Enabled), enc, time.Now().UTC())
 	return err
+}
+
+// connectorEnabled 接收 id（string，连接器标识），返回当前设备的启用状态。
+// 单键只读查询不需要事务或锁。菜单不需要配置或凭据，缺少记录或读取失败时按未启用处理。
+func (s *Store) connectorEnabled(id string) bool {
+	var enabled int
+	return s.db.QueryRow("SELECT enabled FROM connectors WHERE id=?", id).Scan(&enabled) == nil && enabled == 1
 }

@@ -1,3 +1,4 @@
+// GitHub 工作流适配器负责读取运行、作业以及限量脱敏日志。远端重试通过独立确认入口执行。
 package projects
 
 import (
@@ -274,22 +275,27 @@ type Workflow struct {
 }
 
 type WorkflowRun struct {
-	ID           int64     `json:"id"`
-	Name         string    `json:"name"`
-	DisplayTitle string    `json:"display_title"`
-	WorkflowID   int64     `json:"workflow_id"`
-	HeadBranch   string    `json:"head_branch"`
-	HeadSHA      string    `json:"head_sha"`
-	Event        string    `json:"event"`
-	Status       string    `json:"status"`     // queued | in_progress | completed | waiting | requested | pending
-	Conclusion   string    `json:"conclusion"` // success | failure | cancelled | skipped | timed_out | action_required | neutral
-	RunNumber    int       `json:"run_number"`
-	RunAttempt   int       `json:"run_attempt"`
-	HTMLURL      string    `json:"html_url"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	RunStartedAt time.Time `json:"run_started_at"`
-	Actor        struct {
+	// 只在列表展示副本中填充，供任务反查使用。平台数字 ID 可能超过浏览器安全整数范围，不能据此执行控制命令。
+	TaskObjectID string `json:"task_object_id,omitempty"`
+	// 仅运行详情核对来源仓库，禁止把平台仓库对象和授权信息转发给调用者。
+	headRepositoryID int64
+	Revision         string    `json:"revision,omitempty"`
+	ID               int64     `json:"id"`
+	Name             string    `json:"name"`
+	DisplayTitle     string    `json:"display_title"`
+	WorkflowID       int64     `json:"workflow_id"`
+	HeadBranch       string    `json:"head_branch"`
+	HeadSHA          string    `json:"head_sha"`
+	Event            string    `json:"event"`
+	Status           string    `json:"status"`     // queued | in_progress | completed | waiting | requested | pending
+	Conclusion       string    `json:"conclusion"` // success | failure | cancelled | skipped | timed_out | action_required | neutral
+	RunNumber        int       `json:"run_number"`
+	RunAttempt       int       `json:"run_attempt"`
+	HTMLURL          string    `json:"html_url"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	RunStartedAt     time.Time `json:"run_started_at"`
+	Actor            struct {
 		Login string `json:"login"`
 	} `json:"actor"`
 }
@@ -306,15 +312,17 @@ type JobStep struct {
 	CompletedAt *time.Time `json:"completed_at"`
 }
 
+// Job 统一两类平台作业。步骤和产物都可能缺失，调用方不得视作成功。
 type Job struct {
-	ID          int64      `json:"id"`
-	Name        string     `json:"name"`
-	Status      string     `json:"status"`
-	Conclusion  string     `json:"conclusion"`
-	StartedAt   *time.Time `json:"started_at"`
-	CompletedAt *time.Time `json:"completed_at"`
-	HTMLURL     string     `json:"html_url"`
-	Steps       []JobStep  `json:"steps"`
+	Artifacts   []ciArtifact `json:"artifacts,omitempty"`
+	ID          int64        `json:"id"`
+	Name        string       `json:"name"`
+	Status      string       `json:"status"`
+	Conclusion  string       `json:"conclusion"`
+	StartedAt   *time.Time   `json:"started_at"`
+	CompletedAt *time.Time   `json:"completed_at"`
+	HTMLURL     string       `json:"html_url"`
+	Steps       []JobStep    `json:"steps"`
 }
 
 func ghRepoPath(repo string) (string, error) {
@@ -346,12 +354,14 @@ func (c *githubClient) workflows(ctx context.Context, repo string) ([]Workflow, 
 
 // RunFilter narrows a runs listing.
 type RunFilter struct {
+	HeadSHA  string
 	Branch   string
 	Workflow string // file name or id
 	Page     int
 	PerPage  int
 }
 
+// runs 接收上下文、平台仓库和筛选条件，返回运行列表、总数及读取错误。完整提交筛选由平台执行，应用层再核对结果。
 func (c *githubClient) runs(ctx context.Context, repo string, f RunFilter) ([]WorkflowRun, int, error) {
 	p, err := ghRepoPath(repo)
 	if err != nil {
@@ -364,6 +374,9 @@ func (c *githubClient) runs(ctx context.Context, repo string, f RunFilter) ([]Wo
 		f.Page = 1
 	}
 	q := url.Values{"per_page": {fmt.Sprint(f.PerPage)}, "page": {fmt.Sprint(f.Page)}}
+	if f.HeadSHA != "" {
+		q.Set("head_sha", f.HeadSHA)
+	}
 	if f.Branch != "" {
 		q.Set("branch", f.Branch)
 	}
@@ -401,49 +414,31 @@ func (c *githubClient) jobs(ctx context.Context, repo string, runID int64) ([]Jo
 	return out.Jobs, nil
 }
 
-// jobLog returns the tail of a job's plain-text log (GitHub redirects to a signed URL).
+// jobLog 接收 ctx、repo（仓库路径）和 jobID（作业编号），返回脱敏日志、截断标识或错误。
+// 临时签名下载地址不回显。复制客户端后设置跳转策略，避免并发请求共享可变的重定向配置。
 func (c *githubClient) jobLog(ctx context.Context, repo string, jobID int64) (string, bool, error) {
 	p, err := ghRepoPath(repo)
 	if err != nil {
 		return "", false, err
 	}
-	resp, err := c.send(ctx, http.MethodGet, fmt.Sprintf("%s/actions/jobs/%d/logs", p, jobID), nil)
+	local := *c
+	client := *c.http
+	// 接收下次请求和已有跳转链，只允许有限 HTTPS 下载，去掉原平台认证头。目标不可用时返回错误。
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) > 3 || req.URL.Scheme != "https" || req.URL.User != nil {
+			return http.ErrUseLastResponse
+		}
+		req.Header.Del("Authorization")
+		req.Header.Del("Referer")
+		return nil
+	}
+	local.http = &client
+	resp, err := local.send(ctx, http.MethodGet, fmt.Sprintf("%s/actions/jobs/%d/logs", p, jobID), nil)
 	if err != nil {
-		return "", false, err
+		return "", false, errors.New("无法读取作业日志，请核对平台权限及保留期限")
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", false, err
-	}
-	truncated := false
-	if len(raw) > maxLogBytes {
-		raw, truncated = raw[len(raw)-maxLogBytes:], true
-		if i := bytes.IndexByte(raw, '\n'); i >= 0 {
-			raw = raw[i+1:]
-		}
-	}
-	return string(raw), truncated, nil
-}
-
-func (c *githubClient) rerun(ctx context.Context, repo string, runID int64, failedOnly bool) error {
-	p, err := ghRepoPath(repo)
-	if err != nil {
-		return err
-	}
-	action := "rerun"
-	if failedOnly {
-		action = "rerun-failed-jobs"
-	}
-	return c.do(ctx, http.MethodPost, fmt.Sprintf("%s/actions/runs/%d/%s", p, runID, action), nil, nil)
-}
-
-func (c *githubClient) cancel(ctx context.Context, repo string, runID int64) error {
-	p, err := ghRepoPath(repo)
-	if err != nil {
-		return err
-	}
-	return c.do(ctx, http.MethodPost, fmt.Sprintf("%s/actions/runs/%d/cancel", p, runID), nil, nil)
+	return readCILog(resp.Body)
 }
 
 // dispatch starts a workflow_dispatch run; workflow may be the file name (go.yml) or the id.

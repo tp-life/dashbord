@@ -1,4 +1,4 @@
-// 周期回顾优先使用所有者注册的统计贡献，保留尚未迁移的历史统计入口。
+// 月报与季报复用各数据所有者提供的统计。宿主只负责时间范围、调度和结果展示。
 package weekly
 
 import (
@@ -15,7 +15,7 @@ import (
 	"github.com/tp-life/workbench/module"
 )
 
-// MonthBounds returns [from, to) local-time bounds for "YYYY-MM" (defaults to current month).
+// MonthBounds 接收 key（string，月份）、loc（*time.Location，当地时区），返回月份和左闭右开区间，格式错误使用本月。
 func MonthBounds(key string, loc *time.Location) (label string, from, to time.Time) {
 	now := time.Now().In(loc)
 	y, m := now.Year(), now.Month()
@@ -31,7 +31,7 @@ func MonthBounds(key string, loc *time.Location) (label string, from, to time.Ti
 	return fmt.Sprintf("%04d-%02d", y, int(m)), from, to
 }
 
-// QuarterBounds returns [from, to) local-time bounds for "YYYY-Qn" (defaults to current quarter).
+// QuarterBounds 接收 key（string，季度）、loc（*time.Location，当地时区），返回季度和左闭右开区间，格式错误使用本季度。
 func QuarterBounds(key string, loc *time.Location) (label string, from, to time.Time) {
 	now := time.Now().In(loc)
 	y := now.Year()
@@ -49,10 +49,12 @@ func QuarterBounds(key string, loc *time.Location) (label string, from, to time.
 	return fmt.Sprintf("%04d-Q%d", y, q), from, to
 }
 
+// mountRollup 接收 r（chi.Router），登记周期回顾，无返回值，路由冲突由宿主处理。
 func (w *Module) mountRollup(r chi.Router) {
 	r.Get("/weekly/rollup", w.handleRollup)
 }
 
+// handleRollup 接收 wtr（http.ResponseWriter）、r（*http.Request），写回周期统计，无返回值，失败来源单独标记。
 func (w *Module) handleRollup(wtr http.ResponseWriter, r *http.Request) {
 	period := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("period")))
 	key := strings.TrimSpace(r.URL.Query().Get("key"))
@@ -77,67 +79,19 @@ func (w *Module) handleRollup(wtr http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// collectExtendedSections 接受查询上下文、时间范围及已处理模块集合，返回其余统计项。
-// 项目和部署通过内核 WeeklyReporter 独立贡献，未装配或停用时不查询其数据；其他旧查询失败沿用零值。
-func (w *Module) collectExtendedSections(ctx context.Context, from, to time.Time, seen map[string]bool) []module.WeeklySection {
-	db := w.st.DB()
-	if db == nil {
-		return nil
+// marketActivity 接收 ctx（context.Context）、from 和 to（time.Time，查询区间）。
+// 返回行情贡献及是否应展示。未安装或停用时跳过，读取失败单独标记，不能当作零次。
+func (w *Module) marketActivity(ctx context.Context, from, to time.Time) (module.WeeklySection, bool) {
+	if !broker.Available(w.Broker, "market-v2.activity.v1") {
+		return module.WeeklySection{}, false
 	}
-	fromS := from.UTC().Format(time.RFC3339)
-	toS := to.UTC().Format(time.RFC3339)
-	var out []module.WeeklySection
-
-	// countSQL 接收 q（固定 SQL 字符串）与 args（绑定参数），返回旧来源的计数。单条只读查询无需事务，失败沿用零值。
-	countSQL := func(q string, args ...any) int {
-		var n int
-		_ = db.QueryRowContext(ctx, q, args...).Scan(&n)
-		return n
+	// 只接受非负计数，区分缺少字段与确实没有预警。
+	type activity struct {
+		Count *int `json:"count"`
 	}
-
-	if !seen["collect"] && w.blockEnabled("collect") {
-		added := countSQL(`SELECT COUNT(*) FROM collect_items WHERE created_at >= ? AND created_at < ?`, fromS, toS)
-		out = append(out, module.WeeklySection{
-			Module: "collect", Title: "收藏",
-			Metrics: []module.WeeklyMetric{{Label: "新增收藏", Current: added, NoPrevious: true}},
-		})
+	res, err := broker.Invoke[map[string]time.Time, activity](ctx, w.Broker, w.ID(), "market-v2.activity.v1", map[string]time.Time{"from": from, "to": to})
+	if err != nil || res.Count == nil || *res.Count < 0 {
+		return module.WeeklySection{Module: "market", Title: "行情", Error: "行情统计暂不可用"}, true
 	}
-	if !seen["books"] && w.blockEnabled("rss") {
-		ann := countSQL(`SELECT COUNT(*) FROM book_annotations WHERE created_at >= ? AND created_at < ?`, fromS, toS)
-		finished := countSQL(`SELECT COUNT(*) FROM books WHERE finished_at >= ? AND finished_at < ?`, fromS, toS)
-		out = append(out, module.WeeklySection{
-			Module: "books", Title: "书架",
-			Metrics: []module.WeeklyMetric{
-				{Label: "新增书摘划线", Current: ann, NoPrevious: true},
-				{Label: "读完书籍", Current: finished, NoPrevious: true},
-			},
-		})
-	}
-	if !seen["assets"] && w.blockEnabled("assets") {
-		added := countSQL(`SELECT COUNT(*) FROM assets WHERE trashed_at IS NULL AND created_at >= ? AND created_at < ?`, fromS, toS)
-		out = append(out, module.WeeklySection{
-			Module: "assets", Title: "素材中心",
-			Metrics: []module.WeeklyMetric{{Label: "新增素材", Current: added, NoPrevious: true}},
-		})
-	}
-	if !seen["market"] && w.blockEnabled("market") {
-		// 仅查询当前设备区间内的流水数量。缺失时省略，不能把查询失败表述为零次。
-		if w.Broker != nil {
-			type activity struct {
-				Count int `json:"count"`
-			}
-			res, err := broker.Invoke[map[string]time.Time, activity](ctx, w.Broker, w.ID(), "market-v2.activity.v1", map[string]time.Time{"from": from, "to": to})
-			if err == nil {
-				out = append(out, module.WeeklySection{Module: "market", Title: "行情", Metrics: []module.WeeklyMetric{{Label: "本机预警记录", Current: res.Count, NoPrevious: true}}})
-			}
-		}
-	}
-	if !seen["github"] && w.blockEnabled("github") {
-		noted := countSQL(`SELECT COUNT(*) FROM github_star_meta WHERE updated_at >= ? AND updated_at < ?`, fromS, toS)
-		out = append(out, module.WeeklySection{
-			Module: "github", Title: "GitHub",
-			Metrics: []module.WeeklyMetric{{Label: "整理 Star 批注", Current: noted, NoPrevious: true}},
-		})
-	}
-	return out
+	return module.WeeklySection{Module: "market", Title: "行情", LocalOnly: true, Metrics: []module.WeeklyMetric{{Label: "本机预警记录", Current: *res.Count, NoPrevious: true}}}, true
 }

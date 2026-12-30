@@ -55,6 +55,7 @@ func TestProjectsModuleFrameworkConformance(t *testing.T) {
 			"projects.list.v1",
 			"projects.get.v1",
 			"projects.list_tasks.v1",
+			"projects.decision_tasks.v1",
 			"projects.create_task.v1",
 		},
 	})

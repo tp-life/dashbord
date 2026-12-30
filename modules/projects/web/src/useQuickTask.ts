@@ -4,6 +4,7 @@ import { parseQuick } from '@workbench/ui/datetime'
 import { NO_REMINDER, type TaskInput } from './api'
 import { useShell } from './runtime'
 import { useTaskSubmission } from './TaskDrafts'
+import type { TaskType } from './taskTypes'
 import { operationId } from './taskRequests'
 
 /**
@@ -23,18 +24,22 @@ function toTask(text: string): TaskInput | null {
 }
 
 /**
- * 按 projectId、milestoneId（string）绑定输入目标，onCreated 为成功后的刷新回调。
+ * 按 projectId、milestoneId（string）绑定输入目标，onCreated 为成功后的刷新回调，taskType 为输入时选择的类型，iterationId 为可选的当前开放迭代。
  * 返回当前文本、解析结果、忙碌状态及编辑、提交方法。失败由宿主提示，不清空未确认输入。
  */
-export function useQuickTask(projectId: string, milestoneId: string, onCreated: () => void) {
+export function useQuickTask(projectId: string, milestoneId: string, onCreated: () => void, taskType: TaskType = 'general', iterationId?: string) {
   const { notify } = useShell()
   const saveTask = useTaskSubmission(onCreated)
-  const [draft, setDraft] = useState({ text: '', operation: '' })
+  const [draft, setDraft] = useState({ text: '', operation: '', taskType })
   const [creating, setCreating] = useState(false)
   const pending = useRef(false)
-  const parsed = useMemo(() => toTask(draft.text), [draft])
+  // 与操作号一起固定输入时的类型，切换筛选后重试不能把同一创建请求变成另一类任务。
+  const parsed = useMemo(() => {
+    const input = toTask(draft.text)
+    return input ? { ...input, task_type: draft.taskType } : null
+  }, [draft])
   /** text（string）为本次编辑，即使改回相同文本也保留新版本。无返回值，随机源异常向上传递。 */
-  const edit = (text: string) => setDraft({ text, operation: operationId() })
+  const edit = (text: string) => setDraft({ text, operation: operationId(), taskType })
 
   /** 无参数。返回 Promise<void>。重复回车不产生第二个请求，只有原草稿未再编辑时才清空。 */
   const submit = async () => {
@@ -42,8 +47,8 @@ export function useQuickTask(projectId: string, milestoneId: string, onCreated: 
     pending.current = true
     setCreating(true)
     try {
-      const task = await saveTask(projectId, { ...parsed, milestone_id: milestoneId }, draft.operation)
-      setDraft((latest) => latest === draft ? { text: '', operation: '' } : latest)
+      const task = await saveTask(projectId, { ...parsed, iteration_id: iterationId, milestone_id: milestoneId }, draft.operation)
+      setDraft((latest) => latest === draft ? { text: '', operation: '', taskType } : latest)
       notify('已添加任务 #' + task.number)
       onCreated()
     } catch (error) {

@@ -22,7 +22,7 @@
 | `projects` | 项目 | 11 | 9 | 5 | 10 | `ai`, `proxy` | 101 | 1 | `projects` | [README](../../modules/projects/README.md) |
 | `push` | 提醒推送 | 0 | 0 | 0 | 0 | - | 12 | 0 | - | [README](../../modules/push/README.md) |
 | `rss` | 阅读 | 13 | 4 | 3 | 12 | `ai`, `ai.asr`, `tokens`, `proxy`, `net.private` | 57 | 2 | `rss` | [README](../../modules/rss/README.md) |
-| `schedule` | 日程 | 7 | 8 | 2 | 34 | `ai` | 89 | 2 | `schedule` | [README](../../modules/schedule/README.md) |
+| `schedule` | 日程 | 10 | 8 | 2 | 34 | `ai` | 89 | 2 | `schedule` | [README](../../modules/schedule/README.md) |
 | `warnings` | 自我警示 | 2 | 0 | 0 | 1 | - | 7 | 1 | `warnings` | [README](../../modules/warnings/README.md) |
 
 ## 2. 跨模块依赖拓扑图

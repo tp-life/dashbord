@@ -20,6 +20,7 @@ type milestoneDraftRequest struct {
 		Title         string     `json:"title"`
 		Description   string     `json:"description"`
 		DueAt         *time.Time `json:"due_at"`
+		Weight        *int       `json:"weight,omitempty"`
 		Done          bool       `json:"done"`
 		RemindMinutes int        `json:"remind_minutes"`
 	} `json:"input"`
@@ -47,7 +48,7 @@ func (m *Module) handleMilestoneDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := req.Input
-	ms := Milestone{ProjectID: req.Project, Title: in.Title, Description: in.Description, DueAt: in.DueAt, Done: in.Done, RemindMinutes: in.RemindMinutes}
+	ms := Milestone{ProjectID: req.Project, Title: in.Title, Description: in.Description, DueAt: in.DueAt, Done: in.Done, Weight: in.Weight, RemindMinutes: in.RemindMinutes}
 	id := req.Target
 	if req.Expected != nil {
 		ms.UpdatedAt = *req.Expected

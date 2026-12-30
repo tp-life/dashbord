@@ -1,3 +1,4 @@
+/** 部署导航只经宿主插槽发布公开入口、汇总统计及延迟渲染回调，不对外传递实例对象。 */
 import { useCallback, useLayoutEffect } from 'react'
 import { Zap } from 'lucide-react'
 import type { PanelRenderProps } from '@workbench/sdk'
@@ -39,7 +40,9 @@ export function DeployNavSection({ payload }: PanelRenderProps<ProjectsNavPayloa
     actions: [{ id: 'deploy.quick', label: '快速部署', title: '一键部署本地二进制 / dist 目录 / Docker 到服务器', icon: Zap, run: ctl.openQuickDeploy }],
     footer: ctl.footerExtra,
     refresh: ctl.refresh,
-    projectStats: ctl.instanceStats,
+    // 授权变化或断线时不再发布旧统计，避免把上一份实例状态当成最新状态。
+    projectStatsReady: ctl.instanceStatsReady,
+    projectStats: ctl.instanceStatsReady ? ctl.instanceStats : new Map(),
     deployTab: (a) =>
       ctl.renderProjectDeploy({
         id: a.project.id,

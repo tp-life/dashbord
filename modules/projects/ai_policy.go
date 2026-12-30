@@ -1,0 +1,315 @@
+// 项目外发限制随项目同步。运行中的请求只留在本机，撤权不必等待模型或数据库事务结束。
+package projects
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/ai"
+
+	"dashbord/modules/projects/domain/disclosure"
+)
+
+// aiPolicySnapshot 只包含授权规则和乐观并发版本，不读取项目脚本或凭据。
+type aiPolicySnapshot struct {
+	Policy  string    `json:"policy"`
+	Updated time.Time `json:"updated_at"`
+}
+
+// aiPolicy 接收 ctx（请求上下文）、id（项目标识），返回规则快照或读取错误。单条只读查询无需加锁，回收项目不可见。
+func (s *Store) aiPolicy(ctx context.Context, id string) (aiPolicySnapshot, error) {
+	var v aiPolicySnapshot
+	err := s.db.QueryRowContext(ctx, "SELECT ai_policy,updated_at FROM projects_live_items WHERE id=?", id).Scan(&v.Policy, &v.Updated)
+	return v, err
+}
+
+// allowsAI 接收 ctx（请求上下文）和 id（稳定项目标识），返回是否允许逐次预览。读取失败拒绝，绝不降级为默认放行。
+func (s *Store) allowsAI(ctx context.Context, id string) bool {
+	v, err := s.aiPolicy(ctx, id)
+	return err == nil && disclosure.Reviewable(v.Policy)
+}
+
+// setAIPolicy 接收 ctx（请求上下文）、id（项目标识）、next（目标规则与原项目版本），返回是否已提交和写入或补登错误。
+// 与回收、同步和其他编辑共用提交边界。规则及出站待办原子写入，提交后才登记同步，不在写事务内等待模型。
+func (s *Store) setAIPolicy(ctx context.Context, id string, next aiPolicySnapshot) (bool, error) {
+	if next.Updated.IsZero() || next.Policy != "disabled" && next.Policy != "review" {
+		return false, errors.New("缺少有效的规则或项目版本")
+	}
+	if err := s.beginProjectWrite(); err != nil {
+		return false, err
+	}
+	defer s.endProjectWrite()
+	s.removalMu.Lock()
+	defer s.removalMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var before, raw string
+	var updated time.Time
+	if err = tx.QueryRowContext(ctx, "SELECT ai_policy,updated_at,lifecycle_json FROM projects_live_items WHERE id=?", id).Scan(&before, &updated, &raw); err != nil {
+		return false, err
+	}
+	// 事务已读取数据库实际版本。SQLite 快照过期时不能升级为写事务；避免将历史库不同精度的时间再次序列化成 SQL 比较值。
+	if !updated.Equal(next.Updated) {
+		return false, errors.New("项目已变化，请重新核对")
+	}
+	if before == next.Policy {
+		if err = tx.Rollback(); err != nil {
+			return false, err
+		}
+		return false, s.recoverEntityReceipt("project", id)
+	}
+	now := time.Now().UTC()
+	if !now.After(updated) {
+		now = updated.Add(time.Nanosecond)
+	}
+	result, err := tx.ExecContext(ctx, "UPDATE projects_items SET ai_policy=?,updated_at=?,recycle_pending_at=? WHERE id=? AND recycled_at IS NULL AND ai_policy=?", next.Policy, now, now, id, before)
+	if err != nil {
+		return false, err
+	}
+	if n, e := result.RowsAffected(); e != nil || n != 1 {
+		return false, errors.New("项目版本已变化")
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	s.aiRuns.cancel(id)
+	if err = s.flushRecycle(recycleReceipt{"project", id, raw, now}, nil); err != nil {
+		return true, errors.Join(errRecyclePending, err)
+	}
+	return true, nil
+}
+
+// handleAIPolicy 接收 w（响应）和 r（读取或显式修改），无返回值。用户即使未配置模型也能禁止项目外发。
+func (m *Module) handleAIPolicy(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	w.Header().Set("Cache-Control", "private, no-store")
+	if r.Method == http.MethodPost {
+		var next aiPolicySnapshot
+		if !decode(w, r, &next) {
+			return
+		}
+		committed, err := m.st.setAIPolicy(r.Context(), id, next)
+		if committed {
+			m.changed("项目 AI 使用限制已更新")
+		}
+		if err != nil {
+			if committed {
+				writeErr(w, 503, errors.New("限制已保存，同步登记待补办"))
+			} else {
+				writeErr(w, 409, errors.New("未能更新限制，请核对项目版本"))
+			}
+			return
+		}
+	}
+	v, err := m.st.aiPolicy(r.Context(), id)
+	if err != nil {
+		writeErr(w, 404, errors.New("项目不可用"))
+		return
+	}
+	writeJSON(w, 200, v)
+}
+
+// aiRunBook 跟踪当前设备在途的模型请求。仅保存取消函数与项目标识，无正文、密钥、同步和备份。
+type aiRunBook struct {
+	mu     sync.Mutex
+	next   uint64
+	active map[string]map[uint64]context.CancelFunc
+	recent []aiDispatch
+	// 本机审批代数与数据版本分离。用户可只作废当前确认，不需要改动或同步项目设置。
+	epoch   uint64
+	revoked map[string]uint64
+}
+
+// generation 接收 id（项目标识），返回设备内当前审批代数，无错误。重启后原票据表随进程释放。
+func (b *aiRunBook) generation(id string) uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.generationLocked(id)
+}
+
+// generationLocked 接收 id（项目标识），返回全局和本项目撤销次数之和，无异常。
+// 调用方持有运行记录锁，使计算代次与签发确认之间不会被停止操作打断。
+func (b *aiRunBook) generationLocked(id string) uint64 {
+	return b.epoch + b.revoked[id]
+}
+
+// register 接收 parent（请求上下文）与 id（项目标识），返回可取消的上下文和释放函数，无错误。
+// 先登记后重新读权限，确保撤销发生在登记之前或之后都能阻断后续调度。锁不跨数据库和模型调用。
+func (b *aiRunBook) register(parent context.Context, id string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	b.mu.Lock()
+	if b.active == nil {
+		b.active = make(map[string]map[uint64]context.CancelFunc)
+	}
+	if b.active[id] == nil {
+		b.active[id] = make(map[uint64]context.CancelFunc)
+	}
+	b.next++
+	key := b.next
+	b.active[id][key] = cancel
+	b.mu.Unlock()
+	// 无参收尾函数，无返回值和异常。迟到的旧请求不得删除新会话的取消句柄。
+	return ctx, func() {
+		cancel()
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(b.active[id], key)
+		if len(b.active[id]) == 0 {
+			delete(b.active, id)
+		}
+	}
+}
+
+// cancel 接收 id（项目标识，空值表示全部），无返回值和错误。已发出的外部请求不能撤回，只取消仍可中止的工作。
+func (b *aiRunBook) cancel(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// 先作废尚未调度的确认，再中止已登记的任务。两步持有同一把锁，发送方登记后也会复核代数。
+	if id == "" {
+		b.epoch++
+	} else {
+		if b.revoked == nil {
+			b.revoked = make(map[string]uint64)
+		}
+		b.revoked[id]++
+	}
+	for project, requests := range b.active {
+		if id != "" && id != project {
+			continue
+		}
+		for _, cancel := range requests {
+			cancel()
+		}
+		delete(b.active, project)
+	}
+}
+
+// approvedAI 将一次经预览的来源绑定到项目版本。模型端口仍由宿主提供，包装器不保留会话正文。
+type approvedAI struct {
+	LLMStreamer
+	store      *Store
+	project    string
+	version    time.Time
+	expires    time.Time
+	generation uint64
+	dispatch   aiDispatch
+	recheck    func(context.Context) bool
+}
+
+// Stream 接收 parent（请求上下文）、req（经预览的模型请求）与 delta（文本回调），返回模型结果或撤权、请求错误。
+// 获取发送权后再读规则，撤销时丢弃迟到增量，避免已取消的内容继续显示。
+func (a approvedAI) Stream(parent context.Context, req ai.Request, delta func(string)) (ai.Result, error) {
+	ctx, release := a.store.aiRuns.register(parent, a.project)
+	defer release()
+	current, err := a.store.aiPolicy(ctx, a.project)
+	if err != nil || !time.Now().Before(a.expires) || a.store.aiRuns.generation(a.project) != a.generation || !current.Updated.Equal(a.version) || !disclosure.Reviewable(current.Policy) || ctx.Err() != nil {
+		return ai.Result{}, errors.New("项目授权已变化")
+	}
+	// 外部资料不受项目数据库版本保护。在登记可撤销请求之后复核来源，期间不持有调度锁。
+	// 资料复核可能需要额外网络往返，确认只允许在原始有效期内启动模型，已启动的流仍由停止信号控制。
+	if (a.recheck != nil && !a.recheck(ctx)) || !time.Now().Before(a.expires) || ctx.Err() != nil || a.store.aiRuns.generation(a.project) != a.generation {
+		return ai.Result{}, errAIContext
+	}
+	// 接收 text（模型增量字符串），无返回值和错误。取消后即使提供方继续回调也不再投递。
+	receive := func(text string) {
+		if ctx.Err() == nil && delta != nil {
+			delta(text)
+		}
+	}
+	res, err := a.LLMStreamer.Stream(ctx, req, receive)
+	// 回执只说明模型调用结果。后续资料复核仍可丢弃答案，取消也不表示已经撤回外部数据。
+	a.store.aiRuns.record(a.dispatch, err == nil && ctx.Err() == nil)
+	if ctx.Err() != nil {
+		return ai.Result{}, ctx.Err()
+	}
+	return res, err
+}
+
+// aiOwner 接收 r（宿主鉴权请求），返回确认所属身份。显式提供身份解析器却无法确认时返回空串并拒绝签发。
+func (m *Module) aiOwner(r *http.Request) string {
+	if m.DraftOwner == nil {
+		return "local"
+	}
+	return strings.TrimSpace(m.DraftOwner(r))
+}
+
+// aiReference 只描述授权来源的种类与标识。只在内存内区分任务，不向界面返回历史笔记标识。
+type aiReference struct {
+	Kind string
+	ID   string
+}
+
+// aiDispatch 是设备本次运行内的操作回执，不含任何问题、回答、地址、令牌或原始文件名，不同步和备份。
+type aiDispatch struct {
+	Project string        `json:"-"`
+	Task    string        `json:"-"`
+	Owner   string        `json:"-"`
+	Action  string        `json:"action"`
+	Sources []aiReference `json:"-"`
+	Kinds   []string      `json:"kinds,omitempty"`
+	Files   int           `json:"files,omitempty"`
+	At      time.Time     `json:"at"`
+	Success bool          `json:"success"`
+}
+
+// record 接收 entry（调用元数据）和 success（上游调用是否成功），无返回值或异常。
+// 全局上限防止会话越多占用越大。仅在短临界区内移动元数据，不持锁等待模型。
+func (b *aiRunBook) record(entry aiDispatch, success bool) {
+	entry.At = time.Now().UTC()
+	entry.Success = success
+	// 内部保留逐条来源标识。界面只列出涉及的种类，避免多个提交或页面生成重复标签。
+	seen := map[string]bool{}
+	for _, s := range entry.Sources {
+		if !seen[s.Kind] {
+			entry.Kinds = append(entry.Kinds, s.Kind)
+			seen[s.Kind] = true
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.recent) >= 128 {
+		copy(b.recent, b.recent[1:])
+		b.recent = b.recent[:127]
+	}
+	b.recent = append(b.recent, entry)
+}
+
+// history 接收项目、用户和任务标识（string），返回最近五条同范围调用元数据，无异常。
+// 项目会话不展示其他任务的来源和操作，缺失身份不返回历史。快照里的切片发布后不再修改。
+func (b *aiRunBook) history(project, owner, task string) []aiDispatch {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var result []aiDispatch
+	for i := len(b.recent) - 1; i >= 0 && len(result) < 5; i-- {
+		item := b.recent[i]
+		if owner == "" || item.Owner != owner || item.Project != project || item.Task != task {
+			continue
+		}
+		result = append(result, item)
+	}
+	return result
+}
+
+// handleAIStop 接收 w（HTTP 响应）和 r（当前项目停止请求），无返回值。缺少身份或项目不可见时拒绝。
+// 不改动便携权限，不触发同步，不能控制手工交接的外部进程，也不声称已追回发出的资料。
+func (m *Module) handleAIStop(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id := chi.URLParam(r, "id")
+	owner := m.aiOwner(r)
+	if _, err := m.st.aiPolicy(r.Context(), id); err != nil || owner == "" {
+		writeErr(w, 403, errAIContext)
+		return
+	}
+	m.st.aiRuns.cancel(id)
+	m.st.aiRuns.record(aiDispatch{Project: id, Owner: owner, Action: "stop"}, true)
+	m.changed("已撤销本机项目 AI 确认")
+	writeJSON(w, 200, map[string]bool{"revoked": true})
+}

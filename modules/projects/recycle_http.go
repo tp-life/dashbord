@@ -16,7 +16,7 @@ func (m *Module) handleRecycleList(w http.ResponseWriter, r *http.Request) {
 	after := recycleCursor{q.Get("before"), q.Get("kind"), q.Get("id")}
 	if after != (recycleCursor{}) {
 		_, err := time.Parse(time.RFC3339Nano, after.at)
-		if err != nil || after.id == "" || (after.kind != "task" && after.kind != "milestone") {
+		if err != nil || after.id == "" || (after.kind != "task" && after.kind != "iteration" && after.kind != "requirement" && after.kind != "milestone") {
 			writeErr(w, 400, errors.New("回收站分页位置无效"))
 			return
 		}
@@ -44,7 +44,7 @@ func (m *Module) handleRestorePlan(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if (in.Kind != "task" && in.Kind != "milestone") || in.Batch == "" || in.Updated.IsZero() || in.ID == "" {
+	if (in.Kind != "task" && in.Kind != "iteration" && in.Kind != "requirement" && in.Kind != "milestone") || in.Batch == "" || in.Updated.IsZero() || in.ID == "" {
 		writeErr(w, http.StatusPreconditionRequired, errors.New("请重新选择待恢复记录"))
 		return
 	}

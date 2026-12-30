@@ -28,7 +28,7 @@ func (d ProjectDeletion) Validate() error {
 	}
 	var prev [2]string
 	for _, key := range d.Members {
-		if (key[0] != "milestone" && key[0] != "release_plan" && key[0] != "task") || strings.TrimSpace(key[1]) == "" || key[0] < prev[0] || (key[0] == prev[0] && key[1] <= prev[1]) {
+		if (key[0] != "iteration" && key[0] != "requirement" && key[0] != "milestone" && key[0] != "release_plan" && key[0] != "run_profile" && key[0] != "workflow" && key[0] != "task") || strings.TrimSpace(key[1]) == "" || key[0] < prev[0] || (key[0] == prev[0] && key[1] <= prev[1]) {
 			return ErrInvalid
 		}
 		prev = key

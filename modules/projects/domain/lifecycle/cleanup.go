@@ -42,7 +42,7 @@ func (f CleanupFacts) Assess(now time.Time) (Assessment, error) {
 	if f.State == nil || f.State.RecycledAt == nil || f.State.Batch != f.Batch {
 		return out, ErrChanged
 	}
-	if f.Kind != "group" && f.Kind != "project" && f.Kind != "task" && f.Kind != "milestone" {
+	if f.Kind != "group" && f.Kind != "project" && f.Kind != "task" && f.Kind != "iteration" && f.Kind != "requirement" && f.Kind != "milestone" {
 		return out, ErrInvalid
 	}
 	p := f.Peers

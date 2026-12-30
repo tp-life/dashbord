@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Cable, Copy, ExternalLink, Globe, Loader2, Pencil, Play, Plus, RefreshCw, Search, Server, Square, Trash2, X } from 'lucide-react'
+import { switchProxy } from './proxySwitch'
 import { CopyText } from './ConnectGuide'
 import { QuickExposeModal } from './QuickExposeModal'
 import { localTarget, opensInBrowser, publicAddr, randomPassword, servesItself, suggestPort, tunnelOptions, uniqueName, type FrpPlugin, type TunnelOptions } from './tunnelUtil'
@@ -7,7 +8,7 @@ import { PathPickButton } from './runtime'
 import { api } from './runtime'
 import { useShell } from './runtime'
 import { openDeployHost } from './runtime'
-import type { Host, InitTask } from './runtime'
+import { FrpMachinesV1, type Installation, type MachineChoice } from './networkMachines'
 import { EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, Tag, type Tone } from './runtime'
 import { type FrpServer, type FrpProxy, isP2P, type Overview, type ProbeResult, CLIENT_STATE, clientLabel, serverLabel, ClientName, type FrpData, useLivePolling, Modal, LoadingOrError, type EditorMode } from './FrpPages'
 
@@ -68,16 +69,18 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
     return { label: s.status, tone: 'error' as Tone, title: s.err }
   }
 
+  /** 接收 p（FrpProxy，当前行），返回 Promise<void>。失败仅提示并重新读取，避免重试反转已生效的开关。 */
   const toggle = async (p: FrpProxy) => {
+    if (busy) return
     setBusy(p.id)
     try {
-      const r = await api<{ note?: string; warning?: string }>(`/api/frp/proxies/${p.id}`, { method: 'PUT', body: JSON.stringify({ ...p, enabled: !p.enabled }) })
+      const r = await switchProxy(p)
       notify(r.warning || (p.enabled ? '已停用' : '已启用'), Boolean(r.warning))
-      const next = await data.refresh()
-      data.refreshLive(next || ov, 'clients')
-    } catch (e: any) {
-      notify(e.message, true)
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '切换隧道失败，请核对状态', true)
     } finally {
+      const next = await data.refresh()
+      if (next) void data.refreshLive(next, 'clients')
       setBusy('')
     }
   }
@@ -310,7 +313,7 @@ export function FrpTunnelsTab({ data, active }: { data: FrpData; active: boolean
                               ? [{ label: '添加访问端', icon: Plus, onClick: () => setEditing({ type: 'visitor', target_id: p.id, enabled: true }) }]
                               : []),
                             ...(p.type !== 'visitor' ? [{ label: '复制隧道', icon: Copy, onClick: () => setEditing(copyOf(p, ov)) }] : []),
-                            { label: p.enabled ? '停用' : '启用', icon: p.enabled ? Square : Play, disabled: busy === p.id, onClick: () => toggle(p) },
+                            { label: p.enabled ? '停用' : '启用', icon: p.enabled ? Square : Play, disabled: Boolean(busy) || !p.revision, onClick: () => toggle(p) },
                             { label: '删除', icon: Trash2, danger: true, separator: true, onClick: () => remove(p) },
                           ]}
                         />
@@ -471,7 +474,9 @@ function TunnelEditor({
   // Where the tunnel lives: "c:<client>" for a machine with frpc, "local" / "h:<host>" for one
   // that gets frpc installed on save.
   const [machine, setMachine] = useState(startClient ? `c:${startClient}` : ov.local_unsupported ? '' : 'local')
-  const [hosts, setHosts] = useState<Host[]>([])
+  const machines = useContext(FrpMachinesV1)
+  const currentMachines = useRef(machines)
+  const [hosts, setHosts] = useState<MachineChoice[]>([])
   const [serverId, setServerId] = useState(ov.servers[0]?.id || '')
   const [step, setStep] = useState('')
   const [installedClient, setInstalledClient] = useState('')
@@ -533,11 +538,22 @@ function TunnelEditor({
   const freeHosts = hosts.filter((h) => !ov.clients.some((c) => c.host_id === h.id))
   const whereLabel = client ? clientLabel(client) : machine === 'local' ? '本机' : hosts.find((h) => `h:${h.id}` === machine)?.name || '这台机器'
   useEffect(() => {
-    if (!isNew) return
-    api<Host[]>('/api/hosts')
-      .then(setHosts)
-      .catch(() => setHosts([]))
-  }, [isNew])
+    currentMachines.current = machines
+    let closed = false
+    setHosts([])
+    if (isNew && machines) {
+      void machines.list().then((rows) => {
+        if (!closed) setHosts(rows)
+      }).catch(() => {
+        if (!closed) setHosts([])
+      })
+    }
+    // 弹窗关闭或授权撤下后立即停止观察，不能自动重新提交安装。
+    return () => {
+      closed = true
+      currentMachines.current = null
+    }
+  }, [isNew, machines])
   const plugins = pluginsFor(mode, f.webType, f.p2p)
   const plugin: FrpPlugin = plugins.includes(f.plugin) ? f.plugin : ''
   const selfServed = servesItself(plugin)
@@ -632,13 +648,19 @@ function TunnelEditor({
       })
     } else {
       setStep(`正在为 ${whereLabel} 安装 frpc…`)
-      let task = await api<InitTask>(`/api/hosts/${hostId}/frpc`, { method: 'POST', body: JSON.stringify({ server_id: serverId }) })
-      while (task.status === 'running') {
-        await new Promise((r) => window.setTimeout(r, 1500))
-        task = await api<InitTask>(`/api/init-tasks/${task.id}`)
-        const last = task.logs?.[task.logs.length - 1]?.message
-        if (last) setStep(`安装 frpc：${last}`)
+      if (!machines || currentMachines.current !== machines || !freeHosts.some((h) => h.id === hostId)) {
+        throw new Error('机器目录不可用或目标已失效，请重新选择')
       }
+      // 安装接口由 FRP 自己提供。任务由部署管理，仅通过状态端口观察，失败或超时后不重发安装。
+      let task = await api<Installation>(`/api/hosts/${encodeURIComponent(hostId)}/frpc`, { method: 'POST', body: JSON.stringify({ server_id: serverId }) })
+      const deadline = Date.now() + 15 * 60 * 1000
+      while (task.status === 'running') {
+        await new Promise((resolve) => window.setTimeout(resolve, 1500))
+        if (currentMachines.current !== machines) throw new Error('机器目录已关闭，请核对安装结果')
+        if (Date.now() >= deadline) throw new Error('等待安装超时，请在机器页面核对任务进度')
+        task = await machines.installation(task.id, hostId)
+      }
+      if (currentMachines.current !== machines) throw new Error('请重新确认安装结果')
       if (task.status !== 'success') {
         setInstallFailedHost(hostId)
         throw new Error(`frpc 安装失败：${task.error || task.status}`)

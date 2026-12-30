@@ -1,0 +1,161 @@
+// 交接模板回归使用两个隔离的项目存储与本机临时仓库。只通过项目自身的同步、快照和公开路由验证边界。
+package projects
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"dashbord/modules/projects/domain/disclosure"
+	wbstore "github.com/tp-life/workbench/store"
+	"github.com/tp-life/workbench/syncer"
+)
+
+// TestBriefTemplateSync 接收 t（*testing.T），无返回值。旧库升级后出现伪造模板、离线修改丢失、重复出站或历史覆盖恢复结果时失败。
+func TestBriefTemplateSync(t *testing.T) {
+	ctx := t.Context()
+	migrations := (&Module{}).Migrations()
+	old, left := openProjectsAt(t, migrations[:36])
+	project, err := left.CreateProject(Project{Name: "模板同步"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = old.MigrateModule(SyncModProjects, migrations); err != nil {
+		t.Fatal(err)
+	}
+	wb, right := openTestProjectsStore(t)
+	a, b := NewProjectsAdapter(left), NewProjectsAdapter(right)
+	// export 接收适配器，返回此项目唯一的规范记录，缺失或编码异常时终止。
+	export := func(adapter *ProjectsAdapter) syncer.ChangeRecord {
+		t.Helper()
+		rec, e := adapter.ExportEntity(ctx, "project", project.ID, syncer.ExportOpts{})
+		if e != nil || rec == nil {
+			t.Fatal(e)
+		}
+		return *rec
+	}
+	if strings.Contains(string(export(a).Payload), "brief_templates") {
+		t.Fatal("升级不应改变空项目载荷")
+	}
+	original := disclosure.BriefTemplate{Kind: "fix", Name: "回归", Text: "先复现再确认"}
+	x, y := original, original
+	x.Text = "核对边界输入"
+	y.Text = "核对重试条件"
+	// save 接收仓储、原标识和新模板，按界面相同的条件写入。返回空，版本不符或回执缺失即失败。
+	save := func(s *Store, id string, next disclosure.BriefTemplate) {
+		t.Helper()
+		_, at, e := s.briefTemplates(ctx, project.ID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if ok, e := s.changeBriefTemplate(ctx, project.ID, briefTemplateCommand{Action: "save", Expected: at, ID: id, Template: &next}); !ok || e != nil {
+			t.Fatal(ok, e)
+		}
+	}
+	save(left, "", original)
+	initial := export(a)
+	initial.HLC = "1800000000000-00001-left"
+	if _, err = b.ApplyRemote(ctx, initial, nil, syncer.ApplyOpts{LocalDeviceID: "right"}); err != nil {
+		t.Fatal(err)
+	}
+	if n, e := wb.PendingOutboxCount(SyncModProjects); e != nil || n != 0 {
+		t.Fatal("接收模板产生回环", n, e)
+	}
+	save(left, original.ID(), x)
+	save(right, original.ID(), y)
+	remote := export(b)
+	remote.BaseHLC, remote.HLC = initial.HLC, "1800000001000-00001-right"
+	base := &wbstore.SyncState{BaseHash: initial.Hash, BaseHLC: initial.HLC, FieldHLCs: initial.FieldHLCs, LocalDirty: true}
+	if _, err = a.ApplyRemote(ctx, remote, base, syncer.ApplyOpts{LocalDeviceID: "left"}); err != nil {
+		t.Fatal(err)
+	}
+	merged := export(a)
+	merged.BaseHLC, merged.HLC = initial.HLC, "1800000002000-00001-left"
+	if _, err = b.ApplyRemote(ctx, merged, base, syncer.ApplyOpts{LocalDeviceID: "right"}); err != nil {
+		t.Fatal(err)
+	}
+	items, _, err := right.briefTemplates(ctx, project.ID)
+	if err != nil || items[x.ID()].Template == nil || items[y.ID()].Template == nil || items[original.ID()].Version != 2 ||
+		items[original.ID()].Template != nil || merged.Hash != export(b).Hash {
+		t.Fatal("两端同名副本没有收敛", err)
+	}
+	stable := &wbstore.SyncState{BaseHash: merged.Hash, BaseHLC: merged.HLC, FieldHLCs: merged.FieldHLCs}
+	if result, e := b.ApplyRemote(ctx, merged, stable, syncer.ApplyOpts{LocalDeviceID: "right"}); e != nil || result.NeedsPush {
+		t.Fatal(result, e)
+	}
+	if _, err = b.RestoreSnapshot(ctx, []syncer.ChangeRecord{initial}, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	restored, _, err := right.briefTemplates(ctx, project.ID)
+	replay := restored.Merge(items)
+	if err != nil || replay[original.ID()].Version != 3 || replay[original.ID()].Template == nil || replay[x.ID()].Version != 2 || replay[y.ID()].Version != 2 {
+		t.Fatal("离线旧版本覆盖快照", err)
+	}
+}
+
+// TestBriefTemplateHandoff 接收 t（*testing.T），无返回值。校验失效、跨模板消费预览或只读范围丢失时终止。
+// 用例不启动外部代理，简报和一次性确认只存在于请求中。
+func TestBriefTemplateHandoff(t *testing.T) {
+	_, s := openTestProjectsStore(t)
+	p, err := s.CreateProject(Project{Name: "模板交接", LocalDir: newFixtureRepo(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(s)
+	path := p.ID + "/handoff-templates"
+	template := disclosure.BriefTemplate{Kind: "review", Name: "安全复核", Text: "逐项核对输入"}
+	bad := template
+	bad.Text = "TOKEN=fixture-private"
+	cmd := briefTemplateCommand{Action: "save", Expected: p.UpdatedAt, Template: &bad}
+	if got := aiPost(t, m, path, cmd); got.Code != 400 || strings.Contains(got.Body.String(), "fixture-private") {
+		t.Fatal("敏感输入被保存或回显")
+	}
+	cmd.Template = &template
+	if got := aiPost(t, m, path, cmd); got.Code != 200 {
+		t.Fatal(got.Body)
+	}
+	stale := briefTemplateCommand{Action: "remove", ID: template.ID(), Expected: p.UpdatedAt}
+	if got := aiPost(t, m, path, stale); got.Code != 409 {
+		t.Fatal("过期移除请求被接受")
+	}
+	task, err := s.CreateTask(Task{ProjectID: p.ID, Title: "按模板交接"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = s.GetProject(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := readTaskWorkspace(t.Context(), p, task)
+	if err != nil || len(ws.Trees) != 1 {
+		t.Fatal("工作树不可用", err)
+	}
+	route := p.ID + "/tasks/" + task.ID + "/handoff/"
+	in := handoffInput{Tree: ws.Trees[0], ProjectVersion: p.UpdatedAt, Version: task.UpdatedAt, TemplateID: template.ID(), Template: "feature"}
+	if got := aiPost(t, m, route+"draft", in); got.Code != 409 {
+		t.Fatal("允许改变只读模板范围")
+	}
+	in.Template = template.Kind
+	var doc map[string]string
+	if got := aiPost(t, m, route+"draft", in); got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &doc) != nil ||
+		!strings.Contains(doc["body"], template.Text) || !strings.Contains(doc["body"], "禁止改动文件") {
+		t.Fatal("简报缺少约束或补充文字", got.Body)
+	}
+	in.Body = doc["body"]
+	if got := aiPost(t, m, route+"preview", in); got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &doc) != nil || doc["confirmation"] == "" {
+		t.Fatal(got.Body)
+	}
+	in.Confirmation = doc["confirmation"]
+	in.TemplateID = ""
+	if got := aiPost(t, m, route+"export", in); got.Code != 409 {
+		t.Fatal("允许跨模板使用下载确认")
+	}
+	stale.Expected = p.UpdatedAt
+	if got := aiPost(t, m, path, stale); got.Code != 200 {
+		t.Fatal(got.Body)
+	}
+	items, _, err := s.briefTemplates(t.Context(), p.ID)
+	if err != nil || items[template.ID()].Version != 2 || items[template.ID()].Template != nil {
+		t.Fatal("删除后仍有正文", err)
+	}
+}

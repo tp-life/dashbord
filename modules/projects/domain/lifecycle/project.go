@@ -10,6 +10,7 @@ import (
 type Member struct {
 	Kind        string `json:"kind"`
 	ID          string `json:"id"`
+	Iteration   string `json:"iteration,omitempty"`
 	Milestone   string `json:"milestone,omitempty"`
 	Independent string `json:"independent,omitempty"`
 }
@@ -32,7 +33,7 @@ func (b *ProjectBatch) Validate() error {
 	seen := make(map[[2]string]bool, len(b.Members))
 	for _, m := range b.Members {
 		key := [2]string{m.Kind, m.ID}
-		if strings.TrimSpace(m.ID) == "" || seen[key] || (m.Kind != "task" && m.Kind != "milestone" && m.Kind != "release_plan") || (m.Kind != "task" && m.Milestone != "") || (m.Kind == "release_plan" && m.Independent != "") {
+		if strings.TrimSpace(m.ID) == "" || seen[key] || (m.Kind != "task" && m.Kind != "iteration" && m.Kind != "requirement" && m.Kind != "milestone" && m.Kind != "release_plan" && m.Kind != "run_profile" && m.Kind != "workflow") || (m.Kind != "task" && (m.Milestone != "" || m.Iteration != "")) || len(m.Iteration) > 256 || strings.TrimSpace(m.Iteration) != m.Iteration || ((m.Kind == "release_plan" || m.Kind == "run_profile" || m.Kind == "workflow") && m.Independent != "") {
 			return ErrInvalid
 		}
 		seen[key] = true

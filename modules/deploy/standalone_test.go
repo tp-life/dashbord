@@ -36,11 +36,32 @@ func (s standaloneRecords) CountDeployProjects() (int, error) { return s.reader.
 func TestDeployStandalone(t *testing.T) {
 	app, h := moduletest.NewHost(t, "deploy")
 	reader := records.NewProjectReader(h.Broker())
-	ds := deploystore.NewStore(h.Store(), deploystore.Hooks{GetProject: reader.GetProject, ProjectSummary: reader.Summary})
+	ds := deploystore.NewStore(h.Store(), deploystore.Hooks{GetProject: reader.GetProject, ProjectSummary: reader.Summary, ProjectSummaries: reader.Summaries, LocalSudo: records.NewSudoSource(h.Broker())})
 	st := standaloneRecords{Records: &deploytest.Records{Deploy: ds, Kernel: h.Store(), Cipher: h.Store().Cipher()}, reader: reader}
 	m := NewServer(st, nil)
 	if err := app.Register(m); err != nil {
 		t.Fatal(err)
+	}
+	// 装配只保留执行时的授权端口，获取本机目标和转换为连接参数都不能产生口令快照。
+	target := ds.LocalHost()
+	if target.SudoPassword != "" || target.LocalSudo == nil || target.Connection().LocalSudo == nil {
+		t.Fatal("本机目标未保留独立的延迟认证端口")
+	}
+	// 即使误把端口赋给远端或跳板，跨过连接边界时也必须移除。反向传入的 SSH 密码同样不得在本机生效。
+	target.SudoPassword = "remote"
+	remote := &deploymodel.Host{ID: "remote", LocalSudo: target.LocalSudo, JumpChain: []*deploymodel.Host{target}}
+	if conn := remote.Connection(); conn.LocalSudo != nil || len(conn.JumpChain) != 1 || conn.JumpChain[0].LocalSudo != nil || target.Connection().SudoPassword != "" {
+		t.Fatal("本机与远端的认证路径未隔离")
+	}
+	// 只注册部署即可取得原有机器通道。项目缺席时不能增加实例目录或改变机器凭据的默认同步范围。
+	parts := app.SyncModules()
+	if len(parts) != 1 || parts[0].ModuleID != "deploy" || parts[0].Adapter.Module() != "hosts" ||
+		parts[0].Meta == nil || parts[0].Meta.DefaultEnabled || len(parts[0].Refresh) != 1 || parts[0].Refresh[0].Type != "hosts.changed" {
+		t.Fatal("独立部署未保留机器同步目录和刷新协议")
+	}
+	// 独立工作台没有旗舰数据库引导。按固定标识读取即可判断所有者是否完成初始化，无需持有事务。
+	if _, err := ds.GetInitScript("builtin-docker"); err != nil {
+		t.Fatalf("独立部署缺少内置脚本 %v", err)
 	}
 	handler := app.BuildHandler()
 	m.Start()

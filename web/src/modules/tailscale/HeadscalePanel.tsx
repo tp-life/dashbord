@@ -20,10 +20,10 @@ import {
 import { api, formatTime } from './runtime'
 import { useShell } from './runtime'
 import { useLiveEvent } from './runtime'
-import type { Host } from '../../types'
+import { useMachineChoices } from './machines'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, Segmented, StatusDot, Tag } from './runtime'
-import { CopyText } from '@workbench-modules/frp/ConnectGuide'
-import { Modal } from '@workbench-modules/frp/FrpPages'
+import { CopyText } from './CopyText'
+import { Dialog as Modal } from '@workbench/ui'
 
 export interface ControlProfile {
   id: string
@@ -97,7 +97,7 @@ export function HeadscalePanel({ active }: { active: boolean }) {
   const [ov, setOv] = useState<HSOverview | null>(null)
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
-  const [hosts, setHosts] = useState<Host[]>([])
+  const hosts = useMachineChoices(active)
   const [editingProfile, setEditingProfile] = useState<Partial<ControlProfile> | null>(null)
   const [minting, setMinting] = useState(false)
 
@@ -161,9 +161,6 @@ export function HeadscalePanel({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return
     loadProfiles()
-    api<Host[]>('/api/hosts')
-      .then((h) => setHosts(h || []))
-      .catch(() => {})
   }, [active, loadProfiles])
 
   useEffect(() => {
@@ -981,7 +978,7 @@ function ProfileEditorModal({
   onSaved,
 }: {
   initial: Partial<ControlProfile>
-  hosts: Host[]
+  hosts: { id: string; name: string; host: string }[]
   onClose: () => void
   onSaved: (p?: ControlProfile) => void
 }) {

@@ -1,6 +1,7 @@
 /** 远程访问的公开工作区插槽。延迟加载协议客户端，切页时保留会话和显示缓冲。 */
 import { lazy, Suspense, useEffect, useState } from 'react'
 import type { WorkbenchModuleUI } from '@workbench/sdk'
+export { searchRemoteCommandsV1 } from './searchCommands'
 export { CredentialChoicesV1 } from './credentialChoices'
 import { authLostEvent } from './runtime'
 import { consumePendingRAOpen, emitRAOpen, raApi } from './api'
@@ -47,12 +48,27 @@ export const remoteAccessV1 = {
   version: 1 as const,
   Workspace: RemoteWorkspaces,
   open: emitRAOpen,
-  list: raApi.listDevices,
+  /**
+   * 无参数，返回 Promise，仅包含当前网络节点及允许的动作。读取失败向调用者传递错误。
+   * 节点键只在当前作用域内有效，不能借用另一网络中同名设备的档案和授权。
+   */
+  async list() {
+    const { devices } = await raApi.listDevices()
+    return {
+      devices: (devices || []).filter((d) => d.in_current_scope && d.relay_authorized && d.identity?.target_kind === 'node')
+        .map(({ id, identity, display_name, alias, favorite, available_actions }) => ({
+          id, identity: { target_key: identity.target_key }, display_name, alias, favorite,
+          available_actions: (available_actions || []).filter((action) => ['terminal', 'desktop', 'files'].includes(action)),
+        })),
+    }
+  },
   /** 按稳定 id（字符串）更新 favorite（布尔值），返回异步写入结果，目标失效时拒绝。 */
   async favorite(id: string, favorite: boolean) {
     const dev = (await raApi.listDevices()).devices.find((d) => d.id === id)
-    if (!dev) throw new Error('目标已离开当前网络')
+    if (!dev?.in_current_scope || !dev.relay_authorized) throw new Error('目标已离开当前网络或授权已撤销')
+    if (dev.favorite === favorite) return
     await raApi.updateDevice(id, {
+      expected_version: dev.version,
       alias: dev.alias || '',
       favorite,
       sort_order: dev.sort_order,

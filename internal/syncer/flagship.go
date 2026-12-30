@@ -20,14 +20,18 @@ import (
 // Engine 组合内核同步引擎与宿主归档保护。注册表只保存适配器，不缓存模块的导出数据。
 type Engine struct {
 	*wbsyncer.Engine
-	st         *store.Store
-	archives   map[string]archivePreparer
-	registered map[string]wbsyncer.Adapter
-	guardDir   string
-	recovering map[string]bool // 目标模块恢复占位只在本进程生效。中断后的持久暂停由模块保存。
-	reviews    map[string]reviewTicket
-	stop       context.CancelFunc
-	done       chan struct{}
+	st *store.Store
+	// 归档只缓存上一次成功的对象标识和摘要。不同轮次不能同时发布到同一秒的设备路径。
+	backupMu       sync.Mutex
+	lastArchive    archiveReceipt
+	catalogVersion uint64
+	archives       map[string]archivePreparer
+	registered     map[string]wbsyncer.Adapter
+	guardDir       string
+	recovering     map[string]bool // 目标模块恢复占位只在本进程生效。中断后的持久暂停由模块保存。
+	reviews        map[string]reviewTicket
+	stop           context.CancelFunc
+	done           chan struct{}
 
 	mu      sync.RWMutex
 	refresh map[string][]wbsyncer.RefreshEvent // declared by business modules (RegisterModule)
@@ -41,12 +45,8 @@ type Engine struct {
 	OnTailscaleSynced func()
 }
 
-// hostModules is the catalog metadata of the sync modules the host itself owns (integrations,
-// preferences, plugin and connector registrations, host records). Business modules declare theirs
-// (syncer.MetaProvider) and arrive through RegisterModule; store.AllSyncModules fixes the display
-// order of both.
+// hostModules 只声明宿主自有的集成与偏好等通道。业务通道随模块注册，统一沿用原来的显示顺序。
 var hostModules = map[string]wbsyncer.ModuleMeta{
-	store.SyncModHosts:       {Title: "机器与脚本"},
 	store.SyncModProxyd:      {Title: "proxyd 代理", PerMachine: true},
 	store.SyncModTailscale:   {Title: "Tailscale / Headscale 控制面", PerMachine: true},
 	store.SyncModPreferences: {Title: "全局偏好与集成", DefaultEnabled: true, Priority: -10}, // credentials first: hosts/projects reference them
@@ -71,8 +71,8 @@ func New(st *store.Store, dataDir string) *Engine {
 	return e
 }
 
-// RegisterModule registers a business module's adapter with the catalog metadata and refresh
-// events it declared (syncer.MetaProvider, collected by App.Register; meta may be nil).
+// RegisterModule 接收 ad（内核适配器）、meta（可选目录信息）和 refresh（合入后的刷新事件），无返回值或错误。
+// 工作台的显式声明优先，保留历史排序并复制刷新列表，避免单独注册逻辑覆盖声明。
 func (e *Engine) RegisterModule(ad wbsyncer.Adapter, meta *wbsyncer.ModuleMeta, refresh []wbsyncer.RefreshEvent) {
 	id := ad.Module()
 	if meta != nil {
@@ -83,7 +83,7 @@ func (e *Engine) RegisterModule(ad wbsyncer.Adapter, meta *wbsyncer.ModuleMeta, 
 	e.mu.Lock()
 	e.refresh[id] = append([]wbsyncer.RefreshEvent(nil), refresh...)
 	e.mu.Unlock()
-	e.Register(ad)
+	e.registerAdapter(ad)
 }
 
 // displayOrder is id's position in the sync settings list (unknown modules go last).
@@ -165,15 +165,14 @@ func (e *Engine) notify(n wbsyncer.Notice) {
 	}
 }
 
-// publishModuleChanged emits the live-refresh events of the host-owned sync modules after remote
-// data was merged (AGENTS.md §1.2 #7); business modules declare theirs (RegisterModule).
+// publishModuleChanged 接收 bus（事件总线）、src（发布来源）和 mod（宿主通道标识），无返回值或错误。
+// 只为宿主自有通道补充通知，业务模块随注册提交自己的刷新事件。
 func publishModuleChanged(bus *events.Bus, src, mod string) {
+	// pub 接收事件名、脱敏摘要和可选载荷，无返回值或错误。事件统一沿用同步来源。
 	pub := func(typ, summary string, data any) {
 		bus.Publish(events.Event{Type: typ, Source: src, Summary: summary, Payload: data})
 	}
 	switch mod {
-	case store.SyncModHosts:
-		pub(events.TypeHostsChanged, "同步更新机器与脚本", nil)
 	case store.SyncModPreferences:
 		pub(events.TypePreferencesChanged, "同步更新全局偏好与集成配置", nil)
 	case store.SyncModPlugins:

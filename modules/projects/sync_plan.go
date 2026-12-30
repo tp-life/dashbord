@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"dashbord/modules/projects/domain/board"
 	"dashbord/modules/projects/domain/lifecycle"
 	"dashbord/modules/projects/domain/organization"
 	wbstore "github.com/tp-life/workbench/store"
@@ -18,6 +19,8 @@ import (
 type planVersion struct {
 	kind, id, project, title string
 	life                     *lifecycle.State
+	iteration                iterationPayload
+	requirement              requirementPayload
 	task                     projectTaskPayload
 	milestone                projectMilestonePayload
 	group                    organization.Group
@@ -39,10 +42,36 @@ func decodePlan(kind, id string, raw json.RawMessage) (planVersion, error) {
 		if decodePortable(raw, &p.task) != nil {
 			return p, errors.New("任务格式错误")
 		}
+		// 在比较版本前拒绝未知类型，即使旧正文获胜也不能吞掉未来版本的字段。
+		if err := board.ValidateOutcome(p.task.Status, p.task.EndReason); err != nil {
+			return p, err
+		}
+		if err := p.task.Location.Validate(); err != nil {
+			return p, err
+		}
+		if err := p.task.Work.Validate(id); err != nil {
+			return p, err
+		}
+		if _, err := p.task.TaskType.Resolve(""); err != nil {
+			return p, err
+		}
 		p.life, p.project, p.title = p.task.Lifecycle, p.task.ProjectID, p.task.Title
+	case "iteration":
+		if decodePortable(raw, &p.iteration) != nil || p.iteration.validate(id) != nil {
+			return p, errors.New("迭代时间或关闭清单无效")
+		}
+		p.life, p.project, p.title = p.iteration.Life, p.iteration.ProjectID, p.iteration.Title
+	case "requirement":
+		if decodePortable(raw, &p.requirement) != nil || p.requirement.validate() != nil {
+			return p, errors.New("需求格式、关联或回收版本无效")
+		}
+		p.life, p.project, p.title = p.requirement.Life, p.requirement.ProjectID, p.requirement.Title
 	case "milestone":
 		if decodePortable(raw, &p.milestone) != nil {
 			return p, errors.New("里程碑格式错误")
+		}
+		if err := board.ValidateWeight(p.milestone.Weight); err != nil {
+			return p, err
 		}
 		p.life, p.project, p.title = p.milestone.Lifecycle, p.milestone.ProjectID, p.milestone.Title
 	default:
@@ -56,6 +85,14 @@ func decodePlan(kind, id string, raw json.RawMessage) (planVersion, error) {
 
 // record 接收 state（待组合的生命周期），返回规范化记录和编码错误。值接收者避免改写参与冲突比较的原版。
 func (p planVersion) record(state *lifecycle.State) (syncer.ChangeRecord, error) {
+	if p.kind == "iteration" {
+		p.iteration.Life = state
+		return encodeProjectRecord(p.kind, p.id, p.iteration)
+	}
+	if p.kind == "requirement" {
+		p.requirement.Life = state
+		return encodeProjectRecord(p.kind, p.id, p.requirement)
+	}
 	if p.kind == "group" {
 		p.group.Life = state
 		return encodeProjectRecord(p.kind, p.id, p.group)
@@ -70,6 +107,20 @@ func (p planVersion) record(state *lifecycle.State) (syncer.ChangeRecord, error)
 
 // write 将选中版本写入 tx（所有者事务），返回关联、状态或写入错误。仅由调用方决定是否登记出站。
 func (p planVersion) write(tx *sql.Tx) error {
+	return p.writeAgainst(tx, nil)
+}
+
+// writeAgainst 接收 tx（当前写事务）和 local（本事务内由 localPlan 读到的旧版本），返回校验或存储错误。
+// 仅在读取后未写入该任务的路径复用旧版本。恢复等调用没有这一保证，仍交由编号分配器读取当前行。
+func (p planVersion) writeAgainst(tx *sql.Tx, local *planVersion) error {
+	if p.kind == "iteration" {
+		p.iteration.Life = p.life
+		return putIteration(tx, iterationRecord{ID: p.id, UpdatedAt: time.Now().UTC(), iterationPayload: p.iteration}, false)
+	}
+	if p.kind == "requirement" {
+		p.requirement.Life = p.life
+		return putRequirement(tx, requirementRecord{ID: p.id, UpdatedAt: time.Now().UTC(), requirementPayload: p.requirement}, false)
+	}
 	if p.kind == "group" {
 		p.group.Life = p.life
 		return upsertProjectGroup(tx, p.id, p.group)
@@ -77,7 +128,15 @@ func (p planVersion) write(tx *sql.Tx) error {
 	if p.kind == "task" {
 		t := fromTaskPayload(p.id, p.task)
 		t.life = p.life
-		_, err := upsertTask(tx, t, false)
+		var prior *Task
+		if local != nil {
+			if local.kind != "task" || local.id != p.id || local.project != t.ProjectID {
+				return errTaskConflict
+			}
+			current := fromTaskPayload(local.id, local.task)
+			prior = &current
+		}
+		_, err := upsertTaskAgainst(tx, t, false, prior)
 		return err
 	}
 	m := fromMilestonePayload(p.id, p.milestone)
@@ -94,6 +153,14 @@ func localPlan(tx *sql.Tx, kind, id string) (*planVersion, error) {
 		var g projectGroup
 		g, err = scanProjectGroup(tx.QueryRow(groupSelect+" WHERE id=?", id))
 		p.group, p.life, p.title = g.Group, g.Life, g.Name
+	} else if kind == "iteration" {
+		var item iterationRecord
+		item, err = scanIteration(tx.QueryRow(iterationSelect+" WHERE id=?", id))
+		p.iteration, p.life, p.project, p.title = item.iterationPayload, item.Life, item.ProjectID, item.Title
+	} else if kind == "requirement" {
+		var r requirementRecord
+		r, err = scanRequirement(tx.QueryRow(requirementSelect+" WHERE id=?", id))
+		p.requirement, p.life, p.project, p.title = r.requirementPayload, r.Life, r.ProjectID, r.Title
 	} else if kind == "task" {
 		var t Task
 		t, err = scanTask(tx.QueryRow(taskSelect(true)+" WHERE id=?", id))
@@ -170,7 +237,7 @@ func (a *ProjectsAdapter) applyPlan(ctx context.Context, rec syncer.ChangeRecord
 	defer tx.Rollback()
 	// 设备重入先合并永久清理基线。旧日志和快照的正文不论逻辑时钟多新，都不能重建该身份。
 	// 正式墓碑仍交给内核更新同步状态，本机已经登记但尚未上传的墓碑不能被旧正文清掉。
-	if rec.EntityType == "group" || rec.EntityType == "task" || rec.EntityType == "milestone" {
+	if rec.EntityType == "group" || rec.EntityType == "iteration" || rec.EntityType == "requirement" || rec.EntityType == "task" || rec.EntityType == "milestone" {
 		retired, err := retiredPlan(tx, rec.EntityType, rec.EntityID)
 		if err != nil {
 			return zero, err
@@ -182,8 +249,8 @@ func (a *ProjectsAdapter) applyPlan(ctx context.Context, rec syncer.ChangeRecord
 			return syncer.ApplyResult{Applied: true, NewHash: "deleted", NewHLC: rec.HLC}, nil
 		}
 	}
-	// 组没有旧版物理删除协议。仅在认证的基线已经合入后才能接受墓碑，顺序颠倒时保留游标等待下一轮。
-	if rec.EntityType == "group" && rec.Deleted {
+	// 组和需求没有旧版物理删除协议。仅在认证的基线已经合入后才能接受墓碑，顺序颠倒时保留游标等待下一轮。
+	if (rec.EntityType == "group" || rec.EntityType == "iteration" || rec.EntityType == "requirement") && rec.Deleted {
 		return syncer.ApplyResult{Deferred: true}, nil
 	}
 	// 冷启动的旧快照可能仍引用已清理的里程碑。只抹去已认证失效的关联，保留任务回收批次和内容。
@@ -205,6 +272,14 @@ func (a *ProjectsAdapter) applyPlan(ctx context.Context, rec syncer.ChangeRecord
 	local, err := localPlan(tx, rec.EntityType, rec.EntityID)
 	if err != nil {
 		return zero, err
+	}
+	// 首次接收时没有账本。本机已保存的权重、取消原因、类型与工作明细需要防止旧端缺省字段覆盖。
+	// 具有完整字段摘要的新客户端显式改回通用时，legacyInput 已经返回空补丁。
+	if rec.EntityType == "milestone" && base == nil && (local == nil || local.milestone.Weight == nil) {
+		patch = nil
+	}
+	if rec.EntityType == "task" && base == nil && (local == nil || (local.task.EndReason == "" && local.task.ColumnID == "" && local.task.Work.Empty() && (local.task.TaskType == "" || remote.task.TaskType != ""))) {
+		patch = nil
 	}
 	var prior syncer.ChangeRecord
 	var label string
@@ -293,15 +368,67 @@ func (a *ProjectsAdapter) applyPlan(ctx context.Context, rec syncer.ChangeRecord
 			return zero, err
 		}
 	}
+	// 缺少共同字段基线时仍保留双方关联版本。只允许同一项目内的相同需求合并。
+	if local != nil && rec.EntityType == "iteration" && local.project != remote.project {
+		return zero, errIterationConflict
+	}
+	if local != nil && rec.EntityType == "requirement" {
+		if local.project != remote.project {
+			return zero, errors.New("需求所属项目冲突")
+		}
+		chosen.requirement.Links = local.requirement.Links.Merge(remote.requirement.Links)
+	}
+	// 旧基线没有子项摘要时，正文仍按内核决议处理。不能让整条记录的先后顺序抹掉另一台设备新增的子项。
+	if local != nil && rec.EntityType == "task" && local.project != remote.project {
+		return zero, errors.New("任务所属项目冲突")
+	}
+	if local != nil && rec.EntityType == "task" && raw == nil {
+		// 旧端提供的整条正文缺少来源时，不能把旧端缺省解释成清空已关联任务的本地标签。
+		if chosen.task.Issue == nil {
+			if local.task.Issue != nil {
+				chosen.task.IssueLabels = local.task.IssueLabels
+			} else {
+				chosen.task.IssueLabels = remote.task.IssueLabels
+			}
+		}
+		chosen.task.Issue = local.task.Issue.Merge(remote.task.Issue)
+		chosen.task.PreviousNumbers = local.task.PreviousNumbers.Merge(remote.task.PreviousNumbers)
+		chosen.task.Deliveries = local.task.Deliveries.Merge(remote.task.Deliveries)
+		chosen.task.Development = local.task.Development.Merge(remote.task.Development)
+		chosen.task.Requires = local.task.Requires.Merge(remote.task.Requires)
+		chosen.task.History, err = local.task.History.Merge(remote.task.History)
+		if err != nil {
+			return zero, err
+		}
+		a, b, _ := local.task.Checks.Merge(remote.task.Checks)
+		chosen.task.Checks = a
+		if useRemote {
+			chosen.task.Checks = b
+		}
+	}
 	merged, err := chosen.record(chosen.life)
 	if err != nil {
 		return zero, err
 	}
 	if local == nil || merged.Hash != prior.Hash {
-		if err = chosen.write(tx); errors.Is(err, ErrNotFound) {
+		if err = chosen.writeAgainst(tx, local); errors.Is(err, ErrNotFound) {
 			return syncer.ApplyResult{Deferred: true}, nil
 		} else if err != nil {
 			return zero, err
+		}
+		// 同步落库时可能因本机已有同号任务而调整展示号。比较实际保存的便携版本，不能把来项原号当作写入结果。
+		if rec.EntityType == "task" {
+			stored, readErr := localPlan(tx, "task", rec.EntityID)
+			if readErr != nil {
+				return zero, readErr
+			}
+			if stored == nil {
+				return zero, errTaskConflict
+			}
+			merged, err = stored.record(stored.life)
+			if err != nil {
+				return zero, err
+			}
 		}
 		if err = tx.Commit(); err != nil {
 			return zero, err
@@ -377,8 +504,17 @@ func (s *Store) resolvePlanContent(ctx context.Context, kind, id string, payload
 			return errRemovalConflict
 		}
 		selected.life = current.life
+		if kind == "task" {
+			if err = prepareWorkResolution(tx, current, &selected); err != nil {
+				return err
+			}
+		}
+		// 人工选择正文不构成撤销后续任务关联的授权，继续沿用每个任务已确认的最高版本。
+		if kind == "requirement" {
+			selected.requirement.Links = current.requirement.Links.Merge(selected.requirement.Links)
+		}
 	}
-	if err = selected.write(tx); err != nil {
+	if err = selected.writeAgainst(tx, current); err != nil {
 		return err
 	}
 	return s.commitConflictContent(tx, kind, id)

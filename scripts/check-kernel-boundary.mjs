@@ -96,13 +96,14 @@ const listed = execFileSync('go', ['list', '-e', '-f', '{{.ImportPath}}\t{{.Dir}
   encoding: 'utf8',
   maxBuffer: 64 << 20,
 })
-// 直接导入检查之外，用测试编译图确认行情两端均无业务包转导。包括测试专用包和合成测试入口。
-// 共享库只能依赖非业务基础设施，因此也不能引用行情。
-const dependencyLines = execFileSync('go', ['list','-test','-f','{{.ImportPath}}\t{{join .Deps " "}}','./modules/...'],{
+// 生产代码、外部测试包和合成测试入口都要检查传递依赖。周报与检索只能通过公开插槽和消息访问业务来源。
+const dependencyLines = execFileSync('go', ['list','-test','-f','{{.ImportPath}}\t{{join .Deps " "}}','./modules/...','./internal/weekly/...','./internal/search/...'],{
   cwd:repoRoot,env:{...process.env,GOWORK:'off',GOFLAGS:''},encoding:'utf8',maxBuffer:64<<20,
 })
 /** 输入 Go 编译包名，返回所属模块字符串。测试编译器添加的后缀不改变归属；基础库返回空。 */
 function ownerOfImport(pkg) {
+  if (/^dashbord\/internal\/weekly(?:_test|\.test)?(?:\s|\/|$)/.test(pkg)) return 'internal/weekly'
+  if (/^dashbord\/internal\/search(?:_test|\.test)?(?:\s|\/|$)/.test(pkg)) return 'internal/search'
   return pkg.match(/^dashbord\/modules\/([a-z0-9_-]+?)(?:_test|\.test)?(?:\s|\/|$)/)?.[1]||''
 }
 for(const line of dependencyLines.split('\n')){
@@ -111,7 +112,7 @@ for(const line of dependencyLines.split('\n')){
   for(const item of items.split(' ')){
     const to=ownerOfImport(item)
     if(!to||to===from||SHARED_LIBS.has(to))continue
-    if(from==='market'||to==='market')fail(pkg+' 的传递依赖越界 '+item)
+    fail(pkg+' 的传递依赖越界 '+item)
   }
 }
 const isStd = (imp) => !imp.split('/')[0].includes('.') && !imp.startsWith('dashbord/')

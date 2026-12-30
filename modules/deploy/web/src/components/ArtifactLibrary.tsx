@@ -1,3 +1,4 @@
+/** 本机产物库展示归档身份与清理引用，所有保护条件在执行清理时由部署所有者再次核对。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FolderOpen, Hammer, Loader2, Pin, Trash2, Upload } from 'lucide-react'
 import { api, formatBytes, formatTime, wsUrl } from '../runtime'
@@ -6,7 +7,7 @@ import type { Artifact, Project } from '../runtime'
 import { Pill, Tag } from '../runtime'
 import { FolderPickerModal } from './FolderPickerModal'
 
-/** Versioned local artifacts of a deploy project: build, collect, import, upload, pin, delete. */
+/** 接收项目、提示和确认回调，返回本机归档管理面板。读写错误由消息区提示，清理失败不自动重试。 */
 export function ArtifactLibrary({
   project: p,
   onNotify,
@@ -136,15 +137,21 @@ export function ArtifactLibrary({
     loadArtifacts()
   }
 
+  /** 接收 a（已核对的本机归档），打开清理预览，无返回值。并发发布或钉选会令确认失败，随后刷新引用。 */
   const deleteArtifact = (a: Artifact) => {
     onRequestConfirm({
       title: `删除归档包 · ${a.version}`,
-      description: `确定从本地产物仓库删除版本 ${a.version} (${formatBytes(a.size_bytes)}) 吗？`,
+      description: `本机归档 ${a.id} · ${a.arch}，关联 ${a.references ?? 0} 条历史流水。预计释放 ${formatBytes(a.size_bytes)}，不会删除历史流水或远端目录。`,
       confirmLabel: '删除产物',
       danger: true,
       onConfirm: async () => {
-        await api(`/api/artifacts/${a.id}`, { method: 'DELETE' })
-        loadArtifacts()
+        try {
+          await api(`/api/artifacts/${a.id}`, { method: 'DELETE' })
+        } catch (error) {
+          onNotify(error instanceof Error ? error.message : '清理失败，请刷新核对', true)
+        } finally {
+          void loadArtifacts()
+        }
       },
     })
   }
@@ -152,6 +159,7 @@ export function ArtifactLibrary({
   return (
     <>
     <div className="space-y-3">
+      <p className="text-xs text-muted">此处仅列出本机归档。同步和整机备份不包含包体，请另行保存无法重建的导入包。</p>
       <div className="flex flex-wrap items-center justify-end gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {p.service_type !== 'legacy' && (
@@ -228,16 +236,25 @@ export function ArtifactLibrary({
                   <Tag mono>{a.arch}</Tag>
                   <Tag>{a.source_type}</Tag>
                   {a.pinned && <Pill tone="warn">稳定交付版</Pill>}
+                  {!a.pinned && a.protection && <Pill tone="warn">{a.protection}</Pill>}
+                  <span className="text-xs text-muted">{a.references ?? 0} 条引用</span>
                 </div>
                 <div className="mt-0.5 text-[12px] text-muted">
-                  {a.notes || a.git_commit || '无备注'} · {formatBytes(a.size_bytes)} · {formatTime(a.created_at)}
+                  {a.notes || '无备注'} · {formatBytes(a.size_bytes)} · {formatTime(a.created_at)}
+                  <details className="mt-1 break-all font-mono">
+                    <summary className="cursor-pointer">产物 {a.id.slice(0, 8)} · SHA-256 {a.sha256?.slice(0, 12) || '待核对'}</summary>
+                    <div>产物 ID {a.id}</div>
+                    <div>内容摘要 {a.sha256 || '缺失'}</div>
+                    <div>构建配置 {a.build_digest || '未记录'}</div>
+                    <div>工作区提交 {a.git_commit || '未记录'}</div>
+                  </details>
                 </div>
               </div>
               <div className="flex items-center gap-1">
                 <button type="button" onClick={() => togglePin(a)} className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]">
                   <Pin className="h-3 w-3" /> {a.pinned ? '取消稳定版' : '标为稳定版'}
                 </button>
-                <button type="button" aria-label="删除产物" onClick={() => deleteArtifact(a)} className="ui-icon-btn h-7 w-7 hover:!text-tone-error">
+                <button type="button" disabled={!!a.protection} title={a.protection || '预览清理'} aria-label="删除产物" onClick={() => deleteArtifact(a)} className="ui-icon-btn h-7 w-7 hover:!text-tone-error">
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>

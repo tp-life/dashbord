@@ -10,6 +10,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
+
+	"dashbord/modules/projects/domain/issue"
 
 	"dashbord/modules/projects/domain/repository"
 	"github.com/go-chi/chi/v5"
@@ -39,12 +42,18 @@ func (m *Module) platformRepoEndpoint(rr ResolvedRemote) (string, error) {
 // issueRepository 取 ctx（context.Context）和 rr（ResolvedRemote）读取数字仓库 ID。
 // 返回仓库 API 地址、稳定 ID 与错误。无法取得标识时不降级到路径或标题匹配。
 func (m *Module) issueRepository(ctx context.Context, rr ResolvedRemote) (string, int64, error) {
+	return m.issueRepoIdentity(ctx, rr, false)
+}
+
+// issueRepoIdentity 接收 ctx（上下文）、rr（解析后的来源）和 fixed（是否固定凭据且禁止跳转）。
+// 返回 API 地址、数字仓库身份或脱敏错误。确认流程不得在访问失败时静默切换用户。
+func (m *Module) issueRepoIdentity(ctx context.Context, rr ResolvedRemote, fixed bool) (string, int64, error) {
 	endpoint, err := m.platformRepoEndpoint(rr)
 	if err != nil {
 		return "", 0, err
 	}
-	data, _, err := m.platformAPIRequest(ctx, rr, http.MethodGet, endpoint, nil)
-	if err != nil {
+	data, status, err := m.platformRequest(ctx, rr, http.MethodGet, endpoint, nil, fixed)
+	if err != nil || status != http.StatusOK {
 		return "", 0, errors.New("无法核对仓库身份，请检查平台权限")
 	}
 	var repo struct {
@@ -117,14 +126,23 @@ func collabWebURL(raw string) string {
 // readIssue 在 ctx（context.Context）下从 rr（ResolvedRemote）的 endpoint（string，仓库 API）读取 num（int）指定议题。
 // 返回仅供本地导入的 RemoteIssue，平台失败、错误编号、合并请求或缺失身份均返回错误。
 func (m *Module) readIssue(ctx context.Context, rr ResolvedRemote, endpoint string, num int) (RemoteIssue, error) {
-	data, _, err := m.platformAPIRequest(ctx, rr, http.MethodGet, endpoint+"/issues/"+strconv.Itoa(num), nil)
-	if err != nil {
+	return m.issueDetails(ctx, rr, endpoint, num, false)
+}
+
+// issueDetails 接收 ctx（上下文）、rr（平台来源）、endpoint（仓库接口）、num（议题号）与 fixed（严格读）。
+// 返回规范化的议题或脱敏错误。旧导入允许缺失可选字段，逐项交换禁止把未提供的字段当成空值覆盖任务。
+func (m *Module) issueDetails(ctx context.Context, rr ResolvedRemote, endpoint string, num int, fixed bool) (RemoteIssue, error) {
+	data, status, err := m.platformRequest(ctx, rr, http.MethodGet, endpoint+"/issues/"+strconv.Itoa(num), nil, fixed)
+	if err != nil || status != http.StatusOK {
 		return RemoteIssue{}, errors.New("无法重新读取议题，请检查是否仍可访问")
 	}
 	var item struct {
 		ID                       int64
 		Number, IID              int
 		Title, Body, Description string
+		State                    string
+		UpdatedAt                time.Time `json:"updated_at"`
+		Labels                   json.RawMessage
 		WebURL                   string           `json:"web_url"`
 		HTMLURL                  string           `json:"html_url"`
 		PullRequest              *json.RawMessage `json:"pull_request"`
@@ -142,7 +160,35 @@ func (m *Module) readIssue(ctx context.Context, rr ResolvedRemote, endpoint stri
 	if link == "" {
 		return RemoteIssue{}, errors.New("议题链接无效")
 	}
-	return RemoteIssue{ID: item.ID, Number: num, Title: item.Title, Body: item.Body, WebURL: link}, nil
+	result := RemoteIssue{ID: item.ID, Number: num, Title: item.Title, Body: item.Body, WebURL: link, State: item.State, UpdatedAt: item.UpdatedAt}
+	if !fixed {
+		return result, nil
+	}
+	var raw map[string]json.RawMessage
+	body := "body"
+	if rr.Provider == GitProviderGitLab {
+		body = "description"
+	}
+	if json.Unmarshal(data, &raw) != nil || raw[body] == nil || item.Title == "" || len(item.Labels) == 0 || item.Labels[0] != '[' || (item.State != "opened" && item.State != "open" && item.State != "closed") {
+		return RemoteIssue{}, errors.New("议题字段不完整，已保留本地任务")
+	}
+	if item.State == "opened" {
+		result.State = "open"
+	}
+	if rr.Provider == GitProviderGitLab {
+		err = json.Unmarshal(item.Labels, &result.Labels)
+	} else {
+		var labels []struct{ Name string }
+		err = json.Unmarshal(item.Labels, &labels)
+		for _, label := range labels {
+			result.Labels = append(result.Labels, label.Name)
+		}
+	}
+	result.Labels = issue.Labels(result.Labels)
+	if err != nil || issue.ValidateLabels(result.Labels) != nil {
+		return RemoteIssue{}, errors.New("平台标签格式无法无损读取")
+	}
+	return result, nil
 }
 
 // handleCollabImportIssue 将 r（*http.Request）的预览标识与当前平台重新核对，向 w（http.ResponseWriter）返回任务。
@@ -198,4 +244,24 @@ func (m *Module) handleCollabImportIssue(w http.ResponseWriter, r *http.Request)
 		m.planChanged(fmt.Sprintf("从远端 Issue #%d 导入了任务 #%d", num, task.Number))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"task": task, "existed": !created})
+}
+
+// taskPlatformKeys 以 ctx（请求上下文）、project（本地项目）、rr（已解析来源）、kind（评审或构建）及 objects（页面到平台对象 ID）生成身份表。
+// 按列表一次读取数字仓库标识，失败只返回空表，不阻止已有列表展示。不会把前端 URL 发往平台，也不把大整数交给浏览器解析。
+func (m *Module) taskPlatformKeys(ctx context.Context, project string, rr ResolvedRemote, kind string, objects map[string]int64) map[string]string {
+	keys := map[string]string{}
+	if len(objects) == 0 {
+		return keys
+	}
+	_, repo, err := m.issueRepository(ctx, rr)
+	if err != nil {
+		return keys
+	}
+	for page, id := range objects {
+		key := repository.DevelopmentID(kind, project, rr.Provider, rr.BaseURL, repo, id)
+		if key != "" && page != "" {
+			keys[page] = key
+		}
+	}
+	return keys
 }

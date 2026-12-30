@@ -197,9 +197,14 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
     [onOpenTerminal, onNotify, onTasksChange],
   )
 
+  /** 接收 h（Host，目标机器），返回 Promise<void>。跳板不完整与剪贴板失败分别提示。 */
   const copyHostSSH = useCallback(
     async (h: Host) => {
       const cmd = buildSSHCommand(h, hosts)
+      if (!cmd) {
+        onNotify('跳板链不可用，请先编辑机器并修复跳板配置', true)
+        return
+      }
       const ok = await copyText(cmd)
       if (ok) onNotify(`已复制：${cmd}`)
       else onNotify('复制失败，请进入工作台手动复制', true)
@@ -207,7 +212,14 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
     [hosts, onNotify],
   )
 
+  /** 接收 h（Host，当前机器），返回可操作的菜单项数组。跳板缺失时仅允许检查配置或移除，无异常。 */
   const buildRowMenuItems = (h: Host): MenuEntry[] => {
+    if (h.jump_unavailable) {
+      return [
+        { label: '编辑机器', icon: Edit2, onClick: () => openEdit(h) },
+        { label: '删除机器', icon: Trash2, danger: true, onClick: () => remove(h) },
+      ]
+    }
     const items: MenuEntry[] = [
       { label: '打开机器工作台', icon: LayoutGrid, onClick: () => openWorkbench(h, 'ops') },
     ]
@@ -393,19 +405,30 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
     })
   }
 
+  /** 接收 h（Host，待删除机器），无返回值。已知依赖时直接提示，目录过期时展示服务端复核错误。 */
   const remove = (h: Host) => {
-    const boundDeps = deployments.filter((d) => d.host_id === h.id)
+    const bound = deployments.filter((d) => d.host_id === h.id)
+    const dependents = hosts.filter((other) => other.id !== h.id && other.jump_host_id === h.id)
+    if (bound.length) {
+      onNotify(`仍有 ${bound.length} 个部署实例，请先核对远端资源并处理部署绑定`, true)
+      onOpenInstances?.(h)
+      return
+    }
+    if (dependents.length) {
+      onNotify(`请先修改 ${dependents[0].name} 等 ${dependents.length} 台机器的跳板配置`, true)
+      return
+    }
     onRequestConfirm({
       title: `删除目标机器 · ${h.name}`,
-      description: `确定从平台移除机器「${h.name} (${h.host})」吗？（不会删除远端服务器上的文件）`,
-      impactItems: boundDeps.map((d) => `级联移除部署绑定：${d.project_name}${d.instance_name ? ` (${d.instance_name})` : ''}`),
+      description: `移除「${h.name} (${h.host})」及本机密钥路径设置。删除会随机器同步传播，远端服务和文件会保留。`,
       confirmLabel: '确认删除机器',
       danger: true,
       scene: 'host_danger',
       onConfirm: async () => {
         try {
-          await api(`/api/hosts/${h.id}`, { method: 'DELETE' })
-          onNotify('已删除机器')
+          const result = await api<{ sync_pending?: boolean }>(`/api/hosts/${h.id}`, { method: 'DELETE' })
+          if (result.sync_pending) onNotify('机器已从本机移除，同步登记未完成。请检查存储后重启补登。', true)
+          else onNotify('已删除机器')
           onRefresh()
         } catch (e: any) {
           onNotify(e.message, true)
@@ -414,7 +437,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
     })
   }
 
-  const onlineCount = hosts.filter((h) => h.status === 'online').length
+  const onlineCount = hosts.filter((h) => !h.jump_unavailable && h.status === 'online').length
   const depCount = (id: string) => deployments.filter((d) => d.host_id === id).length
 
   return (
@@ -500,7 +523,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
                   ) : (
                     filteredHosts.map((h) => {
                       const hasFpErr = (h.last_error || '').includes('指纹')
-                      const tone = h.status === 'online' ? 'ok' : h.status === 'offline' ? 'error' : 'neutral'
+                      const tone = h.jump_unavailable ? 'warn' : h.status === 'online' ? 'ok' : h.status === 'offline' ? 'error' : 'neutral'
                       const n = depCount(h.id)
                       const installedComps = getHostInstalledComponents(h)
                       return (
@@ -542,7 +565,11 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
                               <span className="font-mono text-[12.5px] text-ink">
                                 {h.username}@{h.host}:{h.port}
                               </span>
-                              {h.jump_host_id && (
+                              {h.jump_unavailable ? (
+                                <button type="button" className="text-xs text-tone-warn hover:underline" onClick={() => openEdit(h)}>
+                                  跳板链不可用 · 编辑修复
+                                </button>
+                              ) : h.jump_host_id && (
                                 <Tag title={`通过跳板机 ${h.jump_host_name || h.jump_host_id} 隧道连接`}>
                                   <GitBranch className="h-3 w-3" /> {h.jump_host_name || '跳板'}
                                 </Tag>
@@ -605,7 +632,7 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
                           </td>
                           <td>
                             <Pill tone={tone} dot>
-                              {h.status === 'online' ? '在线' : h.status === 'offline' ? '离线' : '待检测'}
+                              {h.jump_unavailable ? '跳板待修复' : h.status === 'online' ? '在线' : h.status === 'offline' ? '离线' : '待检测'}
                             </Pill>
                             {h.last_error && (
                               <div className="mt-1 flex items-center gap-1.5">
@@ -622,15 +649,15 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
                           </td>
                           <td>
                             <div className="flex items-center justify-end gap-1">
-                              <button onClick={() => openWorkbench(h, 'ops')} className="ui-btn h-8">
+                              <button disabled={h.jump_unavailable} onClick={() => openWorkbench(h, 'ops')} className="ui-btn h-8">
                                 <LayoutGrid className="h-3.5 w-3.5" />
                                 工作台
                               </button>
-                              <button onClick={() => onOpenTerminal(h)} className="ui-icon-btn" title="Web 终端" aria-label="Web 终端">
+                              <button disabled={h.jump_unavailable} onClick={() => onOpenTerminal(h)} className="ui-icon-btn" title="Web 终端" aria-label="Web 终端">
                                 <Terminal className="h-4 w-4" />
                               </button>
                               <button
-                                disabled={probingId === h.id}
+                                disabled={h.jump_unavailable || probingId === h.id}
                                 onClick={() => probe(h)}
                                 className="ui-icon-btn"
                                 title="测试连接与探测组件"
@@ -728,10 +755,15 @@ export function HostsPage({ hosts, deployments, onRefresh, onTasksChange, onOpen
                   className="ui-select"
                 >
                   <option value="">直连目标机器（不使用跳板机）</option>
+                  {/* 保留未到达或异常的旧标识，避免浏览器显示第一项直连，导致用户误判实际配置。 */}
+                  {form.jump_host_id && !hosts.some((h) => h.id !== editing?.id && h.id === form.jump_host_id) && (
+                    <option value={form.jump_host_id}>原跳板不可用 · {form.jump_host_id}</option>
+                  )}
                   {hosts
                     .filter((cand) => cand.id !== editing?.id)
                     .map((cand) => (
-                      <option key={cand.id} value={cand.id}>
+                      <option key={cand.id} value={cand.id} disabled={cand.jump_unavailable}>
+                        {cand.jump_unavailable ? '跳板链不可用 · ' : ''}
                         {cand.name} ({cand.username}@{cand.host}:{cand.port}
                         {cand.jump_host_name ? ` · 经 ${cand.jump_host_name}` : ''})
                       </option>

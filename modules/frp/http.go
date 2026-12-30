@@ -38,6 +38,7 @@ func (m *Module) Mount(r chi.Router) {
 	r.Delete("/frp/clients/{id}", m.handleDeleteClient)
 	r.Post("/frp/proxies", m.handleCreateProxy)
 	r.Put("/frp/proxies/{id}", m.handleUpdateProxy)
+	r.Put("/frp/proxies/{id}/enabled", m.handleSwitchProxy)
 	r.Delete("/frp/proxies/{id}", m.handleDeleteProxy)
 	r.Get("/frp/proxies/{id}/secret", m.handleProxySecret)
 	r.Post("/frp/probe", m.handleProbe)

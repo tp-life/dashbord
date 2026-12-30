@@ -44,7 +44,9 @@ type Project struct {
 	GitAccountID  string        `json:"git_account_id"`
 	Tags          []string      `json:"tags"`
 	NoteID        string        `json:"note_id"`
+	Stage         string        `json:"stage"`
 	Archived      bool          `json:"archived"`
+	AIPolicy      string        `json:"ai_policy,omitempty"`
 	Pinned        bool          `json:"pinned"`
 	Links         []ProjectLink `json:"links"`
 	Git           *GitSnapshot  `json:"git,omitempty"`

@@ -68,8 +68,8 @@ func (s *Store) searchProjects(ctx context.Context, q projectQuery) ([]projectHi
 	hits := make([]projectHit, 0, q.Limit)
 	pattern := "%" + q.Query + "%"
 	rows, err := s.db.QueryContext(ctx, `SELECT id,name,description,tags_json,archived,updated_at FROM projects_live_items
- WHERE lower(name) LIKE ? OR lower(description) LIKE ? OR lower(tags_json) LIKE ?
- ORDER BY archived, pinned DESC, updated_at DESC, id`, pattern, pattern, pattern)
+ WHERE (?=0 OR ai_policy IN ('','review')) AND (lower(name) LIKE ? OR lower(description) LIKE ? OR lower(tags_json) LIKE ?)
+ ORDER BY archived, pinned DESC, updated_at DESC, id`, q.ForAI, pattern, pattern, pattern)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,7 @@ func (s *Store) searchProjects(ctx context.Context, q projectQuery) ([]projectHi
 	// 任务与项目为同一所有者。只保留仍能解析到父项目的任务，不把任务描述返回给宿主。
 	tasks, err := s.db.QueryContext(ctx, `SELECT t.id,t.project_id,t.title,t.description,t.status,p.name,t.updated_at
  FROM projects_live_tasks t JOIN projects_items p ON p.id=t.project_id
- WHERE lower(t.title) LIKE ? OR lower(t.description) LIKE ? ORDER BY t.updated_at DESC,t.id`, pattern, pattern)
+ WHERE (?=0 OR p.ai_policy IN ('','review')) AND (lower(t.title) LIKE ? OR lower(t.description) LIKE ?) ORDER BY t.updated_at DESC,t.id`, q.ForAI, pattern, pattern)
 	if err != nil {
 		return nil, err
 	}
@@ -145,15 +145,17 @@ func (s *Store) searchProjects(ctx context.Context, q projectQuery) ([]projectHi
 
 // projectReference 只为宿主的反向引用索引提供导航标题与关联笔记的稳定标识，不包含正文或目录。
 type projectReference struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	NoteID string `json:"note_id"`
+	Knowledge []string `json:"knowledge,omitempty"`
+	AIAllowed bool     `json:"ai_allowed"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	NoteID    string   `json:"note_id"`
 }
 
 // projectReferences 接收调用上下文、受限调用者和空 JSON 参数，返回当前项目引用快照或读取错误。
 // 只读单条查询自带一致视图，不持有跨能力事务或锁。笔记是否可见由笔记所有者单独判定。
-func (m *Module) projectReferences(ctx context.Context, _ broker.Caller, _ json.RawMessage) (any, error) {
-	rows, err := m.st.db.QueryContext(ctx, `SELECT id,name,note_id FROM projects_live_items`)
+func (m *Module) projectReferences(ctx context.Context, caller broker.Caller, _ json.RawMessage) (any, error) {
+	rows, err := m.st.db.QueryContext(ctx, `SELECT id,name,note_id,ai_policy IN ('','review'),knowledge_json FROM projects_live_items`)
 	if err != nil {
 		return nil, err
 	}
@@ -161,9 +163,19 @@ func (m *Module) projectReferences(ctx context.Context, _ broker.Caller, _ json.
 	out := []projectReference{}
 	for rows.Next() {
 		var item projectReference
-		if err = rows.Scan(&item.ID, &item.Name, &item.NoteID); err != nil {
+		var raw string
+		if err = rows.Scan(&item.ID, &item.Name, &item.NoteID, &item.AIAllowed, &raw); err != nil {
 			return nil, err
 		}
+		// 人工反查仍可解析完整关系。外部调用只允许使用当前明确开放的项目。
+		if !caller.Internal && !item.AIAllowed {
+			continue
+		}
+		links, err := decodeKnowledge(raw)
+		if err != nil {
+			return nil, err
+		}
+		item.Knowledge = activeKnowledge(links)
 		out = append(out, item)
 	}
 	return out, rows.Err()

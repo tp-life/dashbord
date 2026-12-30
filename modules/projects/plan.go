@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/modules/projects/domain/attention"
+	"dashbord/modules/projects/domain/board"
 	"dashbord/modules/projects/domain/repository"
 
 	"github.com/tp-life/workbench/events"
@@ -25,17 +27,36 @@ import (
 // mountPlan 接受 r（chi.Router），登记项目计划接口，无返回值。新定位协议独立注册，避免旧端误用整列覆盖。
 // 路由冲突由宿主装配检查报告。
 func (m *Module) mountPlan(r chi.Router) {
+	r.Post("/projects-hub/empty", m.handleCreateEmptyProject)
 	r.Get("/projects-hub/development", m.handleDevelopment)
+	r.Get("/projects-hub/development/risks", m.handleDevelopmentRisks)
+	r.Post("/projects-hub/development/risks/details", m.handleRiskDetails)
+	r.Get("/projects-hub/development/agenda", m.handleAgenda)
+	// 只读定位通过请求体传入，避免将设备的最近访问标识写入地址、书签和代理访问日志。
+	r.Post("/projects-hub/development/resume", m.handleResume)
 	r.Get("/projects-hub/drafts/v1", m.handleDraftScope)
+	r.Get("/projects-hub/{id}/iterations", m.handleIterations)
+	r.Post("/projects-hub/{id}/iterations", m.handleSaveIteration)
+	r.Post("/projects-hub/{id}/iterations/{iid}/close", m.handleCloseIteration)
+	r.Post("/projects-hub/iterations/{iid}/recycle", m.handleRecycleIteration)
+	r.Post("/projects-hub/drafts/v1/iterations", m.handleIterationDraft)
+	r.Post("/projects-hub/drafts/v1/requirements", m.handleRequirementDraft)
+	r.Post("/projects-hub/{id}/requirements/{rid}/tasks", m.handleCreateTask)
 	r.Post("/projects-hub/drafts/v1/tasks", m.handleTaskDraft)
 	r.Post("/projects-hub/drafts/v1/milestones", m.handleMilestoneDraft)
 	r.Post("/projects-hub/drafts/v1/positions", m.handlePositionDraft)
 	r.Post("/projects-hub/drafts/v1/projects", m.handleProjectDraft)
 	r.Get("/projects-hub/tasks", m.handleListAllTasks)
 	r.Get("/projects-hub/milestones", m.handleListAllMilestones)
+	r.Post("/projects-hub/{id}/requirements", m.handleSaveRequirement)
+	r.Post("/projects-hub/requirements/{rid}/recycle", m.handleRecycleRequirement)
 	r.Get("/projects-hub/{id}/plan", m.handlePlan)
+	r.Get("/projects-hub/{id}/plan/timeline", m.handleTimeline)
+	r.Post("/projects-hub/{id}/plan/timeline", m.handleTimeline)
+	r.Post("/projects-hub/{id}/plan/columns", m.handleBoardColumns)
 	r.Get("/projects-hub/{id}/recycle", m.handleRecycleList)
 	r.Post("/projects-hub/{id}/recycle/restore", m.handleRestorePlan)
+	r.Post("/projects-hub/tasks/{tid}/today", m.handleToday)
 	r.Post("/projects-hub/tasks/{tid}/recycle", m.handleDeleteTask)
 	r.Post("/projects-hub/milestones/{mid}/recycle", m.handleDeleteMilestone)
 	r.Post("/projects-hub/{id}/milestones", m.handleCreateMilestone)
@@ -58,7 +79,7 @@ func storeErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("本机已保存，等待同步登记，请稍后核对原操作"))
 		return
 	}
-	if errors.Is(err, errTaskConflict) || errors.Is(err, errMilestoneConflict) || errors.Is(err, errDraftDependency) {
+	if errors.Is(err, board.ErrUnfinished) || errors.Is(err, board.ErrBlocked) || errors.Is(err, board.ErrUnresolved) || errors.Is(err, errIterationConflict) || errors.Is(err, errRequirementConflict) || errors.Is(err, errTaskConflict) || errors.Is(err, errMilestoneConflict) || errors.Is(err, errDraftDependency) {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}
@@ -69,6 +90,7 @@ func storeErr(w http.ResponseWriter, err error) {
 	writeErr(w, http.StatusBadRequest, err)
 }
 
+// decode 接收 w（响应写入器）、r（请求）和 v（解码目标），返回是否成功，错误直接写入响应。
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v); err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("请求格式错误: %w", err))
@@ -84,13 +106,14 @@ type AggregatedTask struct {
 	MilestoneTitle string `json:"milestone_title,omitempty"`
 }
 
+// handleListAllTasks 接收 w（响应写入器）与 r（任务筛选请求），无返回值。非法类型由仓储拒绝，避免误返回全部任务。
 func (m *Module) handleListAllTasks(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	status := q.Get("status")
 	if status == "" {
 		status = "open"
 	}
-	f := TaskFilter{ProjectID: q.Get("project_id")}
+	f := TaskFilter{SchedulableOnly: q.Get("schedulable_only") == "1", ProjectID: q.Get("project_id"), TaskType: board.TaskType(q.Get("task_type"))}
 	switch status {
 	case "open":
 		f.Open = true
@@ -199,17 +222,11 @@ func (m *Module) handleListAllMilestones(w http.ResponseWriter, r *http.Request)
 			archived[p.ID] = p.Archived
 		}
 	}
-	allTasks, _ := m.st.ListTasks(TaskFilter{ProjectID: projectID})
-	totalByMS := map[string]int{}
-	doneByMS := map[string]int{}
-	for _, t := range allTasks {
-		if t.MilestoneID == "" {
-			continue
-		}
-		totalByMS[t.MilestoneID]++
-		if t.Status == TaskDone {
-			doneByMS[t.MilestoneID]++
-		}
+	// 只读取有效项的计数。统计失败时不能把全部目标误显示为没有任务。
+	counts, err := m.st.milestoneCounts(r.Context(), projectID)
+	if err != nil {
+		storeErr(w, err)
+		return
 	}
 	now := time.Now()
 	out := make([]AggregatedMilestone, 0, len(ms))
@@ -224,8 +241,8 @@ func (m *Module) handleListAllMilestones(w http.ResponseWriter, r *http.Request)
 		out = append(out, AggregatedMilestone{
 			Milestone:   mi,
 			ProjectName: pNames[mi.ProjectID],
-			TotalTasks:  totalByMS[mi.ID],
-			DoneTasks:   doneByMS[mi.ID],
+			TotalTasks:  counts[mi.ID].total,
+			DoneTasks:   counts[mi.ID].done,
 			Overdue:     overdue,
 		})
 	}
@@ -244,6 +261,7 @@ func (m *Module) handleListAllMilestones(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"milestones": out})
 }
 
+// handlePlan 接收 w（响应写入器）和 r（项目读取请求），无返回值。任一集合读取失败时拒绝返回不完整的计划。
 func (m *Module) handlePlan(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	ms, err := m.st.ListMilestones(id)
@@ -256,7 +274,22 @@ func (m *Module) handlePlan(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"milestones": ms, "tasks": tasks})
+	iterations, err := readIterations(m.st.db, id, false)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	requirements, err := readRequirements(m.st.db, id, false)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	layout, err := readBoard(m.st.db, id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"columns": layout.Columns(), "milestones": ms, "tasks": tasks, "requirements": requirements, "iterations": iterations})
 }
 
 // handleCreateMilestone 从 r（在线创建请求）读取表单和可选操作号，向 w 写入已确认的里程碑，无返回值。
@@ -351,7 +384,10 @@ func (m *Module) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.ProjectID = chi.URLParam(r, "id")
-	t, created, err := m.st.createTaskOnce(in.Task, in.OperationID)
+	t, created, err := m.st.createPlanTask(in.Task, in.OperationID, chi.URLParam(r, "rid"))
+	if created && err != nil {
+		m.planChanged("任务已写入，等待核对同步登记")
+	}
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -407,6 +443,7 @@ func (m *Module) handleMoveTasks(w http.ResponseWriter, r *http.Request) {
 
 // planChanged refreshes project views and the calendar (tasks and milestones show there).
 func (m *Module) planChanged(summary string) {
+	m.wakeSchedule()
 	m.changed(summary)
 	m.publish(events.Event{Type: TypeScheduleChanged, Source: m.ID(), Summary: summary})
 }
@@ -451,6 +488,10 @@ func (c *Calendar) CalendarItems(from, to time.Time) ([]PlanCalendarItem, error)
 		}
 	}
 	for _, t := range tasks {
+		// 已取消任务不再占用日历，也不能显示为完成交付。
+		if t.EndReason != "" {
+			continue
+		}
 		start := t.DueAt.UTC()
 		end := start.Add(timedTaskLength)
 		if t.AllDay {
@@ -508,6 +549,12 @@ func (m *Module) linkCommits(ctx context.Context, p *Project, prevHead, head, di
 		// 旧基线不可达时不能把最近若干历史提交误当成新增引用。
 		return
 	}
+	m.recordCommitLinks(p, commits)
+}
+
+// recordCommitLinks 接收 p（所属项目）和 commits（新到旧的提交切片）。无返回值，单条关联失败留日志继续。
+// 排队检查在快照版本被接受后才调用，避免已改绑项目从旧目录吸收提交。
+func (m *Module) recordCommitLinks(p *Project, commits []Commit) {
 	linked := 0
 	for i := len(commits) - 1; i >= 0; i-- {
 		c := commits[i]
@@ -516,7 +563,7 @@ func (m *Module) linkCommits(ctx context.Context, p *Project, prevHead, head, di
 			if err != nil || c.At.Before(t.CreatedAt.Add(-time.Minute)) {
 				continue
 			}
-			isNew, err := m.st.LinkTaskCommit(t.ID, TaskCommit{SHA: c.SHA, Subject: c.Subject, Author: c.Author, At: c.At})
+			isNew, err := m.st.linkScannedCommit(p.ID, number, t.ID, TaskCommit{SHA: c.SHA, Subject: c.Subject, Author: c.Author, At: c.At})
 			if err != nil {
 				log.Printf("[projects] 关联提交失败: %v", err)
 				continue
@@ -541,7 +588,7 @@ func shortSHA(s string) string {
 
 // ---------------------------------------------------------------- summary helpers
 
-// overdueAlerts returns one alert per project with open tasks past their due time.
+// overdueAlerts 接收 now（当前时刻）和 names（项目名称索引），返回按项目汇总的逾期提醒。查询失败时跳过本次推送。
 func (m *Module) overdueAlerts(now time.Time, names map[string]string) []planAlert {
 	tasks, err := m.st.ListTasks(TaskFilter{Dated: true, Open: true})
 	if err != nil {
@@ -549,11 +596,8 @@ func (m *Module) overdueAlerts(now time.Time, names map[string]string) []planAle
 	}
 	count := map[string]int{}
 	for _, t := range tasks {
-		due := *t.DueAt
-		if t.AllDay {
-			due = due.In(m.Loc).AddDate(0, 0, 1) // overdue once the due day is over
-		}
-		if !due.After(now) {
+		// 与概览共用工作区的自然日边界，避免异地设置的全天截止时间延后数小时才提醒。
+		if t.DueAt != nil && attention.Overdue(*t.DueAt, t.AllDay, now.In(m.Loc)) {
 			count[t.ProjectID]++
 		}
 	}

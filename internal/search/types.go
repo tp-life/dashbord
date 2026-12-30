@@ -45,13 +45,14 @@ type SearchHit struct {
 	Link      UiLink    `json:"link"`
 }
 
-// SearchResponse is returned by GET /api/search and workbench.search.v1.
+// SearchResponse 区分读取失败、独立超时和正常无命中，错误仅包含来源标识。
 type SearchResponse struct {
 	Query           string      `json:"query"`
 	Term            string      `json:"term"`
 	Modules         []string    `json:"modules,omitempty"`
 	Tags            []string    `json:"tags,omitempty"`
 	Hits            []SearchHit `json:"hits"`
+	FailedModules   []string    `json:"failed_modules,omitempty"`
 	TimedOutModules []string    `json:"timed_out_modules,omitempty"`
 }
 

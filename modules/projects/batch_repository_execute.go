@@ -1,0 +1,158 @@
+// 批量操作的单仓执行。执行全程持有项目和公共仓库执行权，结束后按本地或远端事实生成结果，未知状态不能直接重试。
+package projects
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+
+	"dashbord/modules/projects/domain/repository"
+)
+
+// runRepoBatch 接收 ctx（独立于浏览器的上下文）、p（项目）、choice（批准动作）、plan（核实后的计划）与 key（票据）。
+// 返回单仓结果，运行失败不泄露底层命令输出。启动成功不等于测试成功，必须等待进程退出才允许同仓下一个步骤。
+func (m *Module) runRepoBatch(ctx context.Context, p *Project, choice repoBatchChoice, plan repoBatchPlan, key string) repoBatchResult {
+	res := repoBatchResult{ID: p.ID, Outcome: "success"}
+	switch choice.Action {
+	case repository.BatchTest, repository.BatchBuild:
+		run, err := m.startScript(p, plan.Root, plan.script)
+		if err != nil {
+			return repoBatchResult{ID: p.ID, Outcome: "failed", Message: "命令未启动，请检查目录、端口或已有进程"}
+		}
+		res.Run = run.ID
+		m.repoBatches.record(key, repoBatchResult{ID: p.ID, Run: run.ID, Outcome: "running"})
+		<-run.done
+		status := run.snapshot()
+		if status.Status == "cancelled" {
+			res.Outcome, res.Message = "skipped", "命令已由用户停止"
+		} else if status.Status != "success" {
+			res.Outcome, res.Message = "failed", "命令退出码 "+strconv.Itoa(status.ExitCode)+"，请在项目命令页查看输出"
+		}
+		return res
+	case repository.BatchOpen:
+		if err := launchDetached(plan.opener, plan.Root); err != nil {
+			res.Outcome, res.Message = "unconfirmed", "未能确认应用是否打开，请在本机核对"
+		}
+		return res
+	case repository.BatchSwitch:
+		// 固定到已有本地分支，不覆盖忽略文件。外部工具可能在最后一刻移动引用，结束后仍须检查目标提交。
+		_, err := runGit(ctx, plan.Root, plan.gitArgs...)
+		checked, readErr := gitStatus(ctx, plan.Root)
+		switch {
+		case readErr != nil || checked.Dirty():
+			res.Outcome, res.Message = "unconfirmed", "切换后状态不可核实，请检查本机改动"
+		case checked.Branch == plan.Target && checked.HeadSHA == plan.To:
+			res.Message = "已切换到 " + plan.Target
+		case err != nil && checked.Branch == plan.Branch && checked.HeadSHA == plan.Head:
+			res.Outcome, res.Message = "failed", "未切换分支，请检查本机文件和其他工作树"
+		default:
+			res.Outcome, res.Message = "unconfirmed", "切换后分支或提交不符，请手动核对"
+		}
+	case repository.BatchPush, repository.BatchFetch:
+		res = m.runBatchRemote(ctx, p, choice, plan, "")
+	default:
+		return repoBatchResult{ID: p.ID, Outcome: "skipped", Message: "不支持的操作"}
+	}
+	// 只更新本机 Git 投影。批量动作不能顺便重绑项目远端或替用户选择新的默认分支。
+	fresh, err := m.st.GetProject(p.ID)
+	if err == nil && fresh.LocalDir == p.LocalDir && fresh.UpdatedAt.Equal(p.UpdatedAt) {
+		refresh, cancel := context.WithTimeout(ctx, readTimeout)
+		defer cancel()
+		if status, err := gitStatus(refresh, plan.Root); err == nil {
+			m.store(refresh, fresh, &status.GitSnapshot, plan.Root)
+		}
+	}
+	return res
+}
+
+// batchRemoteHead 输入 ctx（限时上下文）、plan（已确认的远端和完整分支名）及 cfg（临时认证环境），返回精确远端提交或错误。
+// 无法核实远端时不能把丢失的推送回执误当成失败，也不能用本地跟踪引用代替实时结果。
+func batchRemoteHead(ctx context.Context, plan repoBatchPlan, cfg *gitExecConfig) (string, error) {
+	out, err := runRemoteArgs(ctx, plan.Root, "ls-remote", cfg, []string{"ls-remote", "--refs", "--exit-code", "--", plan.remote, plan.ref})
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		sha, ref, ok := strings.Cut(line, "\t")
+		if ok && ref == plan.ref && validSHA(sha) == nil {
+			return sha, nil
+		}
+	}
+	return "", errors.New("未能确认远端分支")
+}
+
+// runBatchRemote 输入 ctx（任务上下文）、p（已锁项目）、choice（抓取或推送）、plan（现场证据）和 check（可选的本机检查运行号），返回单仓结果。
+// 只在执行时解析本机凭据。抓取限制在跟踪引用，推送禁止强推、镜像、自动标签及递归子模块，失败不自动重发。
+func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatchChoice, plan repoBatchPlan, check string) repoBatchResult {
+	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
+	defer cancel()
+	res := repoBatchResult{ID: p.ID, Outcome: "failed"}
+	viaProxy := false
+	if p.GitAccountID != "" && p.GitAccountID != BuiltinGitHubAccountID {
+		account, err := m.st.GetGitAccount(p.GitAccountID)
+		if err != nil {
+			res.Message = "本机 Git 账号不可用"
+			return res
+		}
+		viaProxy = account.ViaProxy
+	}
+	cfg, err := m.prepareGitExec(ctx, plan.address, p.GitAccountID, "", viaProxy)
+	if err != nil {
+		res.Message = "无法取得本机认证配置"
+		return res
+	}
+	defer cfg.cleanup()
+	if choice.Action == repository.BatchFetch {
+		_, err = runRemoteArgs(ctx, plan.Root, "fetch", cfg, plan.gitArgs)
+		if err == nil {
+			res.Outcome, res.Message = "success", "已更新远端跟踪引用"
+		} else if ctx.Err() != nil {
+			res.Outcome, res.Message = "unconfirmed", "抓取超时，请检查跟踪引用"
+		} else {
+			res.Message = "抓取未完成，请检查连接和账号"
+		}
+		return res
+	}
+	head, err := batchRemoteHead(ctx, plan, cfg)
+	if err != nil {
+		res.Message = "无法读取远端分支，尚未推送"
+		return res
+	}
+	if head != plan.To {
+		res.Outcome, res.Message = "skipped", "远端已变化，请先抓取并核对"
+		return res
+	}
+	// 远端查询期间本机分支、绑定或账号都可能变化，写入前重新取证。即使外部继续移动 HEAD，也只能发送预览中的提交。
+	fresh, err := m.st.GetProject(p.ID)
+	if err != nil || !fresh.UpdatedAt.Equal(p.UpdatedAt) || fresh.LocalDir != p.LocalDir {
+		res.Outcome, res.Message = "skipped", "项目已变化，尚未推送"
+		return res
+	}
+	current, err := m.inspectRepoBatch(ctx, fresh, choice)
+	before, e1 := plan.fingerprint(p, choice)
+	after, e2 := current.fingerprint(fresh, choice)
+	if err != nil || e1 != nil || e2 != nil || before != after {
+		res.Outcome, res.Message = "skipped", "推送前现场已变化，请重新核对"
+		return res
+	}
+	// 远端探测可能耗时。单仓启用检查时，在发送已批准的固定提交前最后复核并消费一次回执。
+	if check != "" {
+		verified, e := m.verifyLocalCI(ctx, fresh, check, "push", "", true)
+		if e != nil || verified.check.Operation != before {
+			res.Outcome, res.Message = "skipped", "推送前检查不再有效，请重新检查"
+			return res
+		}
+	}
+	_, pushErr := runRemoteArgs(ctx, plan.Root, "push", cfg, plan.gitArgs)
+	actual, readErr := batchRemoteHead(ctx, plan, cfg)
+	switch {
+	case readErr == nil && actual == plan.Head:
+		res.Outcome, res.Message = "success", "远端已指向确认的提交"
+	case pushErr != nil && readErr == nil && actual == plan.To:
+		res.Message = "远端仍在原提交，请检查分支保护或账号权限"
+	default:
+		res.Outcome, res.Message = "unconfirmed", "请核对远端实际提交，禁止直接重试"
+	}
+	return res
+}

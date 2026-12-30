@@ -12,7 +12,7 @@ type Selection struct {
 }
 
 // Select 接收 target（目标身份）、source 和 local（已解析的两端记录），返回待写集合或身份、依赖错误。
-// 来源必须能自行证明归属。即使本机碰巧存在同名父项，也不能借此修复一份不完整的来源。
+// 来源须能证明项目与里程碑的归属。任务间弱引用按稳定 ID 解析，允许父任务尚未到达。
 func Select(target Key, source, local []Item) (Selection, error) {
 	var empty Selection
 	src, err := index(source)
@@ -35,7 +35,7 @@ func Select(target Key, source, local []Item) (Selection, error) {
 		// 单项目恢复包含所有自有计划记录。部署保留弱引用，只统计有关联的实例，不取得其他所有者的写入权限。
 		for k, it := range src {
 			// 缺少外部所有者时无法判断实例是否关联当前项目，不能把未知数量显示为零。
-			if it.Kind == "deployment" && it.Unavailable {
+			if (it.Kind == "deployment" || it.Kind == "deploy_environment") && it.Unavailable {
 				out.Unresolved = true
 				continue
 			}
@@ -45,7 +45,7 @@ func Select(target Key, source, local []Item) (Selection, error) {
 			switch k.Kind {
 			case "project_deletion":
 				return empty, errors.New("备份中的项目与永久清理基线冲突")
-			case "milestone", "task", "release_plan", "task_deletion", "milestone_deletion":
+			case "iteration", "requirement", "milestone", "task", "release_plan", "run_profile", "workflow", "task_deletion", "iteration_deletion", "requirement_deletion", "milestone_deletion":
 				// 同一项目的任务只能引用本次项目快照中的里程碑，不能借用未包含的本机同名记录。
 				if it.Milestone != "" {
 					m, exists := src[Key{"milestone", it.Milestone}]
@@ -58,10 +58,51 @@ func Select(target Key, source, local []Item) (Selection, error) {
 				out.External++
 			}
 		}
-	case "task", "milestone":
+	case "task", "iteration", "requirement", "milestone":
 		deps := []Key{{"project", root.Project}}
 		if root.Milestone != "" {
 			deps = append(deps, Key{"milestone", root.Milestone})
+		}
+		// 子任务单独恢复时优先沿用有效的本机父级。父级缺失时可从来源补齐，但不能覆盖当前父任务的正文。
+		if root.ParentTask != "" {
+			key := Key{"task", root.ParentTask}
+			if localParent, ok := dst[key]; ok {
+				if localParent.Skip || localParent.Project != root.Project || localParent.ParentTask != "" {
+					return empty, errors.New("本机父任务归属或层级冲突")
+				}
+				out.Reuse[key] = true
+			} else if parent, ok := src[key]; ok && !parent.Skip {
+				if parent.Project != root.Project || parent.ParentTask != "" {
+					return empty, errors.New("备份父任务归属或层级冲突")
+				}
+				out.Write[key] = true
+				if parent.Milestone != "" {
+					deps = append(deps, Key{"milestone", parent.Milestone})
+				}
+			}
+		}
+		// 迭代是弱引用。单项恢复时复用同项目当前记录，若本机缺失且备份包含则补齐。
+		// 被单独清理的目标不借任务重新创建，原始标识保留以便核对。
+		for key := range out.Write {
+			item := src[key]
+			if item.Kind != "task" || item.Iteration == "" {
+				continue
+			}
+			k := Key{"iteration", item.Iteration}
+			proof := Key{"iteration_deletion", item.Iteration}
+			if current, ok := dst[k]; ok {
+				if current.Skip || current.Project != root.Project {
+					return empty, errors.New("本机迭代归属不一致")
+				}
+				out.Reuse[k] = true
+			} else if target, ok := src[k]; ok && !target.Skip {
+				if target.Project != root.Project {
+					return empty, errors.New("备份迭代归属不一致")
+				}
+				if _, gone := dst[proof]; !gone {
+					out.Write[k] = true
+				}
+			}
 		}
 		for _, k := range deps {
 			parent, ok := src[k]
@@ -118,7 +159,7 @@ func (s Selection) Includes(kind string, ids ...string) bool {
 			return true
 		}
 		switch kind {
-		case "group", "task", "milestone", "project":
+		case "group", "task", "iteration", "requirement", "milestone", "project":
 			if s.Write[Key{Kind: kind + "_deletion", ID: id}] {
 				return true
 			}

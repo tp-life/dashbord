@@ -1,3 +1,4 @@
+// 宿主偏好拥有托管密钥。历史建表仅兼容旧库，运行时不读取主机或部署私有表。
 package store
 
 import (
@@ -66,6 +67,8 @@ func computeSSHKeyFingerprint(pemText, passphrase string) (string, error) {
 	return ssh.FingerprintSHA256(signer.PublicKey()), nil
 }
 
+// scanSSHKey 接收 r（rowScanner，密钥查询行），返回本机密钥或不存在、扫描及解密错误。
+// 解密失败不能当作空凭据，否则元数据合入和改名可能把仍可恢复的密文写成空值。
 func (s *Store) scanSSHKey(r rowScanner) (*SSHKey, error) {
 	var k SSHKey
 	var privEnc, passEnc string
@@ -77,16 +80,18 @@ func (s *Store) scanSSHKey(r rowScanner) (*SSHKey, error) {
 		return nil, err
 	}
 	if privEnc != "" {
-		if plain, err := s.cipher.Decrypt(privEnc); err == nil {
-			k.PrivateKey = plain
-			k.HasPrivateKey = plain != ""
+		k.PrivateKey, err = s.cipher.Decrypt(privEnc)
+		if err != nil {
+			return nil, errors.New("无法解密本机托管密钥")
 		}
+		k.HasPrivateKey = k.PrivateKey != ""
 	}
 	if passEnc != "" {
-		if plain, err := s.cipher.Decrypt(passEnc); err == nil {
-			k.Passphrase = plain
-			k.HasPassphrase = plain != ""
+		k.Passphrase, err = s.cipher.Decrypt(passEnc)
+		if err != nil {
+			return nil, errors.New("无法解密本机托管密钥口令")
 		}
+		k.HasPassphrase = k.Passphrase != ""
 	}
 	return &k, nil
 }
@@ -143,8 +148,11 @@ func (s *Store) CreateSSHKey(in SSHKeyInput) (*SSHKey, error) {
 	return s.GetSSHKey(id)
 }
 
-// UpdateSSHKey updates a managed SSH key's name and optionally replaces its private key or passphrase.
+// UpdateSSHKey 接收 id（密钥标识）及 in（SSHKeyInput，名称与可选凭据），返回更新记录或校验、加密和读写错误。
+// 本机密钥锁保护读取旧凭据到单条更新和登记的过程，避免删除后遗留修改出站。
 func (s *Store) UpdateSSHKey(id string, in SSHKeyInput) (*SSHKey, error) {
+	s.managedKeyMu.Lock()
+	defer s.managedKeyMu.Unlock()
 	cur, err := s.GetSSHKey(id)
 	if err != nil {
 		return nil, err
@@ -188,51 +196,15 @@ func (s *Store) UpdateSSHKey(id string, in SSHKeyInput) (*SSHKey, error) {
 	return s.GetSSHKey(id)
 }
 
-// DeleteSSHKey deletes a managed SSH key if no host references it.
-func (s *Store) DeleteSSHKey(id string) error {
-	rows, err := s.db.Query(`SELECT name FROM hosts WHERE ssh_key_id=? AND auth_type='managed_key'`, id)
-	if err == nil {
-		var usedBy []string
-		for rows.Next() {
-			var n string
-			if rows.Scan(&n) == nil {
-				usedBy = append(usedBy, n)
-			}
-		}
-		_ = rows.Close()
-		if len(usedBy) > 0 {
-			return fmt.Errorf("无法删除：以下机器正在使用该托管密钥（%s），请先更改它们的认证方式", strings.Join(usedBy, "、"))
-		}
-	}
-	res, err := s.db.Exec(`DELETE FROM ssh_keys WHERE id=?`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	var affectedGitAccounts []string
-	if gRows, gErr := s.db.Query(`SELECT id FROM git_accounts WHERE ssh_key_id=?`, id); gErr == nil {
-		for gRows.Next() {
-			var gid string
-			if gRows.Scan(&gid) == nil {
-				affectedGitAccounts = append(affectedGitAccounts, gid)
-			}
-		}
-		_ = gRows.Close()
-	}
-	_, _ = s.db.Exec(`UPDATE git_accounts SET ssh_key_id='' WHERE ssh_key_id=?`, id)
-	s.RecordSyncChange(SyncModPreferences, "ssh_key", id, true)
-	for _, gid := range affectedGitAccounts {
-		s.RecordSyncChange(SyncModPreferences, "git_account", gid, false)
-	}
-	return nil
-}
-
-// SyncUpsertSSHKey inserts or updates a managed SSH key from sync without emitting to outbox.
-// When incoming PrivateKey is empty (e.g. sync_credentials=false), any existing local key material is preserved.
+// SyncUpsertSSHKey 接收 k（SSHKey，已授权的远端密钥投影），返回读取、加密或写入错误。
+// 空凭据必须保留本机已有内容。持有密钥锁至合入事务提交，防止本机删除与远端恢复交错。
 func (s *Store) SyncUpsertSSHKey(k SSHKey) error {
-	cur, _ := s.GetSSHKey(k.ID)
+	s.managedKeyMu.Lock()
+	defer s.managedKeyMu.Unlock()
+	cur, readErr := s.GetSSHKey(k.ID)
+	if readErr != nil && !errors.Is(readErr, ErrNotFound) && !errors.Is(readErr, sql.ErrNoRows) {
+		return readErr
+	}
 	priv := k.PrivateKey
 	pass := k.Passphrase
 	if priv == "" && cur != nil {
@@ -253,7 +225,7 @@ func (s *Store) SyncUpsertSSHKey(k SSHKey) error {
 	if k.CreatedAt.IsZero() {
 		k.CreatedAt = now
 	}
-	_, err = s.db.Exec(`
+	return s.applyRemoteKey(k.ID, `
 		INSERT INTO ssh_keys (id, name, private_key_enc, passphrase_enc, fingerprint, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -261,11 +233,11 @@ func (s *Store) SyncUpsertSSHKey(k SSHKey) error {
 			passphrase_enc=excluded.passphrase_enc, fingerprint=excluded.fingerprint,
 			updated_at=excluded.updated_at
 	`, k.ID, k.Name, privEnc, passEnc, k.Fingerprint, k.CreatedAt.UTC(), now)
-	return err
 }
 
-// SyncDeleteSSHKey removes a managed SSH key from sync without emitting to outbox.
+// SyncDeleteSSHKey 接收 id（远端删除的密钥标识），返回合入事务错误。保留可能暂时悬空的本机绑定，不再产生同步变更。
 func (s *Store) SyncDeleteSSHKey(id string) error {
-	_, err := s.db.Exec(`DELETE FROM ssh_keys WHERE id=?`, id)
-	return err
+	s.managedKeyMu.Lock()
+	defer s.managedKeyMu.Unlock()
+	return s.applyRemoteKey(id, "DELETE FROM ssh_keys WHERE id=?", id)
 }

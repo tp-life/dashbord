@@ -27,7 +27,7 @@ func (t cleanupTarget) validRoute(groupID string) bool {
 	if groupID != "" {
 		return t.kind == "group" && t.id == groupID && t.project == ""
 	}
-	return t.project != "" && (t.kind == "task" || t.kind == "milestone" || (t.kind == "project" && t.id == t.project))
+	return t.project != "" && (t.kind == "iteration" || t.kind == "requirement" || t.kind == "task" || t.kind == "milestone" || (t.kind == "project" && t.id == t.project))
 }
 
 // cleanupSummary 只返回可解释的计数和阻塞原因，确认摘要绑定整个预检范围，不公开设备身份、基线或脚本。
@@ -41,7 +41,11 @@ type cleanupSummary struct {
 	deletion        lifecycle.PlanDeletion
 	projectDeletion *lifecycle.ProjectDeletion
 	Tasks           int                `json:"tasks"`
+	Iterations      int                `json:"iterations"`
+	Requirements    int                `json:"requirements"`
 	Milestones      int                `json:"milestones"`
+	Workflows       int                `json:"workflows"`
+	Profiles        int                `json:"profiles"`
 	Plans           int                `json:"plans"`
 	Scripts         int                `json:"scripts"`
 	Peers           lifecycle.Peers    `json:"peers"`
@@ -131,8 +135,16 @@ func (m *Module) cleanupPreview(ctx context.Context, target cleanupTarget) (clea
 			switch member.Kind {
 			case "task":
 				out.Tasks++
+			case "iteration":
+				out.Iterations++
+			case "requirement":
+				out.Requirements++
 			case "milestone":
 				out.Milestones++
+			case "workflow":
+				out.Workflows++
+			case "run_profile":
+				out.Profiles++
 			case "release_plan":
 				out.Plans++
 			}
@@ -245,6 +257,9 @@ func (m *Module) cleanupPreview(ctx context.Context, target cleanupTarget) (clea
 	}
 	out.scopeHash = digest
 	out.deletion = lifecycle.PlanDeletion{Version: 1, Project: scope.ID, Kind: target.kind, ID: target.id, Batch: target.batch, Revision: state.Revision, Hash: row.Hash}
+	if target.kind == "task" {
+		out.deletion.TaskNumbers = item.task.PreviousNumbers.Merge([]int{item.task.Number})
+	}
 	if target.kind == "milestone" {
 		out.deletion.Links, err = syncer.CanonicalHash(linked)
 		if err != nil {

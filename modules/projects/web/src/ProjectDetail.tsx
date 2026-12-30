@@ -1,13 +1,12 @@
+/** 项目详情按当前设备和模块能力提供可用页签。外部定位只影响展示，不授予执行权限。 */
+import { ProjectAssistant } from './ProjectAssistant'
+import { PushReview } from './LocalCICheck'
 import { ProjectBatchDialog } from './ProjectRecycle'
 import { useProjectBatch } from './useProjectBatch'
-import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowUpDown,
   Archive,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Circle,
   Cloud,
   FileDiff as FileDiffIcon,
   FolderOpen,
@@ -24,38 +23,30 @@ import {
   RefreshCw,
   Rocket,
   Sparkles,
-  Tag as TagIcon,
   Trash2,
   Upload,
 } from 'lucide-react'
-import { api } from './runtime'
 import { SlotActionBar } from './runtime'
-import type { Deployment } from './runtime'
 import { useShell } from './runtime'
 import { CAP, useCapability } from './runtime'
-import { openLink, useLiveEvent } from './runtime'
-import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, Tag, type Tone } from './runtime'
-import { FolderPickerModal, HostLink } from './hostLinks'
+import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, Tag } from './runtime'
+import { FolderPickerModal } from './hostLinks'
 import { DiffList } from './DiffView'
-import { ChangesTab } from './ChangesTab'
-import { BranchesTab } from './BranchesTab'
-import { CollabTab } from './CollabTab'
-import { GRAPH_COLORS, layoutGraph } from './graph'
-import { CITab, StateIcon } from './CITab'
-import { ScriptsTab } from './ScriptsTab'
-const ReadmeCard = lazy(() => import('./ReadmeCard').then((m) => ({ default: m.ReadmeCard })))
-import { ProjectNoteCard } from './ProjectNoteCard'
+import { appendCommits, type CommitFeed } from './graph'
+import { CommitWindow } from './CommitWindow'
+import { CITab } from './CITab'
 import { PinnedScriptsCard } from './PinnedScriptsCard'
 import { PlanSubmission } from './TaskDrafts'
 import { ProjectMetaDialog } from './ProjectMetaDialog'
 import { ProjectSummaryDialog } from './ProjectSummaryDialog'
+import { useHiddenFeatures } from './ProjectDisplaySettings'
 import { useAIReady } from './AIDiagnoseBox'
+import { ReleaseCenter } from './ReleaseCenter'
 import { OpenButton, ReleaseDialog } from './ProjectTools'
 import { ProjectAvatar, StatusBlock } from './visual'
 import { CloneProjectDialog } from './CloneProjectDialog'
-import { dueLabel, PlanTab, type PlanFocus } from './PlanTab'
 import { SlotPanels } from '@workbench/shell'
-import type { ProjectDeployTabArgs, ProjectLocalRuntime as ProjectLocal, ProjectPanelPayload } from './contract'
+import type { ProjectRunStats, ProjectDeployTabArgs, ProjectLocalRuntime as ProjectLocal, ProjectPanelPayload } from './contract'
 import {
   isDirty,
   isRemoteRef,
@@ -69,30 +60,31 @@ import {
   type GitStatus,
   type HubProject,
   type RemoteOp,
+  type ReleaseIntent,
   ciApi,
   type CommitCI,
+  type CISelection,
 } from './api'
 import { copyText, COPY_FAILED } from './runtime'
 
-export type DetailTab = 'overview' | 'plan' | 'collab' | 'commits' | 'changes' | 'branches' | 'scripts' | 'ci' | 'deploy'
+import { PlanTab, type PlanFocus } from './PlanTab'
+import { DetailNavigation } from './DetailNavigation'
+import { DeferredSection } from './DeferredSection'
+import { DetailBoundary, DetailExtension, ProjectResources, ProjectSettings, ProjectServices } from './ProjectSections'
+import { availableTabs, referenceTab, unavailableHint, type DetailTab } from './projectVisits'
+export { TABS, type DetailTab } from './projectVisits'
 
-export const TABS: { value: DetailTab; label: string }[] = [
-  { value: 'overview', label: '概览' },
-  { value: 'plan', label: '计划' },
-  { value: 'collab', label: '协作' },
-  { value: 'commits', label: '提交' },
-  { value: 'changes', label: '改动' },
-  { value: 'branches', label: '分支' },
-  { value: 'scripts', label: '命令' },
-  { value: 'ci', label: 'CI' },
-  { value: 'deploy', label: '部署' },
-]
-// 没有本机目录时也能修复同步带来的命令正文，运行能力仍需绑定工作区。
-const REPOLESS_TABS: DetailTab[] = ['deploy', 'plan', 'scripts']
-// 只登记远端仓库时，自定义命令可随项目编辑，不扫描宿主目录。
-const REMOTE_REF_TABS: DetailTab[] = ['overview', 'plan', 'collab', 'scripts', 'ci', 'deploy']
-// A local non-Git project (e.g. compiled binary or dist/ directory): deploy first, plus overview, scripts and plan.
-const LOCAL_NONGIT_TABS: DetailTab[] = ['deploy', 'overview', 'scripts', 'plan']
+// 延迟载入较大的工作树、协作和命令页面，空项目与计划深链无需等它们下载。
+const CompareBrowser = lazy(() => import('./CompareBrowser').then(module => ({ default: module.CompareBrowser })))
+const SourceBrowser = lazy(() => import('./SourceBrowser').then(module => ({ default: module.SourceBrowser })))
+const ChangesTab = lazy(() => import('./ChangesTab').then(module => ({ default: module.ChangesTab })))
+const BranchesTab = lazy(() => import('./BranchesTab').then(module => ({ default: module.BranchesTab })))
+const CollabTab = lazy(() => import('./CollabTab').then(module => ({ default: module.CollabTab })))
+// 控制台独立于页签的挂载边界，切换项目内其他视图时保留所选任务与跟随状态。
+const ProjectConsole = lazy(() => import('./ProjectConsole').then(module => ({ default: module.ProjectConsole })))
+// 本机检查点能够独立于脚本运行器读取。只在明确进入一条记录时加载详情。
+const WorkflowEvidence = lazy(() => import('./WorkflowEvidence').then(module => ({ default: module.WorkflowEvidence })))
+const ScriptsTab = lazy(() => import('./ScriptsTab').then(module => ({ default: module.ScriptsTab })))
 
 const OP_LABEL: Record<RemoteOp, string> = { fetch: 'Fetch', pull: 'Pull', push: 'Push' }
 
@@ -100,108 +92,230 @@ const OP_LABEL: Record<RemoteOp, string> = { fetch: 'Fetch', pull: 'Pull', push:
 export function ProjectDetail({
   project,
   suggestedTags = [],
+  onDisplay,
   focus,
   onConsumeFocus,
   onChanged,
+  reloadProjects,
+  openExisting,
   onRecycled,
   renderDeploy,
+  deploymentStats,
   onTab,
   local,
 }: {
   project: HubProject
   suggestedTags?: string[]
+  /** 由模块打开项目功能预设，不在详情持久化副本。 */
+  onDisplay?: () => void
   focus?: PlanFocus | null
   onConsumeFocus?: (seq: number) => void
   onChanged: (p: HubProject) => void
+  reloadProjects: () => Promise<void>
+  openExisting: (id: string) => void
   onRecycled: () => void
   /** 可选部署页签。缺席时不产生操作入口，已有深链提供明确提示。 */
   renderDeploy?: (focus: PlanFocus | null, extras: Pick<ProjectDeployTabArgs, 'isRemoteRef' | 'canCloneRemote' | 'onCloneForDeploy' | 'autoSetupSeq'>) => ReactNode
-  /** Reports the open tab (so "back" can return to it). */
-  onTab?: (t: DetailTab) => void
-  /** 本机运行 (projects with a local directory). */
+  /** 部署插槽只交付汇总。没有计数时不推测是否已有实例。 */
+  deploymentStats?: ProjectRunStats
+  /** 只报告实际显示的页签与已核对的计划引用，不携带正文、命令或运行参数。 */
+  onTab?: (t: DetailTab, ref?: string) => void
+  /** 当前项目经授权的本机运行插槽。 */
   local?: ProjectLocal
 }) {
-  const { notify, confirm } = useShell()
+  const { notify } = useShell()
+  const hidden = useHiddenFeatures()
   const localCap = useCapability(CAP.localServices)
   const remoteRef = isRemoteRef(project)
   const repoless = !project.local_dir && !remoteRef
   const hasLocal = !!project.local_dir
   const initialLocalNonGit = hasLocal && !remoteRef && !!project.git && !project.git.is_repo && !project.git.error
-  const homeTab: DetailTab = renderDeploy && (repoless || (project.kind === 'deploy' && initialLocalNonGit)) ? 'deploy' : repoless ? 'plan' : 'overview'
-  const [tab, setTab] = useState<DetailTab>(homeTab)
-  const [status, setStatus] = useState<GitStatus | null>(null)
+  const homeTab: DetailTab = !hidden.has('deploy') && renderDeploy && project.kind === 'deploy' && (repoless || initialLocalNonGit) ? 'deploy' : repoless ? 'plan' : 'overview'
+  // 首帧先解析目标，避免打开任务时短暂挂载默认的部署面板，或者先记录一次从未看过的概览。
+  const [requested, setTab] = useState<DetailTab>(() => focus ? referenceTab(focus.ref) : homeTab)
+  // 目录重新绑定后，旧路径的成功快照不能短暂开放新路径的编辑器、发布或工作树操作。
+  const [checked, setChecked] = useState<{ path: string; status: GitStatus } | null>(null)
+  const status = checked && checked.path === project.local_dir ? checked.status : null
+  /** 接收 value（当前路径的状态或空值），无返回值。记录读取时的路径，重新绑定后旧路径结果不可见。 */
+  const setStatus = useCallback((value: GitStatus | null) => {
+    setChecked(value ? { path: project.local_dir, status: value } : null)
+  }, [project.local_dir])
   const [statusErr, setStatusErr] = useState('')
+  const [pushReview, setPushReview] = useState(false)
   const [running, setRunning] = useState<RemoteOp | null>(null)
   const [opOutput, setOpOutput] = useState<{ op: RemoteOp; ok: boolean; text: string } | null>(null)
-  const [seq, setSeq] = useState(0) // bumps after remote ops so tabs reload
+  const [seq, setSeq] = useState(0) // 远端操作结束后，刷新当前页签的仓库内容。
   const [cloneIntent, setCloneIntent] = useState<'clone' | 'deploy' | null>(null)
   const [autoDeploySetupSeq, setAutoDeploySetupSeq] = useState(0)
-  const [bindingLocal, setBindingLocal] = useState(false)
+  // 弹窗存储打开时的原始版本，避免用户选取目录期间被新收到的项目快照替换。
+  const [bindingVersion, setBindingVersion] = useState<string | null>(null)
   const [bindingBusy, setBindingBusy] = useState(false)
   const [editingMeta, setEditingMeta] = useState(false)
+  const [ciSelection, setCISelection] = useState<CISelection>()
+  const [releasing, setReleasing] = useState<false | true | ReleaseIntent>(false)
   const [summaryOpen, setSummaryOpen] = useState(false)
-  const [focusRunId, setFocusRunId] = useState<string | null>(null)
+  const [consoleFocus, setConsoleFocus] = useState<{ project: string; id: string }>()
+  /** 接收 id（用户主动选择的运行），无返回值。定位只更新当前项目的面板，不重新提交命令。 */
+  const showRun = useCallback((id: string) => setConsoleFocus({ project: project.id, id }), [project.id])
   const aiReady = useAIReady()
 
-  const loadStatus = useCallback(async () => {
-    if (!project.local_dir) return
+  const currentProject = useRef<HubProject | null>(null)
+  const statusRequest = useRef<AbortController | null>(null)
+  const [reading, setReading] = useState(false)
+  // 详情跳转后宿主确认框与子页写操作都可能晚到。仅允许对当前渲染的项目和绑定应用回执。
+  useLayoutEffect(() => {
+    currentProject.current = project
+    return () => { currentProject.current = null }
+  }, [project])
+
+  /** 无参，返回当前闭包是否仍对应页面上的工作区，无异常。卸载后旧回调不得中断新目录的请求。 */
+  const isCurrent = useCallback(() => currentProject.current?.id === project.id &&
+    currentProject.current?.local_dir === project.local_dir, [project.id, project.local_dir])
+
+  /** 无参，返回本轮控制器。先退订旧请求，取消不影响仍在等待同一工作区的其他标签页。 */
+  const beginReading = useCallback(() => {
+    statusRequest.current?.abort()
+    const request = new AbortController()
+    statusRequest.current = request
+    setReading(true)
+    return request
+  }, [])
+
+  /** request（AbortController）标识已完成的读取，无返回或异常。旧请求的 finally 不能关闭新请求的取消入口。 */
+  const finishReading = useCallback((request: AbortController) => {
+    if (statusRequest.current !== request) return
+    statusRequest.current = null
+    setReading(false)
+  }, [])
+
+  /** 无参数，无返回值。取消只停止本页等待，首次检查被取消时给出重试入口，已有状态仍可查看。 */
+  function cancelReading() {
+    const request = statusRequest.current
+    if (!request) return
+    request.abort()
+    finishReading(request)
+    if (!status && !statusErr) setStatusErr('检查已取消，可重新检查路径。')
+  }
+
+  /** share（boolean）仅在初次打开时启用。返回 Promise<void>，取消时静默退出，其余错误在详情中显示。 */
+  const loadStatus = useCallback(async (share = false) => {
+    if (!isCurrent() || !project.local_dir) return
+    const request = beginReading()
     try {
-      const st = await projectsApi.status(project.id)
+      const st = await projectsApi.status(project.id, request.signal, share)
+      if (request.signal.aborted || !isCurrent()) return
       setStatus(st)
       setStatusErr('')
-    } catch (e: any) {
+    } catch (error) {
+      if (request.signal.aborted || !isCurrent()) return
       setStatus(null)
-      setStatusErr(e.message)
+      setStatusErr(error instanceof Error ? error.message : '本机路径暂时无法核对')
+    } finally {
+      finishReading(request)
     }
-  }, [project.id, project.local_dir])
+  }, [project.id, project.local_dir, setStatus, isCurrent, beginReading, finishReading])
+
+  /** 无参数，返回手动检查的 Promise。旧服务端没有文件回执才额外读取，失败时保留已展示的文件。 */
+  async function refreshRepository() {
+    if (!isCurrent()) return
+    const request = beginReading()
+    try {
+      const result = await projectsApi.refreshStatus(project.id, request.signal)
+      if (request.signal.aborted || !isCurrent()) return
+      const updated = 'project' in result ? result.project : result
+      onChanged(updated)
+      if (updated.local_dir !== project.local_dir) return
+      if ('project' in result) {
+        setStatus(result.status.error ? null : result.status)
+        setStatusErr(result.status.error || '')
+      } else {
+        void loadStatus()
+      }
+      setSeq(s => s + 1)
+    } catch (error) {
+      if (!request.signal.aborted && isCurrent()) {
+        const message = error instanceof Error ? error.message : '仓库检查失败'
+        if (!status) setStatusErr(message)
+        else notify(message, true)
+      }
+    } finally {
+      finishReading(request)
+    }
+  }
+
+  /** 接收 st（GitStatus）和 updated（HubProject），无返回值或异常。
+   * 暂存、切分支或检出成功后，以写操作返回的工作区为准，丢弃之前发出的只读请求。
+   */
+  function acceptWrittenStatus(st: GitStatus, updated: HubProject) {
+    if (!isCurrent() || updated.id !== project.id || updated.local_dir !== project.local_dir) return
+    const request = statusRequest.current
+    if (request) {
+      request.abort()
+      finishReading(request)
+    }
+    setStatus(st)
+    setStatusErr(st.error || '')
+    onChanged(updated)
+  }
 
   useEffect(() => {
     setStatus(null)
     setStatusErr('')
     setOpOutput(null)
-    // 仅切换项目或绑定目录时重置。可选分区延迟挂载不得打断已经打开的计划或任务深链。
-    setTab(homeTab)
-    loadStatus()
-  }, [project.id, loadStatus])
-  // A task / milestone reference (calendar, reminder) opens the plan.
+    setReading(false)
+    // 仅首次绑定允许复用先前已开始的检查。重新聚焦和写后回调要求文件列表覆盖最新修改。
+    void loadStatus(true)
+    return () => {
+      statusRequest.current?.abort()
+      statusRequest.current = null
+    }
+  }, [loadStatus])
+
+  // 计划、命令和运行详情由对应面板确认消费。单纯页签导航不向面板传递任何执行参数。
   useEffect(() => {
     if (!focus) return
-    if (focus.ref.startsWith('tab:')) {
-      setTab(focus.ref.slice(4) as DetailTab)
+    setReleasing(false)
+    setCISelection(undefined)
+    setTab(referenceTab(focus.ref))
+    if (focus.ref.startsWith('script:')) {
+      showRun(focus.ref.slice(7))
       onConsumeFocus?.(focus.seq)
-    } else if (focus.ref === 'deploy' || focus.ref.startsWith('deploy:')) setTab('deploy')
-    else if (focus.ref.startsWith('run:')) setTab('ci')
-    else if (focus.ref.startsWith('script:')) setTab('scripts')
-    else if (focus.ref === 'release') {
-      setTab('branches')
-      onConsumeFocus?.(focus.seq)
-    } else setTab('plan')
-  }, [focus, onConsumeFocus])
+    }
+    if (focus.ref.startsWith('tab:') || focus.ref === 'release') onConsumeFocus?.(focus.seq)
+  }, [focus, onConsumeFocus, showRun])
+  /** 接收 next（目标页签），无返回值。主动切换会结束旧深链定位，避免后续刷新重开已离开的计划。 */
   const handleTabChange = useCallback(
     (next: DetailTab) => {
       if (focus) onConsumeFocus?.(focus.seq)
+      setReleasing(false)
+      setCISelection(undefined)
       setTab(next)
     },
     [focus, onConsumeFocus],
   )
   const focusRun = focus?.ref.startsWith('run:') ? Number(focus.ref.slice(4)) : null
-  const focusScript = focus?.ref.startsWith('script:') ? focus.ref.slice(7) : null
-  const planFocus = focus && /^(task|milestone):/.test(focus.ref) ? focus : null
-  const [releasing, setReleasing] = useState(false)
-  useEffect(() => onTab?.(tab), [tab, onTab])
+  // 只有通过导航白名单的完整标识才可进入详情。保留定位直到手动返回，避免借用命令控制台的自动选中逻辑。
+  const commit = focus?.ref.startsWith('commit:') && referenceTab(focus.ref) === 'commits' ? focus.ref.slice(7) : ''
+  const checkpoint = focus?.ref.startsWith('workflow:') && referenceTab(focus.ref) === 'scripts' ? focus.ref.slice(9) : ''
+  const selectedPlan = focus && /^release:[0-9a-f]{64}$/.test(focus.ref) ? focus.ref.slice(8) : undefined
+  const planFocus = focus && /^(task|milestone|requirement):/.test(focus.ref) ? focus : null
 
-  // Re-read when the window regains focus: the user probably committed in their editor.
+  // 从编辑器切回页面时仓库可能已有新提交，重新读取状态，不改变当前页签。
   useEffect(() => {
-    const on = () => document.visibilityState === 'visible' && loadStatus()
+    /** 无参无返回值，恢复可见时只在没有未完成请求时发起检查，失败由读取函数展示。 */
+    const on = () => {
+      if (document.visibilityState === 'visible' && !statusRequest.current) void loadStatus()
+    }
     document.addEventListener('visibilitychange', on)
     return () => document.removeEventListener('visibilitychange', on)
   }, [loadStatus])
 
-  const runOp = async (op: RemoteOp) => {
+  /** 接收 op（已选择的远端操作）和 check（本次检查回执或未启用），返回 Promise<void>。失败保留命令输出，完成后重新核对工作树。 */
+  const runOp = async (op: RemoteOp, check?: string) => {
     setRunning(op)
     setOpOutput(null)
     try {
-      const res = await projectsApi.remote(project.id, op)
+      const res = await projectsApi.remote(project.id, op, check)
       onChanged(res.project)
       setOpOutput({ op, ok: res.ok, text: res.ok ? res.output || '已是最新' : res.error || res.output })
       if (res.ok) notify(`${project.name}：${OP_LABEL[op]} 完成`)
@@ -214,18 +328,45 @@ export function ProjectDetail({
     }
   }
 
-  const g = status || project.git
+  const g = statusErr ? undefined : status || project.git
   const localNonGit = hasLocal && !remoteRef && !!g && !g.is_repo && !g.error
   const dirtyCount = g ? g.changed + g.untracked + (g.conflicted || 0) : 0
   const webUrl = remoteWebUrl(project)
   const canCloneRemote = !!(project.repo_remote || project.github_repo)
+  // 只有当前绑定已重新核实才允许进入工作树、发布预览和编辑器。缓存仅供展示，不能为写入动作提供授权。
+  const pathReady = hasLocal && !!status && !statusErr && !status.error
+  const gitReady = pathReady && !!status?.is_repo
+  const canDeployLocal = !hidden.has('deploy') && !!renderDeploy && localCap.available
+  const supported = availableTabs({ git: gitReady, platform: canCloneRemote,
+    services: pathReady && !!local, deploy: !!renderDeploy })
+  // 预设只过滤入口，不撤销已打开的编辑器。旧书签仍按真实权限判断，隐藏提示不能替代未授权提示。
+  const navigation = supported.filter(item => !hidden.has(item))
+  const tab = supported.includes(requested) ? requested : null
+  // 在目标页签实际挂载后再消费计划定位，避免同项目跨页签切换时丢失选中项。
+  useEffect(() => {
+    if (tab === 'release' && selectedPlan && focus) onConsumeFocus?.(focus.seq)
+  }, [tab, selectedPlan, focus, onConsumeFocus])
+  useEffect(() => {
+    // 目录或权限失效时关闭发布预览，保留只读计划。恢复能力后也不能重新弹出之前的发布预览。
+    if (!gitReady) setReleasing(false)
+  }, [gitReady])
+  const reported = useRef<DetailTab | null>(null)
+  useEffect(() => {
+    // 深链命中尚未装配的模块时保留目标。只有真正挂载后才登记，后台重读状态不会挤掉其他项目。
+    if (!tab || (tab === 'scripts' && hasLocal && !pathReady) || reported.current === tab) return
+    reported.current = tab
+    onTab?.(tab)
+  }, [tab, onTab, hasLocal, pathReady])
+  const checking = hasLocal && !status && !statusErr
   const localMissing = hasLocal && canCloneRemote && (statusErr.includes('不存在') || statusErr.includes('no such file') || !!g?.error?.includes('本地目录不存在') || !!g?.error?.includes('本地路径不存在'))
 
+  /** 接收 dir（用户选中的本机路径），返回 Promise<void>。由服务端核对路径，失败时保留原项目。 */
   const bindDirectory = async (dir: string) => {
-    setBindingLocal(false)
+    if (!bindingVersion) return
+    setBindingVersion(null)
     setBindingBusy(true)
     try {
-      const updated = await remoteApi.bindLocal(project.id, dir)
+      const updated = await remoteApi.bindLocal(project.id, dir, bindingVersion)
       onChanged(updated)
       notify(`已绑定本地路径：${updated.local_dir}`)
     } catch (e: any) {
@@ -240,8 +381,9 @@ export function ProjectDetail({
   /** archived（boolean）指定归档方向。返回预览 Promise，只有确认后才按回执更新本地项目版本。 */
   const setArchived = (archived: boolean) =>
     runBatch(archived ? 'archive' : 'unarchive', [project], ([item]) => {
-      if (item?.ok) onChanged({ ...project, archived, updated_at: item.updated_at })
-    })
+      // 同步登记滞后时本机写入已提交，详情必须采用新版本，不能引导用户重复执行归档。
+      if (item?.ok || item?.outcome === 'pending_sync') onChanged({ ...project, archived, updated_at: item.updated_at })
+    }, () => currentProject.current ? [currentProject.current] : [])
 
   const { profile } = useContext(PlanSubmission)
   /** 无参数，返回置顶切换的完成状态。只提交目标布尔值，重试不会再次取反或改动归档。 */
@@ -259,9 +401,9 @@ export function ProjectDetail({
     <Page>
       <PageHeader
         title={
-          <span className="flex items-center gap-3">
+          <span className="flex min-w-0 flex-wrap items-center gap-2">
             <ProjectAvatar project={project} size={36} dim={project.archived} />
-            {project.name}
+            <span data-project-detail={project.id} className="min-w-0 break-all">{project.name}</span>
             {project.kind === 'deploy' && <Pill tone="info">部署</Pill>}
             {project.archived && <Pill>已归档</Pill>}
           </span>
@@ -290,13 +432,16 @@ export function ProjectDetail({
                     <FolderOpen className="h-3 w-3" /> 本地路径
                   </Pill>
                 )}
-                <span className="font-mono">{project.local_dir}</span>
+                <span className="min-w-0 break-all font-mono">{project.local_dir}</span>
               </>
             )}
+            {reading && hasLocal && <button type="button" className="ui-btn ui-btn-sm" onClick={cancelReading}>
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> 取消仓库检查
+            </button>}
             {hasLocal && g?.branch && (
               <span className="inline-flex items-center gap-1">
                 <GitBranch className="h-3.5 w-3.5" />
-                <span className="font-mono">{g.branch}</span>
+                <span className="min-w-0 break-all font-mono">{g.branch}</span>
                 {g.upstream && <span className="text-muted-soft">→ {g.upstream}</span>}
               </span>
             )}
@@ -307,32 +452,25 @@ export function ProjectDetail({
             {project.tags?.map((t) => (
               <Tag key={t}>{t}</Tag>
             ))}
-            {project.links?.map((l, i) => (
-              <a
-                key={`${l.url}-${i}`}
-                href={l.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2 py-0.5 text-[11.5px] text-tone-info hover:border-primary hover:underline"
-                title={l.url}
-              >
-                <ExternalLink className="h-3 w-3 shrink-0" />
-                <span className="max-w-[140px] truncate">{l.label}</span>
-              </a>
-            ))}
           </>
         }
         actions={
           <>
-            <SlotActionBar
-              slot="projects.detail.actions"
-              payload={{
-                projectId: project.id,
-                name: project.name,
-                kind: project.kind,
-                githubRepo: project.github_repo,
-              }}
-            />
+            {!hidden.has('extensions') && <div data-project-key-scope="external" className="contents">
+              <DetailBoundary message="扩展操作暂不可用">
+                <Suspense fallback={null}>
+                  <SlotActionBar
+                    slot="projects.detail.actions"
+                    payload={{
+                      projectId: project.id,
+                      name: project.name,
+                      kind: project.kind,
+                      githubRepo: project.github_repo,
+                    }}
+                  />
+                </Suspense>
+              </DetailBoundary>
+            </div>}
             <button
               type="button"
               className={`ui-btn ${project.pinned ? 'border-tone-warn-line bg-tone-warn-soft/50 text-tone-warn' : ''}`}
@@ -344,14 +482,23 @@ export function ProjectDetail({
             <button type="button" className="ui-btn" onClick={() => setEditingMeta(true)} title="编辑项目名称、简介、标签、常用链接等">
               <Pencil className="h-3.5 w-3.5" /> 编辑
             </button>
-            {aiReady && (
+            <ProjectAssistant key={project.id} project={project.id} />
+            {!hidden.has('assist') && project.ai_policy !== 'disabled' && aiReady && gitReady && (
               <button type="button" className="ui-btn" onClick={() => setSummaryOpen(true)} title="AI 汇总近期提交、任务与里程碑进展，可一键写入关联笔记">
                 <Sparkles className="h-3.5 w-3.5 text-primary" /> 进展摘要
               </button>
             )}
+            {repoless && (
+              <button type="button" className="ui-btn" disabled={bindingBusy} onClick={() => setBindingVersion(project.updated_at)}>
+                <FolderOpen className="h-3.5 w-3.5" /> 绑定本机路径
+              </button>
+            )}
+            {repoless && !project.archived && requested !== 'settings' && (
+              <button type="button" className="ui-btn" onClick={() => handleTabChange('settings')}>关联远端仓库</button>
+            )}
             {remoteRef && (
               <>
-                {localCap.available && (
+                {canDeployLocal && (
                   <button
                     type="button"
                     className="ui-btn ui-btn-primary"
@@ -363,19 +510,19 @@ export function ProjectDetail({
                 )}
                 <button
                   type="button"
-                  className={localCap.available ? 'ui-btn' : 'ui-btn ui-btn-primary'}
+                  className={canDeployLocal ? 'ui-btn' : 'ui-btn ui-btn-primary'}
                   onClick={() => setCloneIntent('clone')}
                 >
                   <Download className="h-3.5 w-3.5" /> 一键克隆到本地
                 </button>
-                <button type="button" className="ui-btn" disabled={bindingBusy} onClick={() => setBindingLocal(true)}>
+                <button type="button" className="ui-btn" disabled={bindingBusy} onClick={() => setBindingVersion(project.updated_at)}>
                   {bindingBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderOpen className="h-3.5 w-3.5" />}
                   绑定本地目录
                 </button>
               </>
             )}
-            {hasLocal && <OpenButton project={project} />}
-            {hasLocal && g?.is_repo && (['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
+            {pathReady && <OpenButton project={project} />}
+            {gitReady && (['fetch', 'pull', 'push'] as RemoteOp[]).map((op) => {
               const Icon = op === 'fetch' ? RefreshCw : op === 'pull' ? Download : Upload
               return (
                 <button
@@ -385,14 +532,7 @@ export function ProjectDetail({
                   disabled={!!running || !g?.is_repo}
                   onClick={() => {
                     if (op === 'push') {
-                      confirm({
-                        title: `推送到远端 · ${project.name}`,
-                        description: `将当前分支「${g?.branch || 'HEAD'}」推送至远端仓库？`,
-                        confirmLabel: '确认推送',
-                        danger: false,
-                        scene: 'git_push',
-                        onConfirm: () => runOp('push'),
-                      })
+                      setPushReview(true)
                     } else {
                       runOp(op)
                     }
@@ -406,10 +546,6 @@ export function ProjectDetail({
                 </button>
               )
             })}
-            {hasLocal && g?.is_repo && <button type="button" className="ui-btn" disabled={!g?.is_repo || !!running} onClick={() => setReleasing(true)} title="打标签、生成更新日志、推送并可创建 GitHub Release">
-              <TagIcon className="h-3.5 w-3.5" />
-              发布
-            </button>}
             <RowMenu
               items={[
                 {
@@ -433,22 +569,14 @@ export function ProjectDetail({
                 {
                   label: '重新绑定本地路径',
                   icon: FolderOpen,
-                  hidden: repoless && project.service_type === 'legacy',
-                  onClick: () => setBindingLocal(true),
+                  hidden: !hasLocal,
+                  onClick: () => setBindingVersion(project.updated_at),
                 },
                 {
-                  label: '重新读取状态',
-                  icon: RefreshCw,
+                  label: reading ? '取消仓库检查' : '重新读取状态',
+                  icon: reading ? Loader2 : RefreshCw,
                   hidden: !hasLocal,
-                  onClick: () =>
-                    projectsApi.refresh(project.id).then(
-                      (p) => {
-                        onChanged(p)
-                        loadStatus()
-                        setSeq((s) => s + 1)
-                      },
-                      (e) => notify(e.message, true),
-                    ),
+                  onClick: reading ? cancelReading : () => void refreshRepository(),
                 },
                 { label: project.archived ? '取消归档' : '归档', icon: project.archived ? ArchiveRestore : Archive, onClick: () => setArchived(!project.archived) },
                 { label: '移入回收站…', icon: Trash2, onClick: () => setRecycling(true) },
@@ -458,6 +586,8 @@ export function ProjectDetail({
         }
       />
 
+      {pushReview && <PushReview key={project.id} project={project} close={() => setPushReview(false)}
+        push={check => void runOp('push', check)} />}
       {recycling && <ProjectBatchDialog id={project.id} onClose={() => setRecycling(false)} onDone={onRecycled} />}
       {opOutput && (
         <Notice tone={opOutput.ok ? 'ok' : 'error'} action={<button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => setOpOutput(null)}>关闭</button>}>
@@ -474,117 +604,141 @@ export function ProjectDetail({
                 <button type="button" className="ui-btn ui-btn-primary h-7 px-2.5 text-[12px]" onClick={() => setCloneIntent('clone')}>
                   <Download className="h-3 w-3" /> 一键克隆到本地
                 </button>
-                <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" onClick={() => setBindingLocal(true)}>
+                <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" onClick={() => setBindingVersion(project.updated_at)}>
                   <FolderOpen className="h-3 w-3" /> 重新绑定目录
                 </button>
               </div>
-            ) : undefined
+            ) : reading ? undefined : (
+              <button type="button" className="ui-btn ui-btn-sm" onClick={() => void loadStatus()}>重新检查路径</button>
+            )
           }
         >
           无法读取仓库：{statusErr}
         </Notice>
       )}
 
-      <Segmented
-        options={(repoless
-          ? TABS.filter((t) => REPOLESS_TABS.includes(t.value)).sort((a, b) => REPOLESS_TABS.indexOf(a.value) - REPOLESS_TABS.indexOf(b.value))
-          : remoteRef
-            ? TABS.filter((t) => REMOTE_REF_TABS.includes(t.value)).sort((a, b) => REMOTE_REF_TABS.indexOf(a.value) - REMOTE_REF_TABS.indexOf(b.value))
-            : localNonGit
-              ? TABS.filter((t) => LOCAL_NONGIT_TABS.includes(t.value)).sort((a, b) => LOCAL_NONGIT_TABS.indexOf(a.value) - LOCAL_NONGIT_TABS.indexOf(b.value))
-              : canCloneRemote
-                ? TABS
-                : TABS.filter((t) => t.value !== 'collab')
-        ).filter((t) => t.value !== 'deploy' || renderDeploy || tab === 'deploy').map((t) => ({
-          ...t,
-          count: t.value === 'changes' && dirtyCount > 0 ? dirtyCount : undefined,
-        }))}
-        value={tab}
-        onChange={handleTabChange}
-      />
-
-      {tab === 'overview' && (
-        <Overview
-          project={project}
-          status={status}
-          onChanged={onChanged}
-          onOpen={handleTabChange}
-          onOpenScriptRun={(runId) => {
-            setFocusRunId(runId || null)
-            handleTabChange('scripts')
-          }}
-          local={local}
-          seq={seq}
-          onClone={() => setCloneIntent('clone')}
-          onCloneForDeploy={localCap.available ? () => setCloneIntent('deploy') : undefined}
-          onBindLocal={() => setBindingLocal(true)}
-          bindingBusy={bindingBusy}
-        />
+      <DetailNavigation tabs={navigation} current={requested} changes={dirtyCount} onSelect={handleTabChange} />
+      {tab && hidden.has(tab) && (
+        <div role="status" className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
+          当前入口已在功能预设中隐藏，仍可继续使用本页。
+          {onDisplay && <button type="button" className="ui-btn ui-btn-sm" onClick={onDisplay}>调整功能预设</button>}
+        </div>
       )}
-      {tab === 'plan' && <PlanTab key={project.id} projectId={project.id} panel={panelPayload(project, handleTabChange)} focus={planFocus} onConsumeFocus={onConsumeFocus} />}
-      {tab === 'collab' && (
-        <CollabTab
-          key={project.id}
-          project={project}
-          status={status}
-          onStatusChanged={(st, proj) => {
-            setStatus(st)
-            onChanged(proj)
-          }}
-          onBumped={() => setSeq((n) => n + 1)}
-          onOpenPlan={() => handleTabChange('plan')}
-        />
+      {!tab && (
+        <div role="status" className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
+          {checking && requested !== 'deploy' ? '正在核对本机路径…' : unavailableHint(requested)}
+          {hasLocal && !checking && !statusErr && requested !== 'deploy' && (
+            <button type="button" className="ui-btn ui-btn-sm" onClick={() => void loadStatus()}>重新检查路径</button>
+          )}
+          <button type="button" className="ui-btn ui-btn-sm" onClick={() => handleTabChange('settings')}>项目设置</button>
+          <button type="button" className="ui-btn ui-btn-sm" onClick={() => handleTabChange('plan')}>查看项目计划</button>
+        </div>
       )}
-      {tab === 'commits' && <CommitsTab projectId={project.id} githubRepo={project.github_repo} seq={seq} />}
-      {tab === 'scripts' && <ScriptsTab project={project} focusRun={focusScript || focusRunId} onRunLocal={local?.openRun} />}
-      {releasing && (
-        <ReleaseDialog
-          key={project.id}
-          project={project}
-          onClose={() => setReleasing(false)}
-          onDone={() => {
-            setSeq((n) => n + 1)
-            loadStatus()
-          }}
-        />
-      )}
-      {tab === 'ci' && <CITab project={project} onChanged={onChanged} focusRun={focusRun} />}
-      {tab === 'changes' && (
-        <ChangesTab
-          project={project}
-          status={status}
-          onReload={loadStatus}
-          onStatusChanged={(st, proj) => {
-            setStatus(st)
-            onChanged(proj)
-          }}
-          onBumped={() => setSeq((n) => n + 1)}
-        />
-      )}
-      {tab === 'branches' && (
-        <BranchesTab
-          project={project}
-          status={status}
-          seq={seq}
-          onStatusChanged={(st, proj) => {
-            setStatus(st)
-            onChanged(proj)
-          }}
-          onBumped={() => setSeq((n) => n + 1)}
-        />
-      )}
-      {tab === 'deploy' &&
-        (renderDeploy ? renderDeploy(focus && focus.ref.startsWith('deploy') ? focus : null, {
-          isRemoteRef: remoteRef,
-          canCloneRemote,
-          onCloneForDeploy: () => setCloneIntent('deploy'),
-          autoSetupSeq: autoDeploySetupSeq,
-        }) : (
-          <div role="status" className="flex flex-wrap items-center gap-3 text-[13px] text-muted">
-            部署模块尚未就绪或未启用。
-            <button type="button" className="ui-btn ui-btn-sm" onClick={() => handleTabChange('plan')}>查看项目计划</button>
-          </div>
-        ))}
+      <DetailBoundary key={requested}>
+        <Suspense fallback={<p role="status" className="text-[13px] text-muted">正在加载项目内容…</p>}>
+          {tab === 'overview' && (
+            <Overview
+              project={project}
+              status={pathReady ? status : null}
+              checking={checking}
+              onOpen={handleTabChange}
+              onOpenScriptRun={(runId) => {
+                if (runId) showRun(runId)
+                else handleTabChange('scripts')
+              }}
+              local={pathReady && !hidden.has('services') ? local : undefined}
+              canDeploy={!!renderDeploy && !hidden.has('deploy')}
+              stats={deploymentStats}
+              onClone={remoteRef ? () => setCloneIntent('clone') : undefined}
+              onBindLocal={() => setBindingVersion(project.updated_at)}
+            />
+          )}
+          {tab === 'resources' && <ProjectResources stats={navigation.includes('deploy') ? deploymentStats : undefined} project={project} onChanged={onChanged} edit={() => setEditingMeta(true)} seq={seq} />}
+          {tab === 'settings' && (
+            <ProjectSettings project={project} reloadProjects={reloadProjects} openExisting={openExisting} binding={bindingBusy} bind={() => setBindingVersion(project.updated_at)}
+              clone={remoteRef ? () => setCloneIntent('clone') : undefined}
+              edit={() => setEditingMeta(true)} pin={() => void togglePinned()}
+              archive={() => void setArchived(!project.archived)} recycle={() => setRecycling(true)} />
+          )}
+          {tab === 'release' && (
+            <ReleaseCenter selectedPlan={selectedPlan} key={project.id} projectId={project.id} status={gitReady ? status : null} seq={seq}
+              preview={intent => setReleasing(intent ?? true)}
+              openCI={navigation.includes('ci') ? saved => {
+                handleTabChange('ci')
+                if (saved) setCISelection({ sha: saved.sha, target: saved.target })
+              } : undefined}
+              openDeploy={navigation.includes('deploy') ? () => handleTabChange('deploy') : undefined}
+              stats={navigation.includes('deploy') ? deploymentStats : undefined} />
+          )}
+          {tab === 'services' && local && <ProjectServices runtime={local} />}
+          {tab === 'plan' && <PlanTab key={project.id} projectId={project.id} panel={panelPayload(project, handleTabChange)} focus={planFocus} onConsumeFocus={onConsumeFocus} onVisit={onTab} />}
+          {tab === 'collab' && (
+            <CollabTab
+              key={project.id}
+              project={project}
+              status={status}
+              onStatusChanged={acceptWrittenStatus}
+              onBumped={() => setSeq((n) => n + 1)}
+              onOpenPlan={() => handleTabChange('plan')}
+            />
+          )}
+          {tab === 'commits' && (commit ? <section className="space-y-3">
+            <button type="button" className="ui-btn ui-btn-sm" onClick={() => handleTabChange('commits')}>查看提交列表</button>
+            <CommitView key={project.id + commit} projectId={project.id} sha={commit} />
+          </section> : <RepositoryHistory key={project.id} project={project} seq={seq} head={status?.head_sha} />)}
+          {tab === 'scripts' && (
+            checkpoint ? <section className="space-y-3">
+              <button type="button" className="ui-btn ui-btn-sm" onClick={() => handleTabChange('scripts')}>查看命令列表</button>
+              <WorkflowEvidence key={project.id + ':' + checkpoint} project={project.id} run={checkpoint} />
+            </section> : hasLocal && !pathReady ? (
+              <Notice tone="info" action={<button type="button" className="ui-btn" onClick={() => handleTabChange('settings')}>项目设置</button>}>
+                {checking ? '正在核对命令的工作路径…' : '本机路径不可用，请重新绑定后查看命令。'}
+              </Notice>
+            ) : <ScriptsTab project={project} focusRun={consoleFocus?.id} onRun={showRun} onRunLocal={pathReady && !hidden.has('services') ? local?.openRun : undefined} />
+          )}
+          {releasing && tab === 'release' && gitReady && (
+            <ReleaseDialog
+              initial={releasing === true ? undefined : releasing}
+              key={project.id}
+              project={project}
+              onClose={() => setReleasing(false)}
+              onDone={() => {
+                setSeq((n) => n + 1)
+                loadStatus()
+              }}
+            />
+          )}
+          {tab === 'ci' && <CITab selection={ciSelection} clearSelection={() => setCISelection(undefined)} project={project} onChanged={onChanged} focusRun={focusRun} />}
+          {tab === 'changes' && (
+            <ChangesTab
+              project={project}
+              status={status}
+              onReload={() => void loadStatus()}
+              onStatusChanged={acceptWrittenStatus}
+              onBumped={() => setSeq((n) => n + 1)}
+            />
+          )}
+          {tab === 'branches' && (
+            <BranchesTab
+              onRun={showRun}
+              project={project}
+              status={status}
+              seq={seq}
+              onStatusChanged={acceptWrittenStatus}
+              onBumped={() => setSeq((n) => n + 1)}
+            />
+          )}
+          {tab === 'deploy' && renderDeploy && <DetailExtension renderPanel={() => renderDeploy(focus && focus.ref.startsWith('deploy') ? focus : null, {
+            isRemoteRef: remoteRef,
+            canCloneRemote,
+            onCloneForDeploy: () => setCloneIntent('deploy'),
+            autoSetupSeq: autoDeploySetupSeq,
+          })} />}
+        </Suspense>
+      </DetailBoundary>
+      {!hidden.has('scripts') && (hasLocal || consoleFocus) && <Suspense fallback={null}>
+        <ProjectConsole project={project} focus={consoleFocus} />
+      </Suspense>}
       {editingMeta && (
         <ProjectMetaDialog
           key={project.id}
@@ -614,345 +768,119 @@ export function ProjectDetail({
         />
       )}
       <FolderPickerModal
-        open={bindingLocal}
+        open={bindingVersion !== null}
         initialPath={project.local_dir || '~/'}
         allowFile={!canCloneRemote && !g?.is_repo}
         title={canCloneRemote ? `绑定本地仓库目录 · ${project.name}` : `绑定本地路径（目录或单文件）· ${project.name}`}
-        onClose={() => setBindingLocal(false)}
+        onClose={() => setBindingVersion(null)}
         onSelect={bindDirectory}
       />
     </Page>
   )
 }
 
+/** 接收 op（Git 远端动作），返回对应风险提示，不执行操作且不抛异常。 */
 function opHint(op: RemoteOp): string {
   if (op === 'fetch') return '获取所有远端的最新提交（不改动工作区）'
   if (op === 'pull') return '只做快进更新（--ff-only）；分叉时会拒绝，需在终端处理'
   return '把当前分支推送到上游分支（不会强制推送）'
 }
 
-// ---------------------------------------------------------------- overview
-
-function Overview({
-  project,
-  status,
-  onChanged,
-  onOpen,
-  onOpenScriptRun,
-  local,
-  seq,
-  onClone,
-  onCloneForDeploy,
-  onBindLocal,
-  bindingBusy,
-}: {
+/**
+ * 接收当前项目、路径核对结果、已授权的本机与部署摘要及导航回调，返回项目概览。
+ * 只在工作树确认后读取少量提交。其他模块的详情由对应插槽打开，缺少能力时不发请求、不猜测实例数量。
+ */
+function Overview({ project, status, checking, onOpen, onOpenScriptRun, local, canDeploy, stats, onClone, onBindLocal }: {
   project: HubProject
   status: GitStatus | null
-  onChanged: (p: HubProject) => void
-  onOpen: (t: DetailTab) => void
+  checking: boolean
+  onOpen: (tab: DetailTab) => void
   onOpenScriptRun: (runId?: string) => void
   local?: ProjectLocal
-  seq?: number
-  onClone: () => void
-  onCloneForDeploy?: () => void
+  canDeploy: boolean
+  stats?: ProjectRunStats
+  onClone?: () => void
   onBindLocal: () => void
-  bindingBusy?: boolean
 }) {
-  const remoteRef = isRemoteRef(project)
-  const webUrl = remoteWebUrl(project)
-  const [recent, setRecent] = useState<Commit[] | null>(null)
-  const [deps, setDeps] = useState<Deployment[] | null>(null)
-  const g = status || project.git
-  const localNonGit = !!project.local_dir && !remoteRef && !!g && !g.is_repo && !g.error
-  useEffect(() => {
-    if (!remoteRef && project.local_dir && g?.is_repo) {
-      projectsApi.log(project.id, { limit: 6 }).then(setRecent, () => setRecent([]))
-    } else {
-      setRecent([])
-    }
-    if (project.kind === 'deploy') api<Deployment[]>(`/api/deployments?project_id=${encodeURIComponent(project.id)}`).then(setDeps, () => setDeps([]))
-    else setDeps(null)
-  }, [project.id, project.kind, project.local_dir, remoteRef, g?.is_repo])
-
-  const conflicted = g?.conflicted || 0
-  const dirty = g ? g.changed + g.untracked : 0
-  const svcs = local?.services || []
-  const svcRunning = svcs.filter((x) => x.status.state === 'running').length
-  const svcBad = svcs.filter((x) => x.status.state === 'failed' || x.status.state === 'not-found').length
-  const depRunning = deps?.filter((d) => d.runtime_status === 'running').length || 0
-  const depBad = deps?.filter((d) => d.runtime_status === 'failed' || d.runtime_status === 'stopped').length || 0
-  const workTone: Tone = remoteRef ? 'info' : !g?.is_repo ? 'neutral' : g.error || conflicted > 0 ? 'error' : dirty > 0 ? 'warn' : 'ok'
-  const syncTone: Tone = !g?.is_repo || !g.upstream ? 'neutral' : g.ahead > 0 ? 'warn' : g.behind > 0 ? 'info' : 'ok'
-  const localTone: Tone = svcBad > 0 ? 'error' : svcs.length > 0 && svcRunning === svcs.length ? 'ok' : svcRunning > 0 ? 'info' : 'neutral'
-  const deployTone: Tone = project.kind !== 'deploy' || !deps?.length ? 'neutral' : depBad > 0 ? 'error' : depRunning === deps.length ? 'ok' : 'warn'
-
-  if (localNonGit) {
-    return (
-      <div className="space-y-5">
-        <div className={`grid gap-4 sm:grid-cols-2 ${local ? 'xl:grid-cols-3' : ''}`}>
-          <StatusBlock
-            tone="info"
-            icon={FolderOpen}
-            label="本地路径（非 Git）"
-            value={project.local_dir.split('/').filter(Boolean).pop() || project.local_dir}
-            hint={<span className="font-mono">{project.local_dir}</span>}
-            onClick={onBindLocal}
-          />
-          {local && (
-            <StatusBlock
-              tone={localTone}
-              icon={MonitorPlay}
-              label="本机运行"
-              value={!local.loaded ? '…' : svcs.length === 0 ? '未托管' : svcBad > 0 ? `${svcBad} 个异常` : `${svcRunning}/${svcs.length} 运行中`}
-              hint={svcs.length ? svcs.map((x) => x.name).join(' · ') : '可作为本机服务常驻运行'}
-              onClick={svcs.length === 0 ? () => local.openRun() : undefined}
-            />
-          )}
-          <StatusBlock
-            tone={deployTone}
-            icon={Rocket}
-            label="部署"
-            value={project.kind !== 'deploy' ? '未配置' : deps === null ? '…' : deps.length === 0 ? '没有实例' : depBad > 0 ? `${depBad} 个实例异常` : `${depRunning}/${deps.length} 运行中`}
-            hint={project.kind === 'deploy' && deps?.length ? `${new Set(deps.map((d) => d.host_name)).size} 个部署目标` : '部署到本机或远程服务器运行'}
-            onClick={() => onOpen('deploy')}
-          />
-        </div>
-
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-          <Card
-            title="本地部署来源"
-            accent="info"
-            actions={
-              <div className="flex items-center gap-1.5">
-                <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" disabled={bindingBusy} onClick={onBindLocal}>
-                  <FolderOpen className="h-3.5 w-3.5" /> 更换本地路径
-                </button>
-                <button type="button" className="ui-btn ui-btn-primary h-7 px-2.5 text-[12px]" onClick={() => onOpen('deploy')}>
-                  <Rocket className="h-3.5 w-3.5" /> 前往部署
-                </button>
-              </div>
-            }
-          >
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
-              <dt className="text-muted">路径</dt>
-              <dd className="truncate font-mono text-[12px]" title={project.local_dir}>
-                {project.local_dir}
-              </dd>
-              <dt className="text-muted">模式</dt>
-              <dd>{project.build_command ? '本地构建后发布' : '免构建直接同步（无需 Git）'}</dd>
-              <dt className="text-muted">启动命令</dt>
-              <dd className="truncate font-mono text-[12px]">{project.default_exec_start || '—'}</dd>
-              <dt className="text-muted">默认目录</dt>
-              <dd className="truncate font-mono text-[12px]">{project.default_remote_dir || '—'}</dd>
-            </dl>
-          </Card>
-
-          <div className="space-y-5">
-            <OverviewSections project={project} onOpen={onOpen} />
-            <PinnedScriptsCard project={project} onOpenRun={onOpenScriptRun} />
-            {local?.card}
-            <Card
-              title="部署实例"
-              accent={deployTone}
-              actions={
-                project.kind === 'deploy' ? (
-                  <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => onOpen('deploy')}>
-                    管理部署
-                  </button>
-                ) : undefined
-              }
-            >
-              {project.kind !== 'deploy' ? (
-                <div className="space-y-3 text-[13px] text-muted">
-                  <p>尚未启用部署配置，点击配置后可直接部署到本机或远程服务器运行。</p>
-                  <button type="button" className="ui-btn" onClick={() => onOpen('deploy')}>
-                    <Rocket className="h-3.5 w-3.5" /> 配置部署
-                  </button>
-                </div>
-              ) : deps === null ? (
-                <div className="text-[13px] text-muted">加载中…</div>
-              ) : deps.length === 0 ? (
-                <div className="text-[13px] text-muted">还没有部署实例，点击「管理部署」部署到本机或目标机器</div>
-              ) : (
-                <div className="space-y-2">
-                  {deps.map((d) => (
-                    <div key={d.id} className="flex items-center gap-2 text-[13px]">
-                      <span className={`h-2 w-2 shrink-0 rounded-full ${d.runtime_status === 'running' ? 'bg-tone-ok-bright' : d.runtime_status === 'stopped' || d.runtime_status === 'failed' ? 'bg-tone-error-bright' : 'bg-tone-muted'}`} />
-                      <HostLink hostId={d.host_id} name={d.host_name} />
-                      {d.instance_name && <Tag>{d.instance_name}</Tag>}
-                      <button type="button" className="ml-auto truncate font-mono text-[11.5px] text-muted hover:text-ink" onClick={() => onOpen('deploy')}>
-                        {d.current_release || '未部署'}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Card>
-          </div>
-        </div>
-        <ProjectNoteCard key={project.id} project={project} onChanged={onChanged} />
-        <DetailPanels project={project} onOpen={onOpen} />
-        <Suspense fallback={null}><ReadmeCard project={project} refreshKey={seq} /></Suspense>
-      </div>
-    )
-  }
-
-  if (remoteRef) {
-    return (
-      <div className="space-y-5">
-        <div className="ui-card flex flex-wrap items-center justify-between gap-4 border-tone-info-bright/50 bg-tone-info-soft/40 px-5 py-4">
-          <div className="flex min-w-0 items-start gap-3.5">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-tone-info-soft text-tone-info-bright">
-              <Cloud className="h-5 w-5" />
-            </span>
-            <div className="min-w-0">
-              <div className="text-[14px] font-semibold text-ink">项目尚未克隆到本地（仅远程引用）</div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted">
-                <span className="truncate font-mono">{project.repo_remote || project.github_repo}</span>
-                {webUrl && (
-                  <a href={webUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-tone-info hover:underline">
-                    <ExternalLink className="h-3 w-3" /> 在远端仓库打开
-                  </a>
-                )}
-              </div>
-              <div className="mt-1 text-[12px] text-muted">
-                当前可正常使用项目计划、任务与 GitHub CI；选择目录克隆到本地后，即可直接进行<strong>本地部署</strong>、Git 状态管理、提交历史、脚本与本机运行。
-              </div>
-            </div>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {onCloneForDeploy && (
-              <button type="button" className="ui-btn ui-btn-primary" onClick={onCloneForDeploy}>
-                <Rocket className="h-3.5 w-3.5" /> 选择目录克隆并本地部署
-              </button>
-            )}
-            <button type="button" className={onCloneForDeploy ? 'ui-btn' : 'ui-btn ui-btn-primary'} onClick={onClone}>
-              <Download className="h-3.5 w-3.5" /> 一键克隆到本地
-            </button>
-            <button type="button" className="ui-btn" disabled={bindingBusy} onClick={onBindLocal}>
-              {bindingBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderOpen className="h-3.5 w-3.5" />}
-              绑定已有本地目录
-            </button>
-          </div>
-        </div>
-
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-          <OverviewSections project={project} onOpen={onOpen} />
-          <div className="space-y-5">
-            <Card title="远程仓库" accent="info">
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
-                <dt className="text-muted">状态</dt>
-                <dd className="text-tone-info">仅远程引用（未克隆）</dd>
-                <dt className="text-muted">远端地址</dt>
-                <dd className="truncate font-mono text-[12px]" title={project.repo_remote}>
-                  {project.repo_remote || <span className="text-muted-soft">未设置</span>}
-                </dd>
-                <dt className="text-muted">远端链接</dt>
-                <dd>
-                  {webUrl ? (
-                    <a className="font-mono text-[12px] text-tone-info hover:underline" href={webUrl} target="_blank" rel="noreferrer">
-                      {project.github_repo || webUrl}
-                    </a>
-                  ) : (
-                    <span className="text-muted-soft">—</span>
-                  )}
-                </dd>
-                <dt className="text-muted">默认分支</dt>
-                <dd className="font-mono text-[12px]">{project.default_branch || '—'}</dd>
-              </dl>
-            </Card>
-            <Card
-              title="部署"
-              accent={deployTone}
-              actions={
-                project.kind === 'deploy' ? (
-                  <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => onOpen('deploy')}>
-                    管理部署
-                  </button>
-                ) : undefined
-              }
-            >
-              {project.kind !== 'deploy' ? (
-                <div className="space-y-3 text-[13px] text-muted">
-                  <p>选择本机目录克隆代码后，即可自动识别项目结构并部署到本机或远程服务器。</p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {onCloneForDeploy && (
-                      <button type="button" className="ui-btn ui-btn-primary" onClick={onCloneForDeploy}>
-                        <Download className="h-3.5 w-3.5" /> 克隆并本地部署
-                      </button>
-                    )}
-                    <button type="button" className="ui-btn" onClick={() => onOpen('deploy')}>
-                      <Rocket className="h-3.5 w-3.5" /> 前往部署页
-                    </button>
-                  </div>
-                </div>
-              ) : deps === null ? (
-                <div className="text-[13px] text-muted">加载中…</div>
-              ) : deps.length === 0 ? (
-                <div className="text-[13px] text-muted">还没有部署实例</div>
-              ) : (
-                <div className="space-y-2">
-                  {deps.map((d) => (
-                    <div key={d.id} className="flex items-center gap-2 text-[13px]">
-                      <span className={`h-2 w-2 shrink-0 rounded-full ${d.runtime_status === 'running' ? 'bg-tone-ok-bright' : d.runtime_status === 'stopped' || d.runtime_status === 'failed' ? 'bg-tone-error-bright' : 'bg-tone-muted'}`} />
-                      <HostLink hostId={d.host_id} name={d.host_name} />
-                      {d.instance_name && <Tag>{d.instance_name}</Tag>}
-                      <button type="button" className="ml-auto truncate font-mono text-[11.5px] text-muted hover:text-ink" onClick={() => onOpen('deploy')}>
-                        {d.current_release || '未部署'}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Card>
-          </div>
-        </div>
-        <ProjectNoteCard key={project.id} project={project} onChanged={onChanged} />
-        <DetailPanels project={project} onOpen={onOpen} />
-        <Suspense fallback={null}><ReadmeCard project={project} refreshKey={seq} /></Suspense>
-      </div>
-    )
-  }
-
+  const hidden = useHiddenFeatures()
+  const git = status?.is_repo ? status : null
+  const dirty = git ? git.changed + git.untracked + (git.conflicted || 0) : 0
+  const running = local?.services.filter(item => item.status.state === 'running').length ?? 0
+  const bad = local?.services.some(item => ['failed', 'not-found'].includes(item.status.state))
+  const location = project.local_dir || project.repo_remote || project.github_repo
+  const binding = project.local_dir ? checking ? '正在检查…' : status ? '本机路径' : '路径需核对' : onClone ? '仅远端' : '尚未绑定'
   return (
-    <div className="space-y-5">
-    <div className={`grid gap-4 sm:grid-cols-2 ${local ? 'xl:grid-cols-4' : 'xl:grid-cols-3'}`}>
-      <StatusBlock
-        tone={workTone}
-        icon={FileDiffIcon}
-        label="工作区"
-        value={!g?.is_repo ? '不是 Git 仓库' : g.error ? '读取失败' : conflicted > 0 ? `${conflicted} 个冲突` : dirty > 0 ? `${dirty} 个改动` : '干净'}
-        hint={g?.error ? g.error : dirty > 0 ? `${g!.changed} 已修改 · ${g!.untracked} 未跟踪` : g?.head_at ? `最近提交 ${relTime(g.head_at)}` : undefined}
-        onClick={g?.is_repo ? () => onOpen('changes') : undefined}
-      />
-      <StatusBlock
-        tone={syncTone}
-        icon={ArrowUpDown}
-        label="与远端同步"
-        value={!g?.is_repo ? '—' : !g.upstream ? '没有上游分支' : g.ahead || g.behind ? [g.ahead ? `↑${g.ahead} 待推送` : '', g.behind ? `↓${g.behind} 落后` : ''].filter(Boolean).join(' · ') : '已同步'}
-        hint={g?.upstream ? <span className="font-mono">{g.branch} → {g.upstream}</span> : undefined}
-        onClick={g?.is_repo ? () => onOpen('branches') : undefined}
-      />
-      {local && (
-        <StatusBlock
-          tone={localTone}
-          icon={MonitorPlay}
-          label="本机运行"
-          value={!local.loaded ? '…' : svcs.length === 0 ? '未托管' : svcBad > 0 ? `${svcBad} 个异常` : `${svcRunning}/${svcs.length} 运行中`}
-          hint={svcs.length ? svcs.map((x) => x.name).join(' · ') : '可作为本机服务常驻运行'}
-          onClick={svcs.length === 0 ? () => local.openRun() : undefined}
-        />
-      )}
-      <StatusBlock
-        tone={deployTone}
-        icon={Rocket}
-        label="部署"
-        value={project.kind !== 'deploy' ? '未配置' : deps === null ? '…' : deps.length === 0 ? '没有实例' : depBad > 0 ? `${depBad} 个实例异常` : `${depRunning}/${deps.length} 运行中`}
-        hint={project.kind === 'deploy' && deps?.length ? `${new Set(deps.map((d) => d.host_name)).size} 台机器` : project.kind !== 'deploy' ? '构建产物并发布到机器' : undefined}
-        onClick={() => onOpen('deploy')}
-      />
+    <div className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[repeat(auto-fit,minmax(210px,1fr))]">
+        {git ? (
+          <>
+            {!hidden.has('changes') && <StatusBlock tone={git.conflicted ? 'error' : dirty ? 'warn' : 'ok'} icon={FileDiffIcon} label="工作区"
+              value={dirty ? dirty + ' 项改动' : '干净'} hint={git.conflicted ? git.conflicted + ' 项冲突' : git.branch}
+              onClick={() => onOpen('changes')} />}
+            {!hidden.has('branches') && <StatusBlock tone={!git.upstream ? 'neutral' : git.ahead ? 'warn' : git.behind ? 'info' : 'ok'}
+              icon={ArrowUpDown} label="与远端同步"
+              value={!git.upstream ? '没有上游分支' : git.ahead || git.behind ? git.ahead + ' 待推送 · ' + git.behind + ' 落后' : '已同步'}
+              hint={git.upstream} onClick={() => onOpen('branches')} />}
+          </>
+        ) : (
+          <StatusBlock tone="info" icon={FolderOpen} label="项目来源" value={binding}
+            hint={location || '可先做计划或整理资料'} onClick={() => onOpen('settings')} />
+        )}
+        {local && (
+          <StatusBlock tone={!local.loaded ? 'neutral' : bad ? 'error' : 'info'} icon={MonitorPlay} label="本机运行"
+            value={!local.loaded ? '正在核对…' : local.services.length ? running + '/' + local.services.length + ' 运行中' : '未托管'}
+            hint={bad ? '有服务需要检查' : '查看本机服务'} onClick={() => onOpen('services')} />
+        )}
+        {canDeploy && (
+          <StatusBlock tone={stats?.bad ? 'error' : 'neutral'} icon={Rocket} label="部署"
+            value={stats ? stats.total ? stats.running + '/' + stats.total + ' 运行中' : '没有实例' : project.kind === 'deploy' ? '未取得统计' : '未配置'}
+            hint={stats?.bad ? stats.bad + ' 个实例需要检查' : stats?.unknown ? stats.unknown + ' 个实例运行状态未知' : '查看实例与巡检'} onClick={() => onOpen('deploy')} />
+        )}
+      </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        {git ? (
+          !hidden.has('commits') && <RecentCommits key={JSON.stringify([project.id, project.local_dir, git.head_sha, git.branch])} projectId={project.id} onOpen={onOpen} />
+        ) : (
+          <Card title={onClone ? '远端仓库' : '项目工作区'}>
+            <p className="break-all text-[13px] text-muted">{location || '尚未关联代码。绑定目录后可以继续使用原有任务和里程碑。'}</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {onClone && <button type="button" className="ui-btn" onClick={onClone}>克隆到本机</button>}
+              <button type="button" className="ui-btn" onClick={onBindLocal}>{project.local_dir ? '更换路径' : '绑定本机路径'}</button>
+              <button type="button" className="ui-btn" onClick={() => onOpen('plan')}>打开计划</button>
+            </div>
+          </Card>
+        )}
+        <div className="space-y-4">
+          <Card title="项目资料" actions={<button type="button" className="ui-btn ui-btn-sm" onClick={() => onOpen('resources')}>查看资料</button>}>
+            <p className="text-[13px] text-muted">
+              {project.links?.length || 0} 个常用链接 · {project.note_id ? '已设置笔记关联' : '未关联笔记'}
+              {location ? ' · 仓库文档' : ''}
+            </p>
+          </Card>
+          {!hidden.has('extensions') && <OverviewSections project={project} onOpen={onOpen} />}
+          {status && !hidden.has('scripts') && <PinnedScriptsCard project={project} onOpenRun={onOpenScriptRun} />}
+        </div>
+      </div>
+      {!hidden.has('extensions') && <DetailPanels project={project} onOpen={onOpen} />}
     </div>
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+  )
+}
+
+/** 接收 projectId（稳定项目标识）和 onOpen（导航回调），返回最多六条提交。失败可单独重试，切换路径后丢弃迟到结果。 */
+function RecentCommits({ projectId, onOpen }: { projectId: string; onOpen: (tab: DetailTab) => void }) {
+  const [recent, setRecent] = useState<Commit[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    const control = new AbortController()
+    setFailed(false)
+    projectsApi.log(projectId, { limit: 6 }, control.signal).then(
+      rows => { if (!control.signal.aborted) setRecent(rows) },
+      () => { if (!control.signal.aborted) setFailed(true) },
+    )
+    return () => control.abort()
+  }, [projectId, attempt])
+  return (
       <Card
         title="最近提交"
         flush
@@ -962,7 +890,12 @@ function Overview({
           </button>
         }
       >
-        {recent === null ? (
+        {failed ? (
+          <div className="flex items-center gap-2 p-5 text-[13px] text-muted">
+            提交读取失败
+            <button type="button" className="ui-btn ui-btn-sm" onClick={() => setAttempt(n => n + 1)}>重试</button>
+          </div>
+        ) : recent === null ? (
           <div className="p-5 text-[13px] text-muted">加载中…</div>
         ) : recent.length === 0 ? (
           <div className="p-5 text-[13px] text-muted">还没有提交</div>
@@ -971,133 +904,69 @@ function Overview({
             <div key={c.sha} className="flex items-center gap-3 border-b border-hairline-soft px-5 py-2.5 last:border-b-0">
               <GitCommitHorizontal className="h-4 w-4 shrink-0 text-muted-soft" />
               <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{c.subject}</span>
-              <span className="shrink-0 text-[12px] text-muted">{c.author}</span>
-              <span className="w-20 shrink-0 text-right text-[12px] text-muted">{relTime(c.at)}</span>
-              <span className="shrink-0 font-mono text-[11.5px] text-muted-soft">{shortSha(c.sha)}</span>
+              <span className="hidden max-w-[25%] truncate text-[12px] text-muted sm:block">{c.author}</span>
+              <span className="shrink-0 text-right text-[12px] text-muted">{relTime(c.at)}</span>
+              <span className="hidden shrink-0 font-mono text-[11.5px] text-muted-soft sm:block">{shortSha(c.sha)}</span>
             </div>
           ))
         )}
       </Card>
-
-      <div className="space-y-5">
-        <OverviewSections project={project} onOpen={onOpen} />
-        <PinnedScriptsCard project={project} onOpenRun={onOpenScriptRun} />
-        {local?.card}
-        <Card title="仓库" accent={workTone}>
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px]">
-            <dt className="text-muted">远端</dt>
-            <dd className="truncate font-mono text-[12px]" title={project.repo_remote}>
-              {project.repo_remote || <span className="text-muted-soft">未设置</span>}
-            </dd>
-            <dt className="text-muted">GitHub</dt>
-            <dd>
-              {project.github_repo ? (
-                <a className="font-mono text-[12px] text-tone-info hover:underline" href={`https://github.com/${project.github_repo}`} target="_blank" rel="noreferrer">
-                  {project.github_repo}
-                </a>
-              ) : (
-                <span className="text-muted-soft">—</span>
-              )}
-            </dd>
-            <dt className="text-muted">默认分支</dt>
-            <dd className="font-mono text-[12px]">{project.default_branch || '—'}</dd>
-            <dt className="text-muted">工作区</dt>
-            <dd>
-              {status ? (
-                isDirty(status) ? (
-                  <button type="button" className="text-tone-warn hover:underline" onClick={() => onOpen('changes')}>
-                    {status.changed} 个改动 · {status.untracked} 个未跟踪
-                  </button>
-                ) : (
-                  '干净'
-                )
-              ) : (
-                '—'
-              )}
-            </dd>
-            <dt className="text-muted">检查于</dt>
-            <dd className="text-muted">{relTime(status?.checked_at || project.git?.checked_at) || '—'}</dd>
-          </dl>
-        </Card>
-
-        <Card
-          title="部署"
-          accent={deployTone}
-          actions={
-            project.kind === 'deploy' ? (
-              <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => onOpen('deploy')}>
-                管理部署
-              </button>
-            ) : undefined
-          }
-        >
-          {project.kind !== 'deploy' ? (
-            <div className="space-y-3 text-[13px] text-muted">
-              <p>这个项目还没有部署配置。配置后可以在本机构建产物，并部署到一台或多台机器。</p>
-              <button type="button" className="ui-btn" onClick={() => onOpen('deploy')}>
-                <Rocket className="h-3.5 w-3.5" /> 配置部署
-              </button>
-            </div>
-          ) : deps === null ? (
-            <div className="text-[13px] text-muted">加载中…</div>
-          ) : deps.length === 0 ? (
-            <div className="text-[13px] text-muted">还没有部署实例</div>
-          ) : (
-            <div className="space-y-2">
-              {deps.map((d) => (
-                <div key={d.id} className="flex items-center gap-2 text-[13px]">
-                  <span className={`h-2 w-2 shrink-0 rounded-full ${d.runtime_status === 'running' ? 'bg-tone-ok-bright' : d.runtime_status === 'stopped' || d.runtime_status === 'failed' ? 'bg-tone-error-bright' : 'bg-tone-muted'}`} />
-                  <HostLink hostId={d.host_id} name={d.host_name} />
-                  {d.instance_name && <Tag>{d.instance_name}</Tag>}
-                  <button
-                    type="button"
-                    className="ml-auto truncate font-mono text-[11.5px] text-muted hover:text-ink"
-                    title="在「部署」标签中查看"
-                    onClick={() => onOpen('deploy')}
-                  >
-                    {d.current_release || '未部署'}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
-      </div>
-    </div>
-    <ProjectNoteCard key={project.id} project={project} onChanged={onChanged} />
-    <DetailPanels project={project} onOpen={onOpen} />
-    <Suspense fallback={null}><ReadmeCard project={project} refreshKey={seq} /></Suspense>
-    </div>
   )
 }
 
-/** The open project as projects' panel slots pass it to contributions. */
+/** 接收 project（当前项目）与 onOpen（导航回调），返回插槽协议载荷。未知页签回到计划，外部输入不能触发执行。 */
 function panelPayload(project: HubProject, onOpen: (t: DetailTab) => void): ProjectPanelPayload {
-  return { projectId: project.id, projectName: project.name, kind: project.kind || '', noteId: project.note_id || '', openTab: (t) => onOpen(t as DetailTab) }
+  return { projectId: project.id, projectName: project.name, kind: project.kind || '', noteId: project.note_id || '', openTab: (t) => onOpen(referenceTab('tab:' + t)) }
 }
 
-/** Cards other modules add to the overview column (projects.detail.cards: 日程's 近期安排…). */
+/** 接收项目和导航回调，返回概览卡片插槽。没有贡献者时为空。 */
 function OverviewSections({ project, onOpen }: { project: HubProject; onOpen: (t: DetailTab) => void }) {
   const payload = useMemo(() => panelPayload(project, onOpen), [project, onOpen])
-  return <SlotPanels slot="projects.detail.cards" payload={payload} />
+  return <DeferredSection><div data-project-key-scope="external" className="contents"><SlotPanels slot="projects.detail.cards" payload={payload} /></div></DeferredSection>
 }
 
-/** Full-width panels other modules add below the overview (projects.detail.panels: 素材…). */
+/** 接收项目和导航回调，返回全宽详情插槽。没有贡献者时为空。 */
 function DetailPanels({ project, onOpen }: { project: HubProject; onOpen: (t: DetailTab) => void }) {
   const payload = useMemo(() => panelPayload(project, onOpen), [project, onOpen])
-  return <SlotPanels slot="projects.detail.panels" payload={payload} />
+  return <DeferredSection><div data-project-key-scope="external" className="contents"><SlotPanels slot="projects.detail.panels" payload={payload} /></div></DeferredSection>
 }
 
 // ---------------------------------------------------------------- commits
 
-const PAGE = 100
-const ROW_H = 34
-const LANE_W = 12
+/** 接收 project（当前项目）、seq（手动刷新序号）和 head（本机提交）。返回历史、源码和多来源比较视图，未绑定目录时保留原提交界面。 */
+function RepositoryHistory({ project, seq, head }: { project: HubProject; seq: number; head?: string }) {
+  const [view, setView] = useState<'log' | 'source' | 'compare'>('log')
+  const files = useCapability(CAP.fileBrowser)
+  const enabled = !!project.local_dir && files.available
+  const active = enabled ? view : 'log'
+  const key = JSON.stringify([project.local_dir, project.updated_at, seq, head])
+  return <div className="space-y-3">
+    {enabled && <div className="flex flex-wrap gap-2">
+      <button type="button" className="ui-btn ui-btn-sm" aria-pressed={active === 'log'} onClick={() => setView('log')}>提交记录</button>
+      <button type="button" className="ui-btn ui-btn-sm" aria-pressed={active === 'source'} onClick={() => setView('source')}>浏览源码</button>
+      <button type="button" className="ui-btn ui-btn-sm" aria-pressed={active === 'compare'} onClick={() => setView('compare')}>比较</button>
+    </div>}
+    {active === 'log' ? <CommitsTab key={project.local_dir} projectId={project.id} githubRepo={project.github_repo} seq={seq} head={head} /> :
+      <Suspense fallback={<p>正在载入…</p>}>
+        {active === 'compare' ? <CompareBrowser key={key} project={project} /> :
+          <SourceBrowser key={key} project={project} renderCommit={sha => <CommitView key={sha} projectId={project.id} sha={sha} />} />}
+      </Suspense>}
+  </div>
+}
 
-function CommitsTab({ projectId, githubRepo, seq }: { projectId: string; githubRepo: string; seq: number }) {
+/** 接收 projectId（项目）、githubRepo（远端身份）、seq（刷新代数）和 head（当前提交），返回历史、过滤与提交详情。
+ * 本机历史和平台状态分别取消。平台失败只移除状态标记，本机错误允许在原过滤条件下重试。 */
+function CommitsTab({ projectId, githubRepo, seq, head }: { projectId: string; githubRepo: string; seq: number; head?: string }) {
   const [ci, setCi] = useState<Record<string, CommitCI>>({})
   useEffect(() => {
-    if (githubRepo) ciApi.commits(projectId).then(setCi, () => setCi({}))
+    setCi({})
+    if (!githubRepo) return
+    const request = new AbortController()
+    ciApi.commits(projectId, request.signal).then(
+      result => { if (!request.signal.aborted) setCi(result) },
+      () => { if (!request.signal.aborted) setCi({}) },
+    )
+    return () => request.abort()
   }, [projectId, githubRepo, seq])
   const [all, setAll] = useState(false)
   const [q, setQ] = useState('')
@@ -1105,48 +974,69 @@ function CommitsTab({ projectId, githubRepo, seq }: { projectId: string; githubR
   const [pathFilter, setPathFilter] = useState('')
   const [debounced, setDebounced] = useState({ q: '', author: '', path: '' })
   useEffect(() => {
-    const t = setTimeout(() => setDebounced({ q: q.trim(), author: author.trim(), path: pathFilter.trim() }), 280)
+    // 空白变化和初次挂载不应再次请求第一页，否则会取消尚在读取的慢仓库。
+    const t = setTimeout(() => {
+      const next = { q: q.trim(), author: author.trim(), path: pathFilter.trim() }
+      setDebounced(old => old.q === next.q && old.author === next.author && old.path === next.path ? old : next)
+    }, 280)
     return () => clearTimeout(t)
   }, [q, author, pathFilter])
 
-  const [commits, setCommits] = useState<Commit[]>([])
-  const [more, setMore] = useState(true)
+  const [feed, setFeed] = useState<CommitFeed | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [stale, setStale] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
+  const history = useRef<AbortController | null>(null)
 
-  const load = useCallback(
-    async (skip: number) => {
-      setLoading(true)
-      try {
-        const page = await projectsApi.log(projectId, {
-          skip,
-          limit: PAGE,
-          all,
-          q: debounced.q || undefined,
-          author: debounced.author || undefined,
-          path: debounced.path || undefined,
-        })
-        setCommits((c) => (skip === 0 ? page : [...c, ...page]))
-        setMore(page.length === PAGE)
-        setError('')
-      } catch (e: any) {
-        setError(e.message)
-      } finally {
+  /** 接收 prior（当前列表，空时从首页开始），返回本页请求 Promise。
+   * 请求失败保留已看到的列表与筛选栏。引用或边界变化时只允许重新从首页读取，不拼接不同时间的历史。
+   */
+  const load = useCallback(async (prior: CommitFeed | null) => {
+    history.current?.abort()
+    const request = new AbortController()
+    history.current = request
+    setLoading(true)
+    setError('')
+    setStale(false)
+    if (!prior) {
+      setFeed(null)
+      setSelected(null)
+    }
+    try {
+      const page = await projectsApi.commitPage(projectId, {
+        skip: prior?.count ?? 0, cursor: prior?.next, all, ...debounced,
+      }, request.signal)
+      if (request.signal.aborted) return
+      setFeed(appendCommits(prior, page, !!(debounced.q || debounced.author || debounced.path)))
+    } catch (reason) {
+      if (request.signal.aborted) return
+      setStale((reason as { status?: number })?.status === 409)
+      setError(reason instanceof Error ? reason.message : '提交读取失败')
+    } finally {
+      if (history.current === request) {
+        history.current = null
         setLoading(false)
       }
-    },
-    [projectId, all, debounced.q, debounced.author, debounced.path],
-  )
+    }
+  }, [projectId, all, debounced])
+
+  /** 无参数，无返回值。取消单次读取，仍可沿原游标继续或修改筛选条件。 */
+  function cancelPage() {
+    history.current?.abort()
+    history.current = null
+    setLoading(false)
+    setError('已取消读取提交记录。')
+  }
+
   useEffect(() => {
-    setSelected(null)
-    load(0)
-  }, [load, seq])
-
-  const rows = useMemo(() => layoutGraph(commits), [commits])
-  const width = Math.max(1, ...rows.map((r) => Math.max(r.above.length, r.below.length, r.lane + 1))) * LANE_W + 8
-
-  if (error) return <Notice tone="error">{error}</Notice>
+    void load(null)
+    return () => {
+      history.current?.abort()
+      history.current = null
+    }
+  }, [load, seq, head])
+  const count = feed?.count ?? 0
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -1185,116 +1075,51 @@ function CommitsTab({ projectId, githubRepo, seq }: { projectId: string; githubR
     <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
       <Card
         flush
-        title={`${commits.length}${more ? '+' : ''} 个提交`}
+        title={`${count}${feed?.next ? '+' : ''} 个提交`}
         actions={<Segmented options={[{ value: 'head', label: '当前分支' }, { value: 'all', label: '全部分支' }]} value={all ? 'all' : 'head'} onChange={(v) => setAll(v === 'all')} />}
       >
-        <div className="max-h-[70vh] overflow-y-auto">
-          {commits.map((c, i) => {
-            const r = rows[i]
-            return (
-              <button
-                key={c.sha}
-                type="button"
-                onClick={() => setSelected(c.sha)}
-                className={`flex w-full items-center gap-2 pr-4 text-left ${selected === c.sha ? 'bg-surface-sunken' : 'hover:bg-surface'}`}
-                style={{ height: ROW_H }}
-              >
-                <GraphCell row={r} width={width} />
-                <span className="min-w-0 flex-1 truncate text-[13px] text-ink">
-                  {c.refs?.map((ref) => (
-                    <RefChip key={ref} name={ref} />
-                  ))}
-                  {c.subject}
-                </span>
-                {ci[c.sha] ? (
-                  <span
-                    role="link"
-                    title={`GitHub Actions：${ci[c.sha].runs} 次运行，点击在 GitHub 打开`}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      window.open(ci[c.sha].url, '_blank', 'noopener')
-                    }}
-                  >
-                    <StateIcon state={ci[c.sha].state} className="h-3.5 w-3.5" />
-                  </span>
-                ) : (
-                  <span className="w-3.5 shrink-0" />
-                )}
-                <span className="hidden w-24 shrink-0 truncate text-[12px] text-muted sm:block">{c.author}</span>
-                <span className="w-20 shrink-0 text-right text-[12px] text-muted">{relTime(c.at)}</span>
-              </button>
-            )
-          })}
-          {more && (
-            <div className="p-3 text-center">
-              <button type="button" className="ui-btn ui-btn-ghost text-[12px]" disabled={loading} onClick={() => load(commits.length)}>
-                {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}加载更多
-              </button>
-            </div>
-          )}
-          {!loading && commits.length === 0 && <div className="p-5 text-[13px] text-muted">还没有提交</div>}
-        </div>
+        {feed && count > 0 && <CommitWindow feed={feed} ci={ci} selected={selected} select={setSelected} />}
+        {error && <Notice tone={stale ? 'info' : 'error'} action={
+          <button type="button" className="ui-btn ui-btn-sm" onClick={() => void load(stale ? null : feed)}>
+            {stale ? '从头刷新' : '重试'}
+          </button>
+        }>{error}</Notice>}
+        {loading ? <div role="status" className="flex items-center justify-center gap-2 p-3 text-xs text-muted">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />读取提交中…
+          <button type="button" className="ui-btn ui-btn-sm" onClick={cancelPage}>取消读取</button>
+        </div> : !error && feed?.next ? (
+          <div className="p-3 text-center">
+            <button type="button" className="ui-btn ui-btn-ghost text-[12px]" onClick={() => void load(feed)}>加载更多</button>
+          </div>
+        ) : !error && !count && <div className="p-5 text-[13px] text-muted">没有匹配的提交</div>}
       </Card>
       <div className="xl:sticky xl:top-4">
-        {selected ? <CommitView projectId={projectId} sha={selected} /> : <EmptyState icon={GitCommitHorizontal} title="选择一个提交" description="查看提交说明和每个文件的改动" />}
+        {selected ? <CommitView key={selected} projectId={projectId} sha={selected} /> : <EmptyState icon={GitCommitHorizontal} title="选择一个提交" description="查看提交说明和每个文件的改动" />}
       </div>
     </div>
     </div>
   )
 }
 
-function RefChip({ name }: { name: string }) {
-  const head = name.startsWith('HEAD -> ')
-  const label = head ? name.slice(8) : name.replace(/^tag: /, '')
-  const tag = name.startsWith('tag: ')
-  const remote = !head && !tag && label.includes('/')
-  return (
-    <span
-      className={`mr-1.5 inline-flex items-center gap-0.5 rounded px-1 align-[1px] font-mono text-[10.5px] leading-4 ${
-        head ? 'bg-tone-info text-white' : tag ? 'bg-tone-warn-soft text-tone-warn' : remote ? 'bg-surface-sunken text-muted' : 'bg-tone-info-soft text-tone-info'
-      }`}
-    >
-      {tag && <TagIcon className="h-2.5 w-2.5" />}
-      {label}
-    </span>
-  )
-}
-
-function GraphCell({ row, width }: { row: ReturnType<typeof layoutGraph>[number]; width: number }) {
-  const x = (l: number) => 8 + l * LANE_W
-  const mid = ROW_H / 2
-  const col = (l: number) => GRAPH_COLORS[l % GRAPH_COLORS.length]
-  const sha = row.above[row.lane]
-  return (
-    <svg width={width} height={ROW_H} className="shrink-0">
-      {row.above.map((s, i) => {
-        if (!s) return null
-        if (i === row.lane) return row.fresh ? null : <line key={'a' + i} x1={x(i)} y1={0} x2={x(i)} y2={mid} stroke={col(i)} strokeWidth={2} />
-        if (s === sha) return <path key={'m' + i} d={`M${x(i)} 0 C${x(i)} ${mid / 2},${x(row.lane)} ${mid / 2},${x(row.lane)} ${mid}`} fill="none" stroke={col(i)} strokeWidth={2} />
-        return <line key={'p' + i} x1={x(i)} y1={0} x2={x(i)} y2={ROW_H} stroke={col(i)} strokeWidth={2} />
-      })}
-      {row.parentLanes.map((pl, k) =>
-        pl === row.lane ? (
-          <line key={'d' + k} x1={x(pl)} y1={mid} x2={x(pl)} y2={ROW_H} stroke={col(pl)} strokeWidth={2} />
-        ) : (
-          <path key={'d' + k} d={`M${x(row.lane)} ${mid} C${x(row.lane)} ${mid + mid / 2},${x(pl)} ${mid + mid / 2},${x(pl)} ${ROW_H}`} fill="none" stroke={col(pl)} strokeWidth={2} />
-        ),
-      )}
-      <circle cx={x(row.lane)} cy={mid} r={4} fill="var(--color-canvas, #fff)" stroke={col(row.lane)} strokeWidth={2} />
-    </svg>
-  )
-}
-
+/** 接收 projectId（项目）和 sha（当前提交），返回提交正文、文件变更或独立重试提示。选择变化后取消旧请求。 */
 function CommitView({ projectId, sha }: { projectId: string; sha: string }) {
   const { notify } = useShell()
   const [d, setD] = useState<CommitDetail | null>(null)
   const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
+    const request = new AbortController()
     setD(null)
     setError('')
-    projectsApi.commit(projectId, sha).then(setD, (e) => setError(e.message))
-  }, [projectId, sha])
-  if (error) return <Notice tone="error">{error}</Notice>
+    projectsApi.commit(projectId, sha, request.signal).then(
+      detail => { if (!request.signal.aborted) setD(detail) },
+      () => { if (!request.signal.aborted) setError('提交详情暂时无法读取') },
+    )
+    return () => request.abort()
+  }, [projectId, sha, attempt])
+  if (error) return <Notice tone="error" action={
+    <button type="button" className="ui-btn ui-btn-sm" onClick={() => setAttempt(n => n + 1)}>重试</button>
+  }>{error}</Notice>
   if (!d) return <div className="p-5 text-[13px] text-muted">加载中…</div>
   const adds = d.files.reduce((n, f) => n + f.additions, 0)
   const dels = d.files.reduce((n, f) => n + f.deletions, 0)

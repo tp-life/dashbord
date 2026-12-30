@@ -162,7 +162,7 @@ func (m *Module) handleCollabCheckoutPR(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, errors.New("需指定有效的合并请求、来源、完整提交和新分支"))
 		return
 	}
-	release, ok := m.acquireProjectOp(w, p, "checkout-pr")
+	release, ok := m.acquireGitOperation(w, r, p, "checkout-pr")
 	if !ok {
 		return
 	}

@@ -1,0 +1,95 @@
+/** 多仓库调度器只控制尚未发送的请求。共享仓库按预览分组排队，各项目回执始终按原顺序归位。 */
+import type { BatchItemResult } from './api'
+import type { batchTarget } from './batchTargets'
+
+export type PullItem = { target: ReturnType<typeof batchTarget>; preview: BatchItemResult }
+export type PullProgress = { total: number; completed: number; running: string[]; stopping: boolean }
+export type PullReview = {
+  items: PullItem[]; scope?: string; approve: (ids: Set<string>) => Promise<void>; close: () => void
+}
+
+/** 接收 item（预览条目），返回能否按新协议执行。旧宿主缺少工作树或批准摘要时禁止降级执行，无异常。 */
+export function canApprove(item: PullItem): boolean {
+  const plan = item.preview.pull
+  return !!(item.preview.ok && plan?.group && plan.root && plan.to && plan.proof)
+}
+
+/** 接收 items（已勾选的目标）、signal（停止排队信号）、send（单仓执行函数）和 progress（进度回调）。
+ * 返回按原顺序排列的全部回执。明确拒绝视为跳过，网络异常和回执错位只标记该项目待核对，不重放写入。 */
+export async function runPullQueue(items: PullItem[], signal: AbortSignal,
+  send: (item: PullItem) => Promise<BatchItemResult>, progress: (value: PullProgress) => void): Promise<BatchItemResult[]> {
+  const results: BatchItemResult[] = []
+
+  /** 接收 i（原序号）、error（原因）和 unknown（是否无法确认），返回局部回执。剔除预览授权和路径，无异常。 */
+  function refused(i: number, error: string, unknown = false): BatchItemResult {
+    const { id, name, updated_at } = items[i].preview
+    return { id, name, updated_at, tasks: 0, milestones: 0, ok: false, outcome: unknown ? 'unconfirmed' : 'skipped', error }
+  }
+  const rows = items.map((item, i) => {
+    const valid = canApprove(item) && item.target.id === item.preview.id
+    results[i] = refused(i, valid ? '已取消，未发送请求' : '缺少有效的工作树预览')
+    return { group: valid ? item.preview.pull!.group : '', name: item.preview.name }
+  })
+  /** 接收 i（快进目标下标），返回回执完成通知，未收到有效回执的项目必须单独核对。 */
+  async function submit(i: number) {
+    const item = items[i]
+    try {
+      const result = await send(item)
+      results[i] = result?.id === item.target.id ? result : refused(i, '回执目标不符，请核对仓库', true)
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status
+      const denied = [400, 401, 403, 409].includes(status ?? 0)
+      results[i] = refused(i, denied ? '仓库状态或权限已变化，请重新预览' : '未收到完整回执，请核对实际分支', !denied)
+    }
+  }
+  await runGroupedQueue(rows, signal, submit, progress)
+  return results
+}
+
+/** 输入 rows（带仓库分组的目标）、signal（停止信号）、send（逐项处理，负责归档每条错误）和 progress（进度通知）。
+ * 返回队列结束的承诺。空分组代表预检失败，不能派发。每个公共仓库由同一协程独占，不同仓库同时至多三个。 */
+export async function runGroupedQueue(rows: { group: string; name: string }[], signal: AbortSignal,
+  send: (index: number) => Promise<void>, progress: (value: PullProgress) => void) {
+  const groups = new Map<string, number[]>()
+  const running = new Map<number, string>()
+  let completed = 0
+  /** 无参数或返回值，发布独立进度快照。停止只影响后续取项，不把在途请求标记为已取消。 */
+  function publish() {
+    progress({ total: rows.length, completed, running: [...running.values()], stopping: signal.aborted })
+  }
+  for (let i = 0; i < rows.length; i++) {
+    const key = rows[i].group
+    if (!key) { completed++; continue }
+    const group = groups.get(key) ?? []
+    group.push(i)
+    groups.set(key, group)
+  }
+  const queues = [...groups.values()]
+  let cursor = 0
+
+  /** 无参数。每个工作协程独占一个公共仓库队列，返回该协程完成通知。先核实取消信号再派发，单仓失败不会丢失其他回执。 */
+  async function worker() {
+    while (!signal.aborted && cursor < queues.length) {
+      const queue = queues[cursor++]
+      for (const i of queue) {
+        if (signal.aborted) return
+        running.set(i, rows[i].name)
+        publish()
+        try {
+          await send(i)
+        } finally {
+          running.delete(i)
+          completed++
+          publish()
+        }
+      }
+    }
+  }
+
+  signal.addEventListener('abort', publish)
+  try {
+    await Promise.all(Array.from({ length: Math.min(3, queues.length) }, worker))
+  } finally {
+    signal.removeEventListener('abort', publish)
+  }
+}

@@ -58,6 +58,8 @@ func (c *FrpClient) IsLocal() bool { return c.HostID == "" }
 
 // FrpProxy 描述客户端的单条隧道。访客用 TargetID 引用提供端，凭据不参与同步。
 type FrpProxy struct {
+	// Revision 只由本机数据库读取时计算，用于开关条件写入，不保存到表或备份。
+	Revision         string    `json:"revision,omitempty"`
 	ID               string    `json:"id"`
 	ClientID         string    `json:"client_id"`
 	Name             string    `json:"name"`

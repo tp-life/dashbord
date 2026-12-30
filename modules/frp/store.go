@@ -521,6 +521,8 @@ func (s *Store) DeleteFrpClient(id string) error {
 
 const frpProxyCols = `id, client_id, name, type, local_ip, local_port, remote_port, subdomain, enabled, created_at, secrets_enc, target_id, bind_port, options_json, fallback_to`
 
+// scanFrpProxy 接收 row（单行扫描接口），返回隧道或读取、编码错误。
+// 版本由同一快照的密文和公开字段派生，无需再次查询或额外加锁，解密失败也不能丢弃原版本。
 func (s *Store) scanFrpProxy(row interface{ Scan(...any) error }) (*FrpProxy, error) {
 	var p FrpProxy
 	var en int
@@ -528,6 +530,12 @@ func (s *Store) scanFrpProxy(row interface{ Scan(...any) error }) (*FrpProxy, er
 	if err := row.Scan(&p.ID, &p.ClientID, &p.Name, &p.Type, &p.LocalIP, &p.LocalPort, &p.RemotePort, &p.Subdomain, &en, &p.CreatedAt, &enc, &p.TargetID, &p.BindPort, &p.Options, &p.FallbackTo); err != nil {
 		return nil, err
 	}
+	p.Enabled = en == 1
+	revision, err := proxyRevision(p, enc)
+	if err != nil {
+		return nil, err
+	}
+	p.Revision = revision
 	if enc != "" {
 		var sec frpProxySecrets
 		if !sealjson.UnmarshalChecked(s.cipher, enc, &sec) {
@@ -537,7 +545,6 @@ func (s *Store) scanFrpProxy(row interface{ Scan(...any) error }) (*FrpProxy, er
 		p.HTTPPass = sec.HTTPPass
 		p.HasHTTPPass = sec.HTTPPass != ""
 	}
-	p.Enabled = en == 1
 	return &p, nil
 }
 

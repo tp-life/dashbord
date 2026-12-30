@@ -1,5 +1,6 @@
+/** 首页周报仅展示宿主按已授权来源汇总的结果，已保存的正文不在前端持久化。 */
 import { useMarketConnector } from '../shell/useMarketConnector'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -51,7 +52,7 @@ interface CachedWeeklyReport {
 
 interface WeeklyReviewSettings {
   auto_enabled: boolean
-  weekday: number // 0=Sunday .. 6=Saturday
+  weekday: number // 0 代表周日，6 代表周六
   hour: number
   minute: number
   modules: string[]
@@ -61,7 +62,6 @@ interface WeeklyReviewSettings {
 interface WeeklyReviewLocal {
   auto_gen_on_this_device: boolean
   last_auto_week?: string
-  last_report?: CachedWeeklyReport
 }
 
 interface WeeklyCurrentResponse {
@@ -94,6 +94,7 @@ const ALL_WEEKLY_MODULES = [
   { id: 'activity', label: '活动流（本机）' },
 ]
 
+/** 接收 active（boolean，首页是否激活），返回回顾组件。读取和生成失败在组件内提示。 */
 export function WeeklyReviewWidget({ active }: { active: boolean }) {
   const { notify, confirm } = useShellChrome()
   const { enabled: featureEnabled } = useFeatures()
@@ -107,34 +108,44 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
   const [previewMD, setPreviewMD] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
-  // Settings modal state
+  // 编辑草稿与已保存范围分离，取消时不影响其他设备。
   const [editSettings, setEditSettings] = useState<WeeklyReviewSettings | null>(null)
   const [editLocalAuto, setEditLocalAuto] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
 
+  const revision = useRef(0)
+  /** 无参数，返回 Promise<void>。刷新失败只提示当前请求的错误，旧请求不能恢复过期的笔记内容。 */
   const load = useCallback(async () => {
+    const current = ++revision.current
     setLoading(true)
     setError('')
     try {
       const res = await api<WeeklyCurrentResponse>('/api/workspace/weekly/current')
-      setData(res)
+      if (current === revision.current) setData(res)
     } catch (e: any) {
-      setError(e?.message || '加载每周回顾失败')
+      if (current === revision.current) setError(e?.message || '加载每周回顾失败')
     } finally {
-      setLoading(false)
+      if (current === revision.current) setLoading(false)
     }
   }, [])
 
+  /** 切离首页或开关变更即作废原响应。无参数，清理函数只更新本地请求序号，不抛错。 */
   useEffect(() => {
+    setData(null)
     if (active) void load()
-  }, [active, load])
+    return () => { revision.current += 1 }
+  }, [active, notesEnabled, load])
 
+  /** 接收宿主事件，失权后立即隐藏关联内容。只在当前页面可见时刷新，错误由 load 提示。 */
   useLiveEvent((ev) => {
-    if (ev.type === 'preferences.changed' || ev.type === 'reset') {
+    if (!active) return
+    if (['preferences.changed', 'notes.changed', 'weekly.generated', 'reset'].includes(ev.type)) {
+      setData((prev) => prev?.last_report?.note_id ? { ...prev, last_report: null } : prev)
       void load()
     }
   })
 
+  /** 接收 force（boolean，是否确认重写），返回 Promise<void>。写入错误只提示核实，不自动重试。 */
   const generate = async (force: boolean) => {
     setGenerating(true)
     setError('')
@@ -143,7 +154,8 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
         method: 'POST',
         body: JSON.stringify({ force }),
       })
-      setData((prev) => (prev ? { ...prev, last_report: rep } : prev))
+      // 发布期间权限可以改变，首页通过读取接口获取最新可见版本，避免直接使用旧写入回执。
+      void load()
       notify('已生成本周周报')
       if (!rep.note_id && rep.markdown) {
         setPreviewMD(rep.markdown)
@@ -198,18 +210,27 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
     }
   }
 
+  /**
+   * 接收 id（string，来源标识），更新选择草稿，无返回值。取消最后一项时提示并保留原选择。
+   * 空数组在同步协议中代表全部。保留较新设备登记的未知来源，避免仅凭数量把部分选择扩展成全部。
+   */
   const toggleMod = (id: string) => {
     if (!editSettings) return
     const cur = editSettings.modules || []
     const effective = cur.length === 0 ? ALL_WEEKLY_MODULES.map((m) => m.id) : cur
     const next = effective.includes(id) ? effective.filter((x) => x !== id) : [...effective, id]
-    setEditSettings({
-      ...editSettings,
-      modules: next.length === ALL_WEEKLY_MODULES.length ? [] : next,
-    })
+    const selected = new Set(next)
+    if (!ALL_WEEKLY_MODULES.some((item) => (item.id !== 'market' || market) && selected.has(item.id))) {
+      notify('请至少保留一个汇总来源', true)
+      return
+    }
+    const all = selected.size === ALL_WEEKLY_MODULES.length && ALL_WEEKLY_MODULES.every((item) => selected.has(item.id))
+    setEditSettings({ ...editSettings, modules: all ? [] : [...selected] })
   }
 
-  // Flatten top metrics (prefer non-zero or first 6 metrics across sections).
+  // 失败来源不计为零。只显示来源名称，避免把底层存储错误交给页面。
+  const missing = (data?.sections || []).filter((section) => section.error)
+    .map((section) => ALL_WEEKLY_MODULES.find((item) => item.id === section.module)?.label || section.title)
   const allMetrics: { mod: string; label: string; current: number; previous: number; noPrevious?: boolean; unit: string; localOnly?: boolean }[] = []
   for (const sec of data?.sections || []) {
     for (const m of sec.metrics || []) {
@@ -227,7 +248,7 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
   const activeMetrics = allMetrics.filter((m) => m.current > 0 || m.previous > 0)
   const displayMetrics = (activeMetrics.length > 0 ? activeMetrics : allMetrics).slice(0, 6)
 
-  const report = data?.last_report || null
+  const report = data?.last_report?.note_id && !notesEnabled ? null : data?.last_report || null
   const isCurrentWeekGenerated = Boolean(report && data && report.week === data.week)
 
   return (
@@ -274,7 +295,11 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
             </div>
           ) : (
             <>
-              {/* Live metrics grid */}
+              {missing.length > 0 && (
+                <Notice tone="error" icon={AlertTriangle}>
+                  {missing.join('、')}的统计暂不可用，本次汇总将跳过这些来源。
+                </Notice>
+              )}
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                 {displayMetrics.map((m, idx) => {
                   const diff = m.noPrevious ? 0 : m.current - m.previous
@@ -301,7 +326,7 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
                 })}
               </div>
 
-              {/* Latest generated weekly report overview */}
+              {/* 仅展示最近一次已重新核对的结果。 */}
               {report ? (
                 <div className="space-y-2.5 rounded-xl border border-hairline-soft bg-surface p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -451,6 +476,7 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
                     <button
                       key={m.id}
                       type="button"
+                      aria-pressed={activeMod}
                       onClick={() => toggleMod(m.id)}
                       className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[12px] transition-colors ${
                         activeMod

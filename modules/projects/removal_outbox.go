@@ -41,6 +41,10 @@ func (v removalVersion) check(tx *sql.Tx, kind, id string) error {
 	switch kind {
 	case "task":
 		query = "SELECT project_id,updated_at FROM projects_tasks WHERE id=? AND project_id IN (SELECT id FROM projects_live_items)"
+	case "iteration":
+		query = "SELECT project_id,updated_at FROM projects_iterations WHERE id=? AND project_id IN (SELECT id FROM projects_live_items)"
+	case "requirement":
+		query = "SELECT project_id,updated_at FROM projects_requirements WHERE id=? AND project_id IN (SELECT id FROM projects_live_items)"
 	case "milestone":
 		query = "SELECT project_id,updated_at FROM projects_milestones WHERE id=? AND project_id IN (SELECT id FROM projects_live_items)"
 	default:
@@ -76,7 +80,7 @@ var errProtectedParent = errors.New("项目有回收记录，不能用旧删除�
 // protectedParent 在 tx（删除事务）内按 kind、id（实体类型和标识）复核所属项目，返回保护标记或查询错误。
 // 只接受明确列出的自有表名。恢复后仍保留批次版本，防止晚到的旧墓碑绕过保护。
 func protectedParent(tx *sql.Tx, kind, id string) (bool, error) {
-	table := map[string]string{"task": "projects_tasks", "milestone": "projects_milestones", "release_plan": "projects_release_plans"}[kind]
+	table := map[string]string{"task": "projects_tasks", "iteration": "projects_iterations", "requirement": "projects_requirements", "milestone": "projects_milestones", "release_plan": "projects_release_plans", "run_profile": "projects_run_profiles", "workflow": "projects_workflows"}[kind]
 	if table == "" {
 		return false, errors.New("无法识别的子项类型")
 	}
@@ -120,7 +124,7 @@ func (s *Store) removeOwned(kind, id string, source removalSource) error {
 			return errProtectedParent
 		}
 	}
-	if kind == "milestone" || kind == "task" {
+	if kind == "iteration" || kind == "requirement" || kind == "milestone" || kind == "task" {
 		table, err := recycleTable(kind)
 		if err != nil {
 			return err
@@ -159,7 +163,11 @@ func (s *Store) removeOwned(kind, id string, source removalSource) error {
 			// 否则另一个窗口在检查后建立的任务可能被外键级联带走。由各子项自己的合并规则决定去留。
 			var pending bool
 			err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM projects_tasks WHERE project_id=?)
+ OR EXISTS(SELECT 1 FROM projects_iterations WHERE project_id=?1)
+ OR EXISTS(SELECT 1 FROM projects_requirements WHERE project_id=?1)
  OR EXISTS(SELECT 1 FROM projects_milestones WHERE project_id=?)
+ OR EXISTS(SELECT 1 FROM projects_workflows WHERE project_id=?1)
+ OR EXISTS(SELECT 1 FROM projects_run_profiles WHERE project_id=?1)
  OR EXISTS(SELECT 1 FROM projects_release_plans WHERE project_id=?)`, id, id, id).Scan(&pending)
 			if err == nil && pending {
 				return errRemoteChildren
@@ -176,6 +184,10 @@ func (s *Store) removeOwned(kind, id string, source removalSource) error {
 		}
 	case "task":
 		statement = "DELETE FROM projects_tasks WHERE id=?"
+	case "workflow":
+		statement = "DELETE FROM projects_workflows WHERE id=?"
+	case "run_profile":
+		statement = "DELETE FROM projects_run_profiles WHERE id=?"
 	case "release_plan":
 		statement = "DELETE FROM projects_release_plans WHERE id=?"
 	default:
@@ -226,7 +238,7 @@ func (s *Store) removeOwned(kind, id string, source removalSource) error {
 // verifyRemoved 接收 tx（写事务）、kind（已知实体类型）和 id（稳定标识），返回仍存在或查询错误。
 // 固定表名由模块独占，用户提供的标识始终通过绑定参数传入。
 func verifyRemoved(tx *sql.Tx, kind, id string) error {
-	tables := map[string]string{"group": "projects_groups", "project": "projects_items", "milestone": "projects_milestones", "task": "projects_tasks", "release_plan": "projects_release_plans"}
+	tables := map[string]string{"group": "projects_groups", "project": "projects_items", "iteration": "projects_iterations", "requirement": "projects_requirements", "milestone": "projects_milestones", "task": "projects_tasks", "release_plan": "projects_release_plans", "run_profile": "projects_run_profiles", "workflow": "projects_workflows"}
 	table, ok := tables[kind]
 	if !ok {
 		return errors.New("未知项目实体")
@@ -252,6 +264,8 @@ func removeProjectChildren(tx *sql.Tx, id string, at time.Time) ([]removalChange
 	// 项目冲突决议也不能替代独立子项的清理预检。用户需先核对回收批次，防止原始关联被级联带走。
 	var protected bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM projects_tasks WHERE project_id=? AND lifecycle_json<>'')
+ OR EXISTS(SELECT 1 FROM projects_iterations WHERE project_id=?1 AND lifecycle_json<>'')
+ OR EXISTS(SELECT 1 FROM projects_requirements WHERE project_id=?1 AND lifecycle_json<>'')
  OR EXISTS(SELECT 1 FROM projects_milestones WHERE project_id=? AND lifecycle_json<>'')`, id, id).Scan(&protected); err != nil {
 		return nil, err
 	}
@@ -278,8 +292,12 @@ func deleteEnumeratedChildren(tx *sql.Tx, id string, at time.Time) ([]removalCha
 		kind, table string
 		count       int64
 	}{
+		{kind: "workflow", table: "projects_workflows"},
+		{kind: "run_profile", table: "projects_run_profiles"},
 		{kind: "release_plan", table: "projects_release_plans"},
 		{kind: "task", table: "projects_tasks"},
+		{kind: "iteration", table: "projects_iterations"},
+		{kind: "requirement", table: "projects_requirements"},
 		{kind: "milestone", table: "projects_milestones"},
 	}
 	for i, child := range children {
@@ -365,7 +383,16 @@ func (s *Store) recoverPendingChanges(taskID string) error {
 	defer s.endProjectWrite()
 	s.removalMu.Lock()
 	defer s.removalMu.Unlock()
-	return s.flushPendingChanges(taskID, 0, 0)
+	if err := s.flushPendingChanges(taskID, 0, 0); err != nil || taskID != "" {
+		return err
+	}
+	// 冷启动才补登已提交但尚未进入账本的不可变定义。单项任务重试不触及其他实体。
+	for _, kind := range []string{"run_profile", "workflow"} {
+		if err := s.flushDefinitionReceipts(kind, "", ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // flushPendingChanges 以 taskID（单项）或 first、last（同一移动事务的本机序号区间）补登记，返回读取或账本错误。

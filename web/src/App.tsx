@@ -42,11 +42,11 @@ import { setupLocal } from '@workbench-modules/localsvc/setup'
 import { localManifest } from '@workbench-modules/localsvc/manifest'
 import { setupFrp } from '@workbench-modules/frp/setup'
 import { frpManifest } from '@workbench-modules/frp/manifest'
-import { setupRemoteAccess } from '@workbench-modules/remoteaccess/setup'
+import { searchRemoteCommandsV1, setupRemoteAccess } from '@workbench-modules/remoteaccess/setup'
 import { remoteAccessManifest } from '@workbench-modules/remoteaccess/manifest'
 import { CONNECTOR_MODULES } from './modules/registry'
 import { useViewLater, ViewLaterProvider } from './shell/later'
-import { FALLBACK_SEARCHES } from './shell/globalSearch'
+import { createFallbackSearches } from './shell/globalSearch'
 import { CopilotDock } from './components/copilot/CopilotDock'
 import { shellBroker } from './shell/broker'
 import { WorkbenchScheduleHost } from './shell/workbenchContext'
@@ -233,7 +233,8 @@ export const flagshipApp = createWorkbenchHost({
   ConnectorsCenter: ConnectorsModal,
   connectorPages: CONNECTOR_PAGES,
   useCommands: useSettingsCommands,
-  searches: FALLBACK_SEARCHES,
+  // 组合根仅登记远程访问公开的检索插槽，移除模块时可省略此参数。
+  searches: createFallbackSearches(searchRemoteCommandsV1),
   moduleLabels: { deploy: '部署', local: '本机' },
   onAuthStatus: (st) => {
     handleNotesAuth(Boolean(st?.authenticated || st?.auth_required === false))

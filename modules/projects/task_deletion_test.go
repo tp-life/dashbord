@@ -49,7 +49,7 @@ func TestTaskDeletionAtomicity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := lifecycle.PlanDeletion{Version: 1, Project: p.ID, Kind: "task", ID: task.ID, Revision: v.life.Revision, Batch: v.life.Batch, Hash: rec.Hash}
+	d := lifecycle.PlanDeletion{TaskNumbers: []int{task.Number}, Version: 1, Project: p.ID, Kind: "task", ID: task.ID, Revision: v.life.Revision, Batch: v.life.Batch, Hash: rec.Hash}
 	report := cleanupSummary{scopeHash: hash, deletion: d}
 	m := NewWithStore(s)
 	ad := m.SyncAdapter().(*registeredProjectsAdapter)
@@ -132,6 +132,10 @@ func TestTaskDeletionAtomicity(t *testing.T) {
 		}
 		if proof, err := copyAdapter.ExportEntity(ctx, taskDeletionKind, task.ID, syncer.ExportOpts{}); err != nil || proof == nil {
 			t.Fatal("缺少保护", err)
+		}
+		next, err := other.CreateTask(Task{ProjectID: p.ID, Title: "清理后新任务"})
+		if err != nil || next.Number <= task.Number {
+			t.Fatal("恢复后复用了已经清理的任务号", purpose, next, err)
 		}
 	}
 }

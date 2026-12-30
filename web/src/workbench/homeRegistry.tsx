@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
-import { registerHomeBlock, type HomeBlockRegistration, type HomeBlockRenderContext } from '@workbench/shell'
+import { useFeatures, registerHomeBlock, type HomeBlockRegistration, type HomeBlockRenderContext } from '@workbench/shell'
 import {
   Bell,
   BookOpen,
@@ -38,7 +38,27 @@ const BooksReadingWidget = lazy(() => import('@workbench-modules/rss/books/Widge
 const CollectRecentWidget = lazy(() => import('@workbench-modules/collect/Widgets').then((m) => ({ default: m.CollectRecentWidget })))
 const HighlightsReviewWidget = lazy(() => import('@workbench-modules/rss/HighlightsWidget').then((m) => ({ default: m.HighlightsReviewWidget })))
 const CollectReviewWidget = lazy(() => import('@workbench-modules/collect/Widgets').then((m) => ({ default: m.CollectReviewWidget })))
-const NetworkWidget = lazy(() => import('./NetworkWidget').then((m) => ({ default: m.NetworkWidget })))
+const NetworkFrame = lazy(() => import('./NetworkWidget').then((m) => ({ default: m.NetworkWidget })))
+// 仅组合根知道插槽提供方。三个独立加载边界共用原来的 network 块及其布局标识。
+const NetworkStatus = lazy(() => import('../modules/tailscale/NetworkHome').then((m) => ({ default: m.TailscaleNetworkHomeV1 })))
+const NetworkRemote = lazy(() => import('@workbench-modules/remoteaccess/NetworkHome').then((m) => ({ default: m.RemoteNetworkHomeV1 })))
+const NetworkTunnels = lazy(() => import('@workbench-modules/frp/NetworkHome').then((m) => ({ default: m.FrpNetworkHomeV1 })))
+
+/** 接收 active（boolean，首页是否前台），返回授权范围内的首页插槽。单个提供者出错时保留其余入口。 */
+function NetworkWidget({ active }: { active: boolean }) {
+  const { enabled } = useFeatures()
+  if (!active || !enabled('network')) return null
+  return (
+    <NetworkFrame>
+      <WidgetErrorBoundary><Suspense fallback={null}><NetworkStatus /></Suspense></WidgetErrorBoundary>
+      {enabled('remote_access') && (
+        <WidgetErrorBoundary><Suspense fallback={null}><NetworkRemote /></Suspense></WidgetErrorBoundary>
+      )}
+      <WidgetErrorBoundary><Suspense fallback={null}><NetworkTunnels /></Suspense></WidgetErrorBoundary>
+    </NetworkFrame>
+  )
+}
+
 const AssetsRecentWidget = lazy(() => import('@workbench-modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
 const AssetsOverviewWidget = lazy(() => import('@workbench-modules/assets/Widgets').then((m) => ({ default: m.AssetsOverviewWidget })))
 const HotRisingWidget = lazy(() => import('@workbench-modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))

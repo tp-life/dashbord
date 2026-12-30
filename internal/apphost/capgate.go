@@ -1,3 +1,4 @@
+// 宿主按路由和方法统一实施设备能力限制，业务模块只处理已经授权的请求。
 package apphost
 
 import (
@@ -23,6 +24,14 @@ var capRules = []wbfeatures.CapRule{
 	capRule(http.MethodPost, "/projects-hub/{id}/clone", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/{id}/bind-local", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/{id}/open", features.CapProjectScripts),
+	// 归档不需要本机执行权限，快进单列。批量预览含路径、命令和票据，须与写入采用相同权限。
+	capRule(http.MethodPost, "/projects-hub/batch/pull", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/batch/preview", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/batch/apply", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/batch/result", features.CapProjectScripts),
+	// 源码浏览会返回整个提交文件内容，沿用本机文件读取权限，不能依赖前端是否显示入口。
+	capRule(http.MethodGet, "/projects-hub/{id}/git/source", features.CapFileBrowser),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/compare/view", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/{id}/git/{op}", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/git/stage", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/git/unstage", features.CapProjectScripts),
@@ -34,8 +43,33 @@ var capRules = []wbfeatures.CapRule{
 	// 新协议仍会在本机创建分支，沿用项目脚本能力限制。
 	capRule(http.MethodPost, "/projects-hub/{id}/collab/prs/{number}/checkout/v2", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/scripts/run", features.CapProjectScripts),
+	// 读取本机日志、定位文件和停止命令与运行使用同一宿主权限。
+	capRule(http.MethodGet, "/projects-hub/{id}/console", features.CapProjectScripts),
+	// 项目时间线和复盘读取同一份本机执行索引，权限必须与控制台一致。
+	capRule(http.MethodPost, "/projects-hub/{id}/activity/scripts", features.CapProjectScripts),
+	// 归档核对只允许读取已经授权的设备统计。服务和控制台互不代授，普通报告仍可独立生成。
+	capRule(http.MethodGet, "/projects-hub/{id}/reports/active", features.CapProjectScripts),
+	capRule(http.MethodGet, "/projects-hub/{id}/reports/services", features.CapLocalServices),
+	capRule(http.MethodPost, "/projects-hub/{id}/console/file", features.CapProjectScripts),
+	capRule(http.MethodGet, "/projects-hub/script-runs/{rid}", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/script-runs/{rid}/stop", features.CapProjectScripts),
+	// 开发环境探测可执行本机工具，创建虚拟环境另需一次性确认。
+	capRule(http.MethodPost, "/projects-hub/{id}/workflows/launch", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/workflows/{run}/cancel", features.CapProjectScripts),
+	// 设备变量读取与保存和实际执行使用同一脚本权限，低权限界面不得探测凭据是否存在。
+	capRule(http.MethodPost, "/projects-hub/{id}/run-profiles/inputs", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/run-profiles/launch", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/environment/check", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/environment/venv", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/release", features.CapProjectScripts),
 	// 续办同样可能写入本机 Git 和外部平台，沿用发布权限。
+	// 保存计划也要读取本机仓库，必须与执行入口同样核对脚本权限。
+	capRule(http.MethodPost, "/projects-hub/{id}/release/plans", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/release/reconcile", features.CapProjectScripts),
+	// 远端重试可触发构建和发布，预览与执行均需项目脚本权限。
+	capRule(http.MethodPost, "/projects-hub/{id}/ci/runs/{rid}/actions/{step}", features.CapProjectScripts),
+	// 本地检查可启动项目进程，预览、授权和回执读取共享同一能力边界。
+	capRule(http.MethodPost, "/projects-hub/{id}/ci/check/{step}", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/release/v2", features.CapProjectScripts),
 	capRule(http.MethodPut, "/projects-hub/{id}/ci/local/{file}", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/ci/templates/{tid}", features.CapProjectScripts),

@@ -1,6 +1,4 @@
-// Package cmdkit runs external commands safely: argv arrays only (never a shell), optional sudo
-// using the saved local sudo password, bounded output and timeouts. Shared by the local services
-// module and CLI-based integrations.
+// 包 cmdkit 使用参数数组执行外部命令。本机凭据按单次操作提供，普通命令不请求提权。
 package cmdkit
 
 import (
@@ -17,14 +15,15 @@ import (
 	"time"
 )
 
-// Cmd is an external command invocation. Arguments are always passed as an argv array — never through a shell.
+// Cmd 描述一次外部命令，参数按数组传递，避免把用户输入拼入脚本。
 type Cmd struct {
 	Name  string
 	Args  []string
 	Stdin string
-	Sudo  bool // run with root privileges (sudo) unless dashbord already runs as root
+	Sudo  bool // 当前用户权限不足时使用系统提权工具。
 }
 
+// String 无参数，返回用于展示的命令文本，不包含标准输入，无错误。
 func (c Cmd) String() string {
 	s := c.Name
 	if len(c.Args) > 0 {
@@ -36,39 +35,43 @@ func (c Cmd) String() string {
 	return s
 }
 
-// Runner executes external commands. Tests substitute a fake implementation that replays fixtures.
+// Runner 定义命令执行端口，测试可注入替身。
 type Runner interface {
-	// Run executes the command and returns stdout. A non-zero exit returns an error carrying stderr.
+	// Run 接收上下文及命令，返回输出与执行错误。
 	Run(ctx context.Context, c Cmd) ([]byte, error)
-	// Stream starts the command and returns merged stdout+stderr; closing the reader kills the process.
+	// Stream 接收上下文及命令，返回合并输出流或启动错误，关闭流终止进程。
 	Stream(ctx context.Context, c Cmd) (io.ReadCloser, error)
-	// LookPath reports whether a binary is available.
+	// LookPath 接收程序名，返回可执行性，无错误。
 	LookPath(name string) bool
 }
 
-// ErrSudoRequired is returned when a privileged command could not obtain root.
+// ErrSudoRequired 表示当前命令无法取得所需权限。
 var ErrSudoRequired = errors.New("该操作需要 root 权限：请在「本机服务 · 设置」中保存本机 sudo 密码，或为当前用户配置免密 sudo")
 
-// IsSudoFailure reports whether stderr text indicates sudo could not authenticate.
+// IsSudoFailure 接收 stderr（标准错误文本），返回是否为提权认证失败，无错误。
 func IsSudoFailure(stderr string) bool { return isSudoFailure(stderr) }
 
+// execRunner 缓存可执行文件的查找结果，凭据只在本次调用栈上使用。
 type execRunner struct {
-	sudoPassword func() string
+	source SudoSource
 
 	lookMu sync.Mutex
 	look   map[string]bool
 }
 
-// NewExecRunner returns a Runner backed by os/exec. sudoPassword supplies the saved local sudo
-// password (may return ""); without one, privileged commands use `sudo -n` and fail fast.
+// NewExecRunner 接收 sudoPassword（本模块内部的无参本机口令读取函数），返回命令执行器，无错误。
+// 无回调时保持原有免密行为。外部提供者使用 NewAuthorizedRunner 传递授权失败。
 func NewExecRunner(sudoPassword func() string) Runner {
-	return newExecRunner(sudoPassword)
+	if sudoPassword == nil {
+		return NewAuthorizedRunner(nil)
+	}
+	// 接收调用上下文和单次输入槽，返回写入错误。旧读取函数只在实际请求认证时调用。
+	return NewAuthorizedRunner(func(_ context.Context, input SudoInput) error {
+		return input.Set(sudoPassword())
+	})
 }
 
-func newExecRunner(sudoPassword func() string) *execRunner {
-	return &execRunner{sudoPassword: sudoPassword, look: map[string]bool{}}
-}
-
+// LookPath 接收 name（程序名），返回查找是否成功，查找错误记为不可用。互斥锁保护共享缓存。
 func (r *execRunner) LookPath(name string) bool {
 	r.lookMu.Lock()
 	defer r.lookMu.Unlock()
@@ -80,39 +83,20 @@ func (r *execRunner) LookPath(name string) bool {
 	return err == nil
 }
 
-// build returns the concrete argv and stdin, wrapping in sudo when needed.
-// passwordless reports whether `sudo -n true` already succeeds (NOPASSWD or cached credentials),
-// in which case we must not inject a password line into stdin.
-func (r *execRunner) build(c Cmd, passwordless bool) (string, []string, string, string) {
+// buildCommand 接收 c（命令）及 pw（本次认证值），返回程序、参数、标准输入和脱敏值，无错误。
+// 有业务输入时认证已独立完成，执行阶段始终禁止提示，防止系统免密状态变化时命令读到密码。
+func buildCommand(c Cmd, pw string) (string, []string, string, string) {
 	if !c.Sudo || os.Geteuid() == 0 {
 		return c.Name, c.Args, c.Stdin, ""
 	}
-	if passwordless {
+	if pw == "" || c.Stdin != "" {
 		return "sudo", append([]string{"-n", "--", c.Name}, c.Args...), c.Stdin, ""
 	}
-	pw := ""
-	if r.sudoPassword != nil {
-		pw = r.sudoPassword()
-	}
-	if pw == "" {
-		return "sudo", append([]string{"-n", "--", c.Name}, c.Args...), c.Stdin, ""
-	}
-	// -S reads the password from the first stdin line; the remaining stdin goes to the command.
-	if c.Stdin == "" {
-		// sudo skips the prompt when no password is needed (NOPASSWD, cached credentials) and then
-		// leaves the password line on stdin for the command. Commands without input of their own
-		// (e.g. a downloaded install script) therefore get /dev/null, as remote sudo does in sshkit.
-		return "sudo", append([]string{"-S", "-p", "", "--", "/bin/sh", "-c", `exec "$0" "$@" </dev/null`, c.Name}, c.Args...), pw + "\n", pw
-	}
-	return "sudo", append([]string{"-S", "-p", "", "--", c.Name}, c.Args...), pw + "\n" + c.Stdin, pw
+	// 无业务输入时只给认证程序一行口令。固定脚本关闭后续输入，命令和参数始终独立传递。
+	return "sudo", append([]string{"-S", "-p", "", "--", "/bin/sh", "-c", `exec "$0" "$@" </dev/null`, c.Name}, c.Args...), pw + "\n", pw
 }
 
-func (r *execRunner) sudoPasswordless(ctx context.Context) bool {
-	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	return exec.CommandContext(probeCtx, "sudo", "-n", "true").Run() == nil
-}
-
+// isSudoFailure 接收 stderr（标准错误文本），返回是否为认证失败，无错误。
 func isSudoFailure(stderr string) bool {
 	s := strings.ToLower(stderr)
 	return strings.Contains(s, "a password is required") ||
@@ -122,12 +106,12 @@ func isSudoFailure(stderr string) bool {
 		strings.Contains(s, "a terminal is required")
 }
 
+// Run 接收 ctx（命令上下文）与 c（命令参数），返回标准输出和启动或执行错误。没有截止时间时限制执行时长。
 func (r *execRunner) Run(ctx context.Context, c Cmd) ([]byte, error) {
-	passwordless := false
-	if c.Sudo && os.Geteuid() != 0 && c.Stdin != "" && r.sudoPassword != nil && r.sudoPassword() != "" {
-		passwordless = r.sudoPasswordless(ctx)
+	name, args, stdin, pw, err := r.prepare(ctx, c)
+	if err != nil {
+		return nil, err
 	}
-	name, args, stdin, pw := r.build(c, passwordless)
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
@@ -141,7 +125,7 @@ func (r *execRunner) Run(ctx context.Context, c Cmd) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if pw != "" {
@@ -167,6 +151,7 @@ func (r *execRunner) Run(ctx context.Context, c Cmd) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
+// streamReader 将进程生命周期绑定到输出流，避免关闭面板后进程继续占用管道。
 type streamReader struct {
 	io.Reader
 	cmd    *exec.Cmd
@@ -174,21 +159,23 @@ type streamReader struct {
 	pw     *io.PipeWriter
 }
 
+// Close 无参数，取消执行并关闭写端，重复关闭不返回额外错误。
 func (s *streamReader) Close() error {
 	s.cancel()
 	_ = s.pw.Close()
 	return nil
 }
 
+// Stream 接收 ctx（命令上下文）与 c（命令参数），返回由调用者关闭的合并输出流或启动错误，取消时终止进程组。
 func (r *execRunner) Stream(ctx context.Context, c Cmd) (io.ReadCloser, error) {
-	passwordless := false
-	if c.Sudo && os.Geteuid() != 0 && c.Stdin != "" && r.sudoPassword != nil && r.sudoPassword() != "" {
-		passwordless = r.sudoPasswordless(ctx)
+	name, args, stdin, _, err := r.prepare(ctx, c)
+	if err != nil {
+		return nil, err
 	}
-	name, args, stdin, _ := r.build(c, passwordless)
 	ctx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// 无参数，结束整个进程组，返回系统终止错误，避免遗留子进程持有输出管道。
 	cmd.Cancel = func() error {
 		if cmd.Process != nil {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
@@ -207,6 +194,7 @@ func (r *execRunner) Stream(ctx context.Context, c Cmd) (io.ReadCloser, error) {
 		cancel()
 		return nil, err
 	}
+	// 无参数、无返回值。后台回收进程，退出错误随管道交付给读取方。
 	go func() {
 		err := cmd.Wait()
 		_ = pw.CloseWithError(err)

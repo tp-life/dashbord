@@ -1,3 +1,4 @@
+// 宿主级多设备场景验证机器、脚本和关联配置的同步与恢复。
 package adapters_test
 
 import (
@@ -26,6 +27,23 @@ import (
 	modnotes "dashbord/modules/notes"
 	modschedule "dashbord/modules/schedule"
 )
+
+// prepareDeploySchema 接收 t（testing.TB）和 st（*store.Store，单设备临时库），无返回值。
+// 引擎测试绕过正式模块注册，在开始并发同步前由内核串行执行部署迁移；迁移失败即终止当前用例。
+func prepareDeploySchema(t testing.TB, st *store.Store) {
+	t.Helper()
+	wb, err := st.WorkbenchStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = wb.MigrateModule("deploy", deploystore.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	// 每台设备只在启动时准备一次内置脚本，避免重建适配器时意外重置用户配置。
+	if err = st.DeployStore().PrepareDeploymentData(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func generateTestEd25519PEM(t *testing.T) string {
 	t.Helper()

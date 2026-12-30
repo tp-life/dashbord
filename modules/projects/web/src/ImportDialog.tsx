@@ -422,15 +422,14 @@ export function ImportDialog({
     })
   }
 
+  /** 接收 task（克隆任务回执），返回更新 Promise。单项查询失败由实时通知重新加载目录。 */
   const handleCloneTaskUpdated = async (task: CloneTask) => {
     setActiveTasks((prev) => (prev ? prev.map((t) => (t.id === task.id ? task : t)) : prev))
     if (task.status === 'success' && task.project_id) {
       try {
-        const list = await projectsApi.list()
-        const foundProj = list.find((p) => p.id === task.project_id)
-        if (foundProj) onImported([foundProj])
+        onImported([await projectsApi.detail(task.project_id)])
       } catch {
-        // live event will still refresh
+        // 不使用其他项目的回执替代，成功通知会触发目录回读。
       }
     }
   }

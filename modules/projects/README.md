@@ -12,15 +12,15 @@
 | 能力 ID | 标题 | 副作用 | 可见性 | 说明 |
 | --- | --- | --- | --- | --- |
 | `projects.names.v1` | 按标识解析项目名称 | `read` | `compiled_only` | 仅供素材模块解析关联项目名称，不返回本机路径或账号 |
-| `projects.deployment.v1` | 读取发布所需项目配置 | `read` | `compiled_only` | 仅供部署执行器按项目标识读取构建与运行默认值，或统计可部署项目数量 |
+| `projects.deployment.v1` | 读取发布所需项目配置 | `read` | `compiled_only` | 仅供部署执行器按标识读取单项发布配置、批量展示摘要或统计可部署项目数量 |
 | `projects.references.v1` | 读取项目引用元数据 | `read` | `compiled_only` | 向宿主反向引用索引提供项目标识、名称和关联笔记标识 |
 | `projects.search.v1` | 检索项目与看板任务 | `read` | `compiled_only` | 按关键词、标签返回项目与任务导航摘要，助手查询先过滤敏感信息再匹配 |
 | `projects.list.v1` | 查询受管项目目录摘要 | `read` | `public` | 按关键词检索非归档项目的名称、类型、远端仓库标识与当前分支状态（不含凭据与本机绝对路径敏感细节） |
 | `projects.get.v1` | 读取单个项目概览与计划统计 | `read` | `public` | 按项目 ID 返回仓库状态及计划统计，外部调用不返回本机目录、关联笔记或常用链接 |
-| `projects.list_tasks.v1` | 查询项目看板任务列表 | `read` | `public` | 按项目、状态（open / done / all）、里程碑、优先级、逾期标记或关键词查询任务列表 |
+| `projects.list_tasks.v1` | 查询项目看板任务列表 | `read` | `public` | 按项目、任务类型、状态（open / done / all）、里程碑、优先级、逾期标记或关键词查询任务列表 |
 | `projects.get_task.v1` | 按 ID 读取单条项目看板任务 | `read` | `public` | 按任务 ID 返回看板任务详情及其所属项目名称与里程碑标题 |
-| `projects.create_task.v1` | 新建项目看板任务 | `write` | `public` | 向指定项目写入带自动编号（#N）的看板任务，同步刷新项目看板与日历视图 |
-| `projects.update_task.v1` | 更新项目看板任务或流转状态 | `write` | `public` | 更新已有项目看板任务的标题、描述、状态、优先级、里程碑或截止时间（支持仅传 status 的快捷流转） |
+| `projects.create_task.v1` | 新建项目看板任务 | `write` | `public` | 向指定项目写入带自动编号（#N）和可选类型的看板任务，同步刷新项目看板与日历视图 |
+| `projects.update_task.v1` | 更新项目看板任务或流转状态 | `write` | `public` | 更新已有项目看板任务的标题、描述、类型、状态、优先级、里程碑或截止时间（支持仅传 status 的快捷流转） |
 | `projects.local_refs.v1` | 列出项目本机目录（内部） | `read` | `compiled_only` | 仅供同进程源码阅读模块导入本机项目，按需读取名称与检出目录 |
 
 ### 发出的事件（Emits）

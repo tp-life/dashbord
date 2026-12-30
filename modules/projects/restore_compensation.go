@@ -66,7 +66,7 @@ func (a *ProjectsAdapter) compensateProjects(ctx context.Context, s *restoreSess
 	byKind := map[string][]syncer.ChangeRecord{}
 	seen := map[recovery.Key]bool{}
 	for _, row := range rows {
-		if row.EntityType == "deployment" {
+		if row.EntityType == "deployment" || row.EntityType == "deploy_environment" {
 			continue
 		}
 		k := recovery.Key{Kind: row.EntityType, ID: row.EntityID}
@@ -94,7 +94,7 @@ func (a *ProjectsAdapter) compensateProjects(ctx context.Context, s *restoreSess
 	if err := a.checkRestoreBaseline(ctx, tx, s.committed); err != nil {
 		return err
 	}
-	for _, kind := range []string{"group", "project", "release_plan", "milestone", "task"} {
+	for _, kind := range []string{"group", "project", "release_plan", "run_profile", "workflow", "milestone", "iteration", "requirement", "task"} {
 		for _, row := range byKind[kind] {
 			// 此处仅允许还原本次写入前的原机凭据，已核对本机密文和原始摘要，不读取远端载荷。
 			if err := a.st.restoreRecord(tx, row, true); err != nil {

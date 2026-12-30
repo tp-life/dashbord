@@ -1,3 +1,4 @@
+// 旗舰模块组合根按调用者分配端口，跨模块操作在注册后通过宿主能力完成。
 package main
 
 import (
@@ -22,6 +23,7 @@ import (
 	"dashbord/modules/devtools"
 	frpmod "dashbord/modules/frp"
 	githubmod "dashbord/modules/github"
+	"dashbord/modules/hostkit/cmdkit"
 	"dashbord/modules/hot"
 	"dashbord/modules/localsvc"
 	"dashbord/modules/notes"
@@ -45,9 +47,8 @@ type moduleBundle struct {
 	remoteAccess *remoteaccess.Module
 }
 
-// assembleModules constructs the flagship's feature modules over h's host-owned stores and wires
-// the remaining host-only hooks (runtime probes, deploy tailnet/sync bridges, extension zip).
-// Cross-module interactions happen in host.Registrar.Register via capabilities, events and slots.
+// assembleModules 接收 h（宿主服务），返回待注册的模块集合或构造错误。
+// 此阶段只连接宿主资源，服务依赖与设备授权在注册后通过能力总线解析。
 func assembleModules(h *hostServices) (*moduleBundle, error) {
 	st, cfg := h.st, h.cfg
 
@@ -114,9 +115,9 @@ func assembleModules(h *hostServices) (*moduleBundle, error) {
 	codelabMod := codelab.NewWithStore(st.CodelabStore(), cfg.DataDir)
 	devtoolsMod := devtools.NewWithStore(st.DevtoolsStore())
 	githubMod := githubmod.NewWithStore(st.GitHubStore())
-	// frp runs and lists its local frpc unit through 本机服务's capabilities (local.*).
-	frpMod := frpmod.NewWithStore(st.FrpStore(), h.localRunner, nil, cfg.DataDir)
-	remoteAccessMod := remoteaccess.New(h.wbStore, cfg.DataDir, h.localRunner)
+	// 穿透以自己的身份请求本机提权输入。远程访问只需要普通命令，不向这两个模块提供宿主的认证端口。
+	frpMod := frpmod.NewWithStore(st.FrpStore(), frpmod.NewLocalRunner(h.capBroker), nil, cfg.DataDir)
+	remoteAccessMod := remoteaccess.New(h.wbStore, cfg.DataDir, cmdkit.NewExecRunner(nil))
 	// 内核按 network 绑定父开关，独立开关也必须主动停止会话。启动时同时核验两者，防止误恢复。
 	remoteAccessMod.Enabled = func() bool {
 		return h.featReg.Enabled("network") && h.featReg.Enabled(remoteAccessMod.ID())

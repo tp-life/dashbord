@@ -13,12 +13,16 @@ import (
 
 // batchTarget 保存预览时的项目版本，拉取额外绑定 Git 分支和提交，因为 Git 刷新不更新项目时间。
 type batchTarget struct {
-	ID        string    `json:"id"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Head      string    `json:"head_sha"`
-	Branch    string    `json:"branch"`
-	Upstream  string    `json:"upstream"`
-	Behind    int       `json:"behind"`
+	PullProof string `json:"pull_proof,omitempty"`
+	// 新客户端回传已展示的影响数量。子项写入不会更新项目版本，因此仅比较项目时间不足以确认范围。
+	Tasks      *int      `json:"expected_tasks,omitempty"`
+	Milestones *int      `json:"expected_milestones,omitempty"`
+	ID         string    `json:"id"`
+	UpdatedAt  time.Time `json:"updated_at"`
+	Head       string    `json:"head_sha"`
+	Branch     string    `json:"branch"`
+	Upstream   string    `json:"upstream"`
+	Behind     int       `json:"behind"`
 }
 
 // batchRequest 是列表与概览共用的请求。旧版只有 ids，缺少版本时必须拒绝重新解释。
@@ -30,6 +34,9 @@ type batchRequest struct {
 
 // batchItemResult 按请求顺序返回目标、归档保留的子项数量和操作结果。
 type batchItemResult struct {
+	Pull *pullPreview `json:"pull,omitempty"`
+	// 预览没有执行结果。保留旧版 ok，新增结果区分未启动、明确失败、无法确认和已在本机写入的待登记操作。
+	Outcome    string    `json:"outcome,omitempty"`
 	ID         string    `json:"id"`
 	Name       string    `json:"name"`
 	OK         bool      `json:"ok"`
@@ -49,14 +56,25 @@ func rejectLegacyBatch(w http.ResponseWriter, _ *http.Request) {
 }
 
 // handleBatch 从 r（*http.Request）读取操作及目标，向 w（http.ResponseWriter）写入结果，无返回值。
-// 无效范围返回 400，过期或消失的目标返回 409，存储失败返回 500。预览不写库也不执行 Git。
+// 无效范围返回 400，过期或消失的目标返回 409，存储失败返回 500。预览不写库，仓库预检只读取本地状态。
 func (m *Module) handleBatch(w http.ResponseWriter, r *http.Request) {
+	m.serveBatch(w, r, false)
+}
+
+// handlePullBatch 接收 w（响应）和 r（已授权请求），无返回值。独立路由使快进执行受宿主项目脚本权限限制。
+func (m *Module) handlePullBatch(w http.ResponseWriter, r *http.Request) {
+	m.serveBatch(w, r, true)
+}
+
+// serveBatch 接收 w、r（HTTP 上下文）和 pull（路由允许的操作类别），无返回值。请求体不能改变路由所属权限。
+func (m *Module) serveBatch(w http.ResponseWriter, r *http.Request, pull bool) {
+	w.Header().Set("Cache-Control", "no-store")
 	var in batchRequest
 	if !decode(w, r, &in) {
 		return
 	}
 	// 缺少明确的预览标记时拒绝操作，不能让布尔零值把不完整的预览变成写入。
-	if in.Preview == nil || len(in.Targets) == 0 || (in.Action != "archive" && in.Action != "unarchive" && in.Action != "pull_behind") {
+	if pull != (in.Action == "pull_behind") || in.Preview == nil || len(in.Targets) == 0 || (in.Action != "archive" && in.Action != "unarchive" && in.Action != "pull_behind") {
 		writeErr(w, http.StatusBadRequest, errors.New("请刷新后选择要操作的项目并确认版本"))
 		return
 	}
@@ -64,6 +82,12 @@ func (m *Module) handleBatch(w http.ResponseWriter, r *http.Request) {
 	for _, target := range in.Targets {
 		if strings.TrimSpace(target.ID) == "" || target.UpdatedAt.IsZero() || seen[target.ID] {
 			writeErr(w, http.StatusBadRequest, errors.New("目标缺少标识、版本或存在重复项"))
+			return
+		}
+		// 兼容此前只传项目版本的客户端。提供了影响范围时必须成对核对，不能忽略其中一个计数。
+		if (target.Tasks == nil) != (target.Milestones == nil) || (target.Tasks != nil &&
+			(*target.Tasks < 0 || *target.Milestones < 0 || in.Action == "pull_behind")) {
+			writeErr(w, http.StatusBadRequest, errors.New("预览数量无效，请重新预览"))
 			return
 		}
 		seen[target.ID] = true
@@ -96,25 +120,32 @@ func (s *Store) archiveBatch(ctx context.Context, in batchRequest) ([]batchItemR
 		return nil, err
 	}
 	defer s.endProjectWrite()
-	tx, err := s.db.BeginTx(ctx, nil)
+	// 与编辑和回收共用登记锁，避免确认旧操作时清除新写入的待登记版本。预览无副作用，不占用登记锁。
+	if !*in.Preview {
+		s.removalMu.Lock()
+		defer s.removalMu.Unlock()
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: *in.Preview})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	archive := in.Action == "archive"
 	results := make([]batchItemResult, len(in.Targets))
+	lifecycle := make([]string, len(in.Targets))
 	for i, t := range in.Targets {
 		item := &results[i]
 		item.ID = t.ID
 		var archived bool
-		err = tx.QueryRowContext(ctx, `SELECT name,updated_at,archived,
+		err = tx.QueryRowContext(ctx, `SELECT name,updated_at,archived,lifecycle_json,
     (SELECT COUNT(*) FROM projects_live_tasks WHERE project_id=p.id),
     (SELECT COUNT(*) FROM projects_live_milestones WHERE project_id=p.id)
-    FROM projects_live_items p WHERE id=?`, t.ID).Scan(&item.Name, &item.UpdatedAt, &archived, &item.Tasks, &item.Milestones)
+    FROM projects_live_items p WHERE id=?`, t.ID).Scan(&item.Name, &item.UpdatedAt, &archived, &lifecycle[i], &item.Tasks, &item.Milestones)
 		if err != nil {
 			return nil, err
 		}
-		if !t.UpdatedAt.Equal(item.UpdatedAt) || archive == archived {
+		if !t.UpdatedAt.Equal(item.UpdatedAt) || archive == archived ||
+			(t.Tasks != nil && *t.Tasks != item.Tasks) || (t.Milestones != nil && *t.Milestones != item.Milestones) {
 			return nil, errBatchChanged
 		}
 		item.OK = true
@@ -125,7 +156,7 @@ func (s *Store) archiveBatch(ctx context.Context, in batchRequest) ([]batchItemR
 	// 同一事务持有预检时的读快照。若 SQLite 不能升级为写锁则返回错误，不用旧快照自动重试。
 	now := time.Now().UTC()
 	for i, t := range in.Targets {
-		res, err := tx.ExecContext(ctx, "UPDATE projects_items SET archived=?,updated_at=? WHERE id=? AND archived<>?", archive, now, t.ID, archive)
+		res, err := tx.ExecContext(ctx, "UPDATE projects_items SET archived=?,updated_at=?,recycle_pending_at=? WHERE id=? AND archived<>? AND recycled_at IS NULL", archive, now, now, t.ID, archive)
 		if err != nil {
 			return nil, err
 		}
@@ -133,15 +164,17 @@ func (s *Store) archiveBatch(ctx context.Context, in batchRequest) ([]batchItemR
 			return nil, errBatchChanged
 		}
 		results[i].UpdatedAt = now
+		results[i].Outcome = "success"
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	// 内核登记出站使用独立连接。提交后登记每一个实际变化的项目，失败也不能伪装成本次归档未执行。
 	for i, t := range in.Targets {
-		if err := s.RecordSyncChange(SyncModProjects, "project", t.ID, false); err != nil {
+		if err := s.flushRecycle(recycleReceipt{"project", t.ID, lifecycle[i], now}, nil); err != nil {
+			results[i].Outcome = "pending_sync"
 			results[i].OK = false
-			results[i].Error = "归档状态已更新，但同步登记失败，请核对同步状态"
+			results[i].Error = "本机归档状态已更新，等待补登记同步，无需再次提交"
 		}
 	}
 	return results, nil
@@ -172,9 +205,7 @@ func (m *Module) pullBatch(ctx context.Context, in batchRequest) ([]batchItemRes
 		}
 		results[i] = batchItemResult{ID: t.ID, Name: p.Name, OK: true, UpdatedAt: t.UpdatedAt}
 	}
-	if *in.Preview {
-		return results, nil
-	}
+	// 仓库预览和写入共用并发上限。单项不可用只标明原因，其他仓库仍可由用户独立确认。
 	sem := make(chan struct{}, 3)
 	var wg sync.WaitGroup
 	for i, t := range in.Targets {
@@ -187,6 +218,19 @@ func (m *Module) pullBatch(ctx context.Context, in batchRequest) ([]batchItemRes
 		// 无参工作函数只修改其独占的结果槽位，无返回值。错误写入该槽位，等待全部完成后才编码。
 		wg.Go(func() {
 			defer func() { <-sem }()
+			if *in.Preview {
+				item := &results[i]
+				p, err := m.st.GetProject(t.ID)
+				if err == nil {
+					item.Pull, err = inspectPull(ctx, p, t)
+				}
+				if err != nil {
+					item.OK = false
+					item.Outcome = "skipped"
+					item.Error = "本机工作树、上游或提交状态无法核实，请刷新"
+				}
+				return
+			}
 			results[i] = m.batchPullOne(ctx, t, results[i].Name)
 		})
 	}

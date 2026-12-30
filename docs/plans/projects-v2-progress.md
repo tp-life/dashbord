@@ -14,7 +14,7 @@
 |---|---|---|
 | A01 | 通过 Git `insteadOf` 展开带假凭据的地址，再刷新项目。旧版会保存认证信息，关闭凭据同步仍能导出带密信息的旧记录。本机目录也可进入远端字段。 | [仓库测试](../../modules/projects/git_safety_test.go)覆盖刷新、历史数据读取、两种凭据设置和分块诊断。[身份规则](../../modules/projects/domain/repository/identity.go)移除 HTTP 认证、密码、查询及片段，排除本机路径。克隆拒绝内嵌密码或含查询、片段的地址。本机克隆仍可使用文件地址。尚需核查搜索、外发请求和旧备份。 |
 | A03 | 先写入项目再注入损坏任务、缺失父项或 SQL 写入失败，原实现可保留部分改动并返回成功。部署适配器缺席、少计或报错也可被忽略。 | [快照测试](../../modules/projects/sync_restore_test.go)覆盖回滚、乱序重放、重复标识、缺失里程碑、历史关闭字段及部署回执。[整机恢复测试](../../internal/syncer/adapters/projects_test.go)验证孤立任务阻止恢复，原项目、基线哈希和 HLC 保持不变，下一轮上传 0 字节。部署单独提交，尚无跨所有者回滚。 |
-| A09 | 切换到包含 `fixes #1` 的旧分支并扫描，待办被自动完成，新增 1 条出站记录。 | [提交扫描测试](../../modules/projects/git_safety_test.go)验证扫描不改任务且无出站。仅显式 `task:1` 可产生本机引用，`fixes` 和 `closes` 均不再自动完成任务。历史关闭信息保留。编号重用、双机同号后的历史归属和目标分支核实仍待实现。 |
+| A09 | 切换到包含 `fixes #1` 的旧分支并扫描，待办被自动完成，新增 1 条出站记录。 | [提交扫描测试](../../modules/projects/git_safety_test.go)验证扫描不改任务且无出站。仅显式 `task:1` 可产生本机引用，`fixes` 和 `closes` 均不再自动完成任务。历史关闭信息保留。第八十八批补充曾用号、清理凭证和本机目标分支核验，尚未运行验收。旧凭证未记录的编号无法重建。 |
 | A18 | 导出单条任务会调用全量导出，模拟部署分区出错时项目读取也失败。 | [增量测试](../../modules/projects/sync_lookup_test.go)验证项目、里程碑与任务按 ID 读取，凭据开关两种状态下与全量导出的载荷、哈希一致。远端冲突比较复用该查询。拖动排序的初步测量见第三批。 |
 
 **同步与备份归属**　项目、里程碑和任务沿用 `projects` 模块、实体 ID、出站登记与 `projects.changed` 刷新。设备路径和可再生的 Git 状态、提交缓存不进入同步与备份。无新表、偏好或首页块。恢复和远端写入不新增出站记录。
@@ -482,6 +482,847 @@ Apple M1 Pro、darwin/arm64，单项目、5 个里程碑，四分之一任务已
 - [私有对象请求](../../internal/syncer/log_s3.go)沿用内核签名、私有桶前缀和宿主代理来源。用随机临时对象确认重复创建被拒绝，结果仅在进程内缓存。失败时保留本机队列。跨目录竞争仍由后续列举识别。
 - 项目数据继续归属 `projects`。探测对象只用于检查存储能力，不含用户数据，不进入同步或备份。无新增表、实体、凭据、偏好或刷新事件。常规快照、恢复原件和整机备份的发布方式不变。
 
+## 2026-12-29 第五十一批改动
+
+本批推进 Phase 2 的 A15、A16，处理部署摘要和主机引用的数据归属。
+
+- [全域搜索](../../internal/search/deploy.go)通过部署提供的进程内能力获取主机和实例摘要，移除宿主搜索与周报对主机和部署表的直接读取。[部署统计](../../modules/deploy/discovery.go)沿用区间内活跃实例口径。助手搜索在匹配前排除主机地址。投影按次计算，不新增持久化和同步数据。
+- [主机绑定保护](../../modules/deploy/store/managed_key.go)在删除托管密钥前检查引用，查询失败停止删除。创建和改绑时核对标识，远端合入允许目标暂时缺席。编辑和同步不再将运行时解析的托管私钥写入主机配置。
+- [偏好事务](../../internal/store/ssh_key_removal.go)同时删除密钥、解除 Git 账号的密钥绑定并保存补登进度。启动按账本重试。远端合入清除被取代的待办。沿用偏好和主机的同步与备份通道，新增的本机待办不进备份。无新表和首页组件。
+- 剩余边界包括宿主各业务仓储的旧装配、检索和回顾中非项目来源的直接读表、旧测试对业务实现的依赖。冻结的旧库迁移仍有历史建表和重建语句。本机互斥不跨进程，未批量清除历史主机密文。
+
+## 2026-12-29 第五十二批改动
+
+本批推进 Phase 2 的 A04、A15、A16，保护主机删除和分批恢复期间的部署关联。
+
+- [机器移除](../../modules/deploy/store/host_removal.go)在本机删除时复核部署和跳板引用。有引用时拒绝移除，成功后只登记主机墓碑。远端墓碑保留实例、发布记录、跳板标识与本机路径覆盖，不触发本机删除事件。机器合入发生存储错误时暂缓推进游标。
+- [部署仓储](../../modules/deploy/store/deployments.go)在创建和编辑时复核绑定。删除时核对确认时的版本与绑定，批量创建失败仅撤回无发布记录且未变化的实例。机器缺席时，项目回收预检将该实例计入待核实数量。
+- [机器页](../../modules/deploy/web/src/pages/HostsPage.tsx)提示阻塞依赖和跳板修复入口。跳板缺失、成环或过长时不提供部分链路或直连命令。[部署页](../../modules/deploy/web/src/pages/DeploymentsPage.tsx)保留原机器标识和发布记录查询，区分历史为空与读取失败，失联时暂停操作。原标识恢复后重新解析。
+- 同步与备份沿用 hosts 和 projects。失联标记由当前设备读取时推导，既不上传也不写快照。发布流水和本机路径不进入便携载荷。沿用 hosts.changed 刷新，不新增表、偏好、跨模块调用或首页组件。
+- 已有边界仍包括宿主集成测试引用业务实现、主机移除和出站登记分两步完成、初始化任务预检仅覆盖本机快照。远端清理和本机删除无法原子提交，已执行的远端操作需要另行核实。此批不重建旧版本已删除的历史记录。
+
+## 2026-12-29 第五十三批改动
+
+- [部署迁移 v2](../../modules/deploy/store/migrations.go) 为本机主机和远端实例增加[删除待办](../../modules/deploy/store/removal_receipts.go)。删除与待办共用事务，提交后登记原通道，按序号确认。[启动时](../../modules/deploy/register.go)核对完整回执并补登，不重复发布业务事件或清理远端资源。
+- 删除待办未完成时保护对应类型的导出、合入、冲突裁决和恢复。按类型和稳定标识阻止原档案提前重建。远端实例待办可能阻塞整个 projects 通道的全量导出。虚拟本机实例不进入待办。
+- [部署实例页面](../../modules/deploy/web/src/pages/DeploymentsPage.tsx)传入所见版本、机器和项目标识，远端清理前与落库时复核。请求失败后刷新现场，不自动建议强制删除。主机和实例均区分本机已删除待补登与删除失败，批量中断时分别报告已撤回待补登及未确认撤回的数量。
+- [主机同步投影](../../modules/deploy/store/host_sync_rows.go)按权限读取凭据，不加载运行态密钥。冲突与备份使用相同裁剪规则。[机器快照](../../modules/deploy/store/host_snapshot.go)先整批解码，主机和脚本共用恢复事务，快捷偏好由内核单独提交。任一步失败均上报，偏好失败时保留已提交计数。
+- 同步归属沿用 hosts、projects 及各自刷新事件。删除待办只记录当前设备的登记进度，不进入同步或整机备份。未变更冻结的宿主 DDL、首页组件或跨模块依赖。宿主集成测试引用业务实现的存量问题仍需按 A15 整改。
+
+## 2026-12-30 第五十四批改动
+
+本批推进 Phase 2 的 A03、A04、A16，覆盖远端实例非删除写入、恢复和交付目标保护。
+
+- [部署模块 v3 迁移](../../modules/deploy/store/migrations.go)在实例行保存本机待登记时间。创建、编辑、自启、版本确认和人工冲突决议随业务写入设置待办。[启动补登](../../modules/deploy/store/deployment_receipts.go)复用完整出站回执，不重新发布、重启或修改远端。主动删除用同一事务内的墓碑取代未完成的更新。
+- [部署同步分区](../../modules/deploy/store/deployment_sync_v1.go)在同一事务内核对待办、读取本机实例、裁决并写入。存在待办时暂缓合入，阻止人工决议、实例导出和恢复。远端实例继续使用 projects/deployment 和 projects.changed，本机待办不进同步及备份。没有新增业务模块依赖、首页组件或用户偏好。
+- [部署页面](../../modules/deploy/web/src/pages/DeploymentsPage.tsx)显示创建、编辑及批量保存后的待补登状态。Caddy 与环境变量操作分别报告本机保存和远端执行结果。巡检不再改变编辑版本，已经提交但无法确认版本的记录不作为后续操作依据。
+- [目标版本规则](../../modules/deploy/domain/delivery/targets.go)约束用户选中的实例。单项与批量请求提交所见版本，拒绝未授权、重复、缺少或过期目标。旧客户端从服务端授权时建立版本。[交付执行器](../../modules/deploy/deployer/deployer.go)在取得实例锁和修改远端文件前重新核对配置，后台任务与实时连接共用此约束。
+- 仍需整改宿主旧测试对业务实现的依赖。配置版本只约束实例，独立的主机资料、域名写入和外部进程不与本机事务原子提交。最后核对之后发生的外部变化仍需用户核实。
+
+## 2026-12-30 第五十五批改动
+
+本批推进 Phase 2 的 Q53，覆盖同一执行设备、同一主库内后台发布任务的重复受理和中断核对。
+
+- [部署模块 v4 迁移](../../modules/deploy/store/migrations.go)新增本机回执。通过[仓储](../../modules/deploy/store/delivery_receipts.go)原子占用请求号，首次受理成功才启动执行。清理任务日志和移除目标不会释放请求号。终态保存失败或丢失执行现场时提示待核实。
+- [任务管理器](../../modules/deploy/tasks/submission.go)在重新校验权限后，按确认号和输入摘要识别重复请求。相同输入可读原状态，调整目标、版本、滚动顺序或参数时拒绝复用。新请求仍须完整绑定所选实例版本。
+- [提交与核对](../../modules/deploy/web/src/deploySubmission.tsx)供单项、批量、回滚和环境变量保存后的配置同步使用。断线或超时只查询原任务。关闭弹窗或进程重启后，可在部署实例页用[核对发布回执](../../modules/deploy/web/src/components/DeliveryReceiptLookup.tsx)输入原任务号查询。查询不依赖目标仍然存在。
+- 同步归属为本机运行记录，排除同步、模块快照和整机按模块备份。没有新增跨模块引用、首页组件或用户偏好。原有宿主装配及测试的跨业务依赖仍按 A15 整改。
+- 旧客户端无确认号的不同请求、直接执行的旧实时接口、不同主库和不同设备不共享防重范围。未新增自动交付。目标侧唯一执行权及每个分批步骤的回执仍留给后续交付阶段。
+
+## 2026-12-30 第五十六批改动
+
+Phase 2 继续处理 A15、A16 与 Q74 的来源贡献和可选依赖，尚未验收。
+
+- [周期回顾](../../internal/weekly/weekly.go)通过内核统计插槽收集各来源结果。学习、源码、阅读、书架、热点、素材、收藏、GitHub 和自我警示的查询回到各自模块。宿主活动改为整期计数，日历边界按当地时间计算。部分来源失败可见，重新生成前后复核用户选择。
+- [周报调用方](../../internal/weekly/reports.go)与[笔记提供方](../../modules/notes/review.go)通过两个版本化消息交换。提供方核对直属目录、稳定标识、祖先保护和原版本。生成期间发生回收、移动、改写或失权时不覆盖原文。旧缓存不能授权访问，已关联正文在本机状态下次写入时清理。
+- [首页](../../web/src/workbench/WeeklyReviewWidget.tsx)处理来源筛选、部分结果、刷新顺序和笔记失权。保留原有首页标识、布局和同步归属。模型只接收允许的统计指标，省略本机活动和自由文本明细。
+- 收紧[传递依赖规则](../../scripts/check-kernel-boundary.mjs)，覆盖周报和业务模块的测试图。全域检索的其他来源私表查询及旗舰仓储桥接仍需整改。
+
+## 2026-12-30 第五十七批改动
+
+Phase 2 继续处理 A15、A16 与 Q74 的检索来源隔离，尚未验收。
+
+- [全域检索](../../internal/search/providers.go)移除旗舰存储依赖。日程、阅读、书架、收藏、素材、源码、学习、GitHub、热点、自我警示、FRP、调试工具和本机服务分别实现 `SearchIndexV1`，从本模块查询并返回最小投影。项目、部署、笔记和外部行情继续走各自原有能力。
+- [调用端](../../internal/search/index.go)负责校验条数、标签、实体类型、父标识并重建跳转。只接受已装配且已授权的来源。超时、失败和无匹配分开处理，同分同时间按稳定标识排序。查询只读，不新增数据库表、开关、缓存或同步实体。
+- 源码检索不再匹配仓库原始地址，接口请求改按名称或方法匹配，避免返回带凭据的 URL。模型摘要不含 FRP 地址、本机服务备注或 GitHub 个人批注。GitHub 先查本机缓存，再按有限的仓库标识批量查询批注。
+- [远程命令](../../modules/remoteaccess/web/src/searchCommands.ts)由所有者根据设备授权、动作范围和取消信号贡献。[命令面板](../../web/src/shell/globalSearch.ts)不再导入其私有 API、设备类型或访问私有路由。既有网络首页组件、其他消费者和宿主集成测试的依赖仍需单独整改。
+
+## 2026-12-30 第五十八批改动
+
+Phase 2 继续处理 A15、A16 的组网与部署消费边界，尚未验收。
+
+- [组网首页](../../web/src/workbench/NetworkWidget.tsx)改为共用原布局的三个独立插槽。状态、收藏会话和隧道在所属模块内加载。登录失效或页面切走时撤下插槽。当前网络外的设备、失效会话和未经授权的动作不再提供直达入口。
+- [组网页](../../web/src/shell/NetworkPage.tsx)改用[部署机器端口](../../modules/deploy/web/src/networkPorts.ts)和[隧道页面插槽](../../modules/frp/web/src/NetworkWorkspace.tsx)。移除 Tailscale 对部署、FRP 和代理模块页面的直接引用。远程密钥候选使用部署实际登记的接口。FRP 只向部署查询所选主机的安装进度，不再复制完整机器与任务模型。
+- [本机启停](../../modules/frp/proxy_switch_store.go)以用户看到的隧道内容版本为条件，只写开关。首页和管理页共用该接口。应用失败后只对未变的记录尝试补偿，通知页面重读。无版本时关闭快捷开关。
+- 未增加首页块、数据库表、持久偏好或同步格式。[同步说明](./projects-v2-sync.md)记录本机隧道排除项与设备收藏的既有归属。宿主其他消费者、裁剪发行版及旧编辑入口仍在复核范围内。
+
+## 2026-12-30 第五十九批改动
+
+Phase 2 继续处理 A03 的整机备份完整性，尚未验收。
+
+- [归档入口](../../internal/syncer/archive.go)统一手动、定时及 Go 调用。先收齐全部已注册模块，导出错误直接中止，允许明确返回空集合。导出失败只提示所属模块，不透传正文、路径或凭据。
+- [提交保护](../../internal/syncer/archive_commit.go)按本轮设备、存储目标、凭据开关和模块名册封装。上传前核对交付情况及实际密文中的完整模块内容。去重前确认原件仍在且能够认证，远端原件被移除时重新备份。
+- [同步设置](../../internal/store/sync.go)串行处理首次设备身份生成和设置写入，确认密钥代次时复核原设置。临时备份使用独立账本句柄，避免更换正常同步的出站钩子。无新表、同步实体或备份格式变化，临时状态不持久化。
+- 本轮只保护同一宿主的备份交付，未提供跨进程排他或跨模块同一时刻的数据库快照。外部原件缺失继续由所有者报告，另见[恢复保护](./projects-v2-sync.md#恢复保护)。
+
+## 2026-12-30 第六十批改动
+
+Phase 2 继续处理 A03、A16 的恢复与独立部署操作，尚未验收。
+
+- [项目恢复入口](../../modules/projects/restore_writes.go)在写入前通过本地声明的版本化端口取得[部署所有者的保护](../../modules/deploy/store/restore_window.go)。部署预检失败时释放项目占用。实例交付仅可执行一次，保护延续到宿主完成账本和回执处理。
+- [实例管理](../../modules/deploy/server.go)与[发布执行器](../../modules/deploy/deployer/deployer.go)覆盖批量撤回、清理、站点应用、控制、发布和回滚，避免远端动作已发生才发现本机正在恢复。合入遇到占用保留进度，普通探活继续运行。
+- 只登记当前进程内同一连接池的活动操作。未增加表、持久偏好、同步实体或备份字段。已装配但只支持旧接口的部署提供者需要升级。局部恢复不改部署，详见[同步归属与兼容限制](./projects-v2-sync.md#恢复期间的写入控制)。
+
+## 2026-12-30 第六十一批改动
+
+Phase 2 继续处理 A15、A16 的可选提供者、历史配置与同步归属，尚未验收。
+
+- [部署模块](../../modules/deploy/sync.go)声明机器与脚本的目录和刷新事件。[宿主组合根](../../cmd/dashbord/project_sync.go)按实际注册结果连接历史实例分区。机器仍归 `hosts`，远端实例仍归 `projects/deployment`，未调整默认勾选、凭据范围和备份格式。[部署页](../../modules/deploy/web/src/DeployModule.tsx)合并两个通道的刷新通知，过期请求不覆盖新数据。
+- [项目注册](../../modules/projects/register.go)和[部署注册](../../modules/deploy/register.go)各自修复历史密文。部署在一个事务内补齐内置脚本。仅打开旧宿主库不触发业务初始化，冻结的旧库建表流程和宿主旧设置格式仍保留。
+- [旗舰仓储工厂](../../internal/store/module_stores.go)不再临时注册项目提供者，交互式查询必须使用实际授权的总线。[机器菜单](../../modules/deploy/store/host_actions.go)由部署根据连接器开关解析，宿主不再读取完整连接器配置来决定菜单显隐。无新增持久状态或首页组件，详见[同步说明](./projects-v2-sync.md#机器通道与历史实例分区)。
+
+## 2026-12-30 第六十二批改动
+
+Phase 2 继续处理 A15、A16 的本机执行授权和设备设置归属，尚未验收。
+
+- [本机服务](../../modules/localsvc/sudo_input.go)移除公开的明文密码读取方法。设备口令仍使用现有本机密钥封装，禁止新增多行口令及无密钥的明文写入。同一进程内的多个仓储串行修改设置，防止并发修改采样周期覆盖清除操作。
+- [部署](../../modules/deploy/records/sudo_input.go)、[穿透](../../modules/frp/register.go)和[系统工具](../../cmd/dashbord/sudo_input.go)分别申请一次性输入，远程访问未装配设备口令。部署仓储在创建时固定工作台总线，主机档案、跳板和远端执行不携带本机密码。
+- [命令执行器](../../modules/hostkit/cmdkit/sudo.go)隔离认证与正文，[本机探测](../../modules/deploy/monitor/monitor.go)响应请求取消。设备设置和执行期输入按[同步排除规则](./projects-v2-sync.md#明确排除的内容)处理，无通道或备份格式变化。
+
+## 2026-12-30 第六十三批改动
+
+Phase 2 继续处理 A03、A04 的恢复、清理和同步登记并发，尚未验收。
+
+- [项目](../../modules/projects/restore_writes.go)和[部署](../../modules/deploy/store/restore_window.go)分别占用同一主库旁的独立文件。同池嵌套操作复用登记，跨池和跨进程按共享或独占模式申请。普通编辑与发布可以并行，整模块恢复须先取得双方保护，局部恢复只占用项目。
+- 恢复身份只允许交付一次，提前关闭时等待最后一个已进入的写入归还占用。旧接口在所属模块的恢复调用内也需要独占。暂时忙碌时延迟远端记录，目录和锁权限异常会返回错误。旧程序绕过锁时保留条件补偿和版本复核。
+- [本机服务](../../modules/localsvc/store.go)对设备设置更新单独加锁，避免多个进程在更新采样间隔时回写已清除的口令。[锁文件与内存状态](./projects-v2-sync.md#恢复期间的写入控制)只在本机使用，不改变同步、快照和整机备份格式。
+
+## 2026-12-30 第六十四批改动
+
+Phase 3 推进 Q8、Q9、Q11、Q12 的空项目、真实最近访问与计划恢复。Phase 2 尚未验收，本批也未运行编译和测试。
+
+- [新建空项目](../../modules/projects/web/src/NewProjectDialog.tsx)只要求名称。侧栏、命令面板和空列表可打开表单，创建后进入计划，之后可以手动绑定本机路径。[创建接口](../../modules/projects/empty_project.go)按表单操作号派生项目标识，写入与待登记时间同事务提交，断线重发不得覆盖改名、归档或回收结果。
+- [访问记录](../../modules/projects/web/src/useProjectVisits.ts)只在详情、页签和已有计划项实际打开时更新。侧栏展示最近五个非置顶活动项目，不再用未访问项目填充。概览可以继续置顶项目，项目不再可见时按时间顺序选择下一项。
+- [上次查看](../../modules/projects/web/src/ResumeCard.tsx)展示 Git 快照及检查时间。[只读定位](../../modules/projects/resume.go)只核对一个项目、一个计划项和授权的服务计数。任务、里程碑失效时保留项目入口。未安装、拒绝访问和超时不等于没有运行服务。
+- [同步归属](./projects-v2-sync.md#明确排除的内容)沿用现有项目实体和刷新事件。新增的浏览器流水与运行摘要不进入同步和备份。
+
+## 2026-12-30 第六十五批改动
+
+Phase 3 推进 Q11、Q12 和 A17、A20 的项目详情与本机打开方式。Phase 2、Phase 3 均未完成验收。
+
+- [详情导航](../../modules/projects/web/src/DetailNavigation.tsx)按[八个区域](./projects-v2-experience.md#详情区域与可用条件)组织具体页签，兼容既有计划、运行、命令、部署与版本定位。路径尚未确认或模块缺席时解释原因并提供设置和计划入口。各区加载失败保留导航。
+- [资料与设置](../../modules/projects/web/src/ProjectSections.tsx)承接常用链接、笔记、仓库文档、路径与归档回收。切换到资料才加载正文。版本预览和本机服务配置均需用户主动打开。概览只在核对 Git 工作树后查询最近提交，失败与空列表分开展示。
+- [项目概览](../../modules/projects/web/src/ProjectDetail.tsx)移除对部署私有实例列表路由的直接读取及实例类型依赖。实例详情统一从部署页进入。[部署插槽](../../modules/deploy/web/src/NavSection.tsx)仅在完整概览成功后发布已就绪的统计，旧贡献者省略就绪标志时不把缺失统计解释成零实例。
+- [应用选择](../../modules/projects/web/src/ProjectTools.tsx)在焦点恢复时更新候选，提交后才保存可用的编辑器偏好。[本机启动](../../modules/projects/opener.go)按提交时的项目绑定、目标类型、路径归属及宿主程序可用性复核。路径已换绑时拒绝旧详情请求。设备信息与统计按[同步排除规则](./projects-v2-sync.md#明确排除的内容)处理。
+
+## 2026-12-30 第六十六批改动
+
+Phase 3 推进 Q7。[空项目设置](../../modules/projects/web/src/RemoteBinding.tsx)允许在原项目关联远端，保留原计划，关联和克隆独立提交。
+
+- [仓库身份](../../modules/projects/domain/repository/binding.go)在本机解析地址，识别 GitHub 的常用协议及历史仓库标识，保留自建实例非默认端口和仓库路径大小写。仅凭地址无法识别所有 SSH 别名、重定向或镜像。
+- [关联入口](../../modules/projects/bind_remote.go)在同一事务内核对版本、可见性、归档、已有路径和仓库。重复项仅返回已有项目入口，优先未归档项，不合并、改名或搬移计划。同步和备份见[远端身份](./projects-v2-sync.md#空项目的远端身份)。
+- [绑定与克隆](../../modules/projects/clone.go)核对弹窗原版本和仓库身份，落地后再次核对项目版本。旧客户端省略版本时只能从请求到达时开始保护。旧的导入、克隆窗口通过 `remoteApi.sshKeys` 直接请求部署私有路由，仍需将候选列表迁至可选授权能力，并验证缺席、停用和撤权。首次关联不经过该接口。
+
+## 2026-12-30 第六十七批改动
+
+Phase 3 推进 Q10。列表、卡片、分组和返回位置的编码范围见[当前列表实现](./projects-v2-experience.md#当前列表实现)。
+
+- [列表页面](../../modules/projects/web/src/AllProjects.tsx)从模块导航中拆出。[只读投影](../../modules/projects/web/src/projectList.ts)统一组合筛选、排序和按组折叠。实例计数只取授权插槽，未知和零分开处理。项目组目录失效或版本不同步时暂停依赖分组的批量操作。
+- [任务摘要](../../modules/projects/development.go)一次读取每个项目最近更新的进行中任务，不受概览六条上限影响。[项目行](../../modules/projects/web/src/ProjectListRows.tsx)按稳定标识、相邻项及视口偏移恢复位置。筛选、字段宽度与锚点暂按[会话状态](./projects-v2-sync.md#全部项目的会话状态)处理。
+- [批量预览](../../modules/projects/web/src/useProjectBatch.ts)在预览返回与提交前核对最新目标。全部项目和研发概览卸载时废弃原操作范围。仅使用原有执行接口和同步流程。
+
+## 2026-12-30 第六十八批改动
+
+Phase 3 继续推进 Q10 的[命名项目视图](./projects-v2-sync.md#命名项目视图)。本批只进行编码与记录，未执行编译或测试。
+
+- [项目视图规则](../../modules/projects/domain/listview/view.go)限定可携带的条件。[项目持久化与同步](../../modules/projects/list_views.go)通过模块迁移 v16 和偏好集合接入，按稳定身份保存、补登记和恢复。
+- [页面操作](../../modules/projects/web/src/SavedProjectViews.tsx)支持命名保存、另存、主动套用、确认覆盖与删除。实时变化仅刷新目录，旧版本不能直接覆盖，切换视图清除勾选。同步设置页已注明包含和排除范围。
+
+## 2026-12-30 第六十九批改动
+
+Phase 3 继续 Q10 和 Q14。阶段、发布证据、分页与虚拟列表的交互见[当前列表实现](./projects-v2-experience.md#当前列表实现)，数据归属见[阶段与目录同步说明](./projects-v2-sync.md#项目阶段发布回执与目录游标)。
+
+- [阶段规则](../../modules/projects/domain/profile/stage.go)和[项目命令](../../modules/projects/project_stage.go)接入设置页。阶段按项目独立字段同步，暂停保存恢复目标，归档继续走原有预览。
+- [发布摘要](../../modules/projects/list_release.go)只读项目模块计划与本机回执。列表支持按阶段及任一版本的发布记录组合筛选，旧命名视图仍能打开。
+- [目录分页](../../modules/projects/list_pages.go)与[分页读取](../../modules/projects/web/src/projectPages.ts)按代数隔离并发变化。[可见区渲染](../../modules/projects/web/src/ProjectWindow.tsx)保留焦点与批量完整范围。主目录仍需收齐各页才提交给导航，不提供部分清单上的批量操作。
+
+## 2026-12-30 第七十批改动
+
+Phase 3 推进 Q69 与 A17 的仓库刷新。交互见[仓库检查顺序与取消](./projects-v2-experience.md#仓库检查顺序与取消)，数据归属见[仓库刷新与本机状态](./projects-v2-sync.md#仓库刷新与本机状态)。
+
+- [活跃度规则](../../modules/projects/domain/repository/refresh.go)和[检查队列](../../modules/projects/repo_queue.go)供手动单仓、手动全量与后台复用。自动检查关闭时跳过启动巡检。执行写操作后需要重新获取工作区，不合并到操作前已开始的检查。
+- [检查投影与条件更新](../../modules/projects/store_repo_check.go)不读取构建配置与环境变量。检查期间改绑、回收、修改资料或有其他入口先写入新缓存时，旧结果不再写回。
+- [进度流](../../modules/projects/repo_check_http.go)与[页面报告](../../modules/projects/web/src/RepositoryChecks.tsx)接入按仓回执、部分失败、取消和分页回读。手动单仓可在一次响应拿到文件和项目资料，保留旧请求响应格式。
+
+## 2026-12-30 第七十一批改动
+
+Phase 3 继续 A17、Q66、Q69。交互见[首屏与详情分开读取](./projects-v2-experience.md#首屏与详情分开读取)，同步和备份归属见[目录与详情](./projects-v2-sync.md#项目目录与单项详情读取)。
+
+- [轻量查询](../../modules/projects/project_summary.go)与[目录分页](../../modules/projects/list_pages.go)共用目录代数，新增摘要列清单和单项详情入口。未指定视图的旧分页仍提供完整响应。克隆完成回读单项，不再获取整个工作台的配置。
+- [首批入口](../../modules/projects/web/src/ProjectPreview.tsx)先开放最多六个项目，完整清单仍是批量操作的唯一来源。[详情读取](../../modules/projects/web/src/useProjectRecord.ts)按路由独立加载，切换时撤销旧请求，单项写入只回填摘要字段。
+- [扩展区域](../../modules/projects/web/src/DeferredSection.tsx)分开挂载和捕获错误。历史、提交详情和平台状态分别取消，切换搜索条件后不再拼入旧页。
+
+## 2026-12-30 第七十二批改动
+
+Phase 3 继续 Q67。交互见[项目命令与键位作用域](./projects-v2-experience.md#项目命令与键位作用域)，同步与备份见[项目快捷键偏好](./projects-v2-sync.md#项目快捷键偏好)。
+
+- [项目命令](../../modules/projects/web/src/ProjectShortcuts.tsx)沿用宿主面板，补齐项目快切、查找、任务输入、页签导航和列表定位。可在[键位设置](../../modules/projects/web/src/ProjectShortcutSettings.tsx)逐项改键、停用和恢复默认。
+- [键位规则](../../modules/projects/domain/shortcuts/bindings.go)限定动作和单键，项目 v19 迁移与[偏好适配](../../modules/projects/shortcuts.go)按动作登记和恢复，冲突键暂停分派。
+- [任务看板](../../modules/projects/web/src/PlanTab.tsx)支持按目标列、相邻任务确认移动，键盘、触控与拖放共用位置提交和结果提示。
+
+## 2026-12-30 第七十三批改动
+
+Phase 3 推进 Q75、Q68、Q66。交互见[功能预设与窄屏入口](./projects-v2-experience.md#功能预设与窄屏入口)，同步归属见[项目功能预设与单项显示](./projects-v2-sync.md#项目功能预设与单项显示)。
+
+- [功能目录](../../modules/projects/domain/presentation/options.go)定义三档预设与十二个可覆盖入口，[显示设置](../../modules/projects/web/src/ProjectDisplaySettings.tsx)接入页脚和宿主命令。详情、概览、侧栏和快捷键按偏好过滤入口，当前页面与明确深链保留原能力校验。
+- [显示偏好](../../modules/projects/display_options.go)通过 v20 模块迁移和偏好集合按项同步，与键位复用[选项事务与补登记](../../modules/projects/project_options.go)。未配置的用户保持完整显示。
+- [容器测量](../../modules/projects/web/src/useNarrowPanel.ts)支持详情分组选择与列表折叠筛选。手机任务快填增加提交按钮，任务、里程碑和长名称调整窄屏排版。
+
+## 2026-12-30 第七十四批改动
+
+Phase 3 推进 Q64。交互见[研发概览的本机风险提醒](./projects-v2-experience.md#研发概览的本机风险提醒)，同步归属见[本机风险证据与稍后提醒](./projects-v2-sync.md#本机风险证据与稍后提醒)。
+
+- [本地读取](../../modules/projects/development_risks.go)独立于首屏条数限制，汇总逾期任务、逾期及临期里程碑。[连续失败规则](../../modules/projects/domain/attention/risk.go)只消费已有 CI 缓存，按账号和远端绑定隔离。
+- [风险卡片](../../modules/projects/web/src/ProjectRiskCard.tsx)接入仓库和公开部署统计，提供时间、受影响对象、导航与延后一小时。[证据投影](../../modules/projects/web/src/projectRisks.ts)按项目核对来源，条件解除或证据变化时清理旧提醒。
+
+## 2026-12-30 第七十五批改动
+
+Phase 3 继续 Q6、Q8、Q9、Q66 和 A20。交互见[今日截止、里程碑和项目组合](./projects-v2-experience.md#今日截止里程碑和项目组合)，同步归属见[计划浏览与项目组合的同步归属](./projects-v2-sync.md#计划浏览与项目组合的同步归属)。
+
+- [计划查询](../../modules/projects/development_agenda.go)分开读取今日截止、跨项目里程碑与最近计划动态。项目 v21 迁移补本地索引，全天逾期判定与提醒共用工作区自然日边界。
+- [浏览页](../../modules/projects/web/src/ProjectAgenda.tsx)支持跨项目状态筛选、分页、跳转和返回。侧栏与命令面板增加今日截止、里程碑及项目分组入口。
+- [项目组合](../../modules/projects/web/src/ProjectPortfolio.tsx)和最近动态延迟挂载。按同版本归属进入独立的分组视图，不覆盖原列表条件。
+
+## 2026-12-30 第七十六批改动
+
+Phase 3 继续 Q9、Q10。交互见[侧栏查找与批量操作回执](./projects-v2-experience.md#侧栏查找与批量操作回执)，同步归属见[批量归档登记与侧栏状态](./projects-v2-sync.md#批量归档登记与侧栏状态)。
+
+- [项目侧栏](../../modules/projects/web/src/ProjectSidebar.tsx)增加按分区折叠和多词查找。归档与回收站提供独立导航和命令，沿用现有项目列表和回收批次预检。
+- [归档事务](../../modules/projects/batch.go)核对预览数量，复用本机补登记流程。[快进执行](../../modules/projects/extras.go)区分未执行、执行失败和状态待核对。
+- [批量操作](../../modules/projects/web/src/useProjectBatch.ts)在确认前复核冻结范围，列表和概览提供[逐项回执](../../modules/projects/web/src/ProjectBatchReceipt.tsx)，只允许对仍符合原条件的明确失败项重新预览。
+
+## 2026-12-30 第七十七批改动
+
+Phase 3 推进 Q66 和 A06。交互见[任务抽屉与焦点恢复](./projects-v2-experience.md#任务抽屉与焦点恢复)，同步归属见[任务抽屉的草稿与快照](./projects-v2-sync.md#任务抽屉的草稿与快照)。
+
+- [任务抽屉](../../modules/projects/web/src/TaskDrawers.tsx)接入项目计划和全部任务。按项目、任务和草稿版本隔离编辑，支持相邻项导航、切换确认、暂存与恢复。外部公开能力继续使用原有弹窗。
+- [编辑会话](../../modules/projects/web/src/taskSessions.ts)按原可见顺序恢复焦点，复用[目录滚动定位](../../modules/projects/web/src/restorePosition.ts)。删除或筛选移出后优先定位相邻项。
+- [任务快照](../../modules/projects/web/src/useTaskSnapshot.ts)按查询隔离，旧请求可取消。刷新失败保留同范围结果和上次读取时间，失去权限清理表单与旧内容。
+
+## 2026-12-30 第七十八批改动
+
+Phase 3 推进 A17、A20、Q11、Q66 与 Q75。见[可选扩展的故障隔离](./projects-v2-experience.md#可选扩展的故障隔离)和[运行状态归属](./projects-v2-sync.md#可选扩展的运行状态)。
+
+- [导航协议](../../modules/projects/web/src/navigationProtocol.ts)隔离贡献发布、撤回、旧回调、异常计数与循环排序。[插槽宿主](../../modules/projects/web/src/navSections.tsx)按工作区分开挂载和重试。
+- [项目入口](../../modules/projects/web/src/ProjectsModule.tsx)处理旧部署书签和已识别扩展卸载。侧栏图标、页面、详情操作、计划面板与本机卡片独立降级。
+
+## 2026-12-30 第七十九批改动
+
+Phase 4 开始 Q16。见[任务分类与说明模板](./projects-v2-planning.md#任务分类与说明模板)和[任务类型的同步与恢复](./projects-v2-sync.md#任务类型的同步与恢复)。
+
+- [任务类型](../../modules/projects/domain/board/task_type.go)定义八种分类及缺省规则。[迁移 v22](../../modules/projects/store_schema.go)和[计划仓储](../../modules/projects/store_plan.go)接入分类查询、编辑、旧表单及同操作重试。公开能力按可选字段兼容旧请求。
+- [任务编辑器](../../modules/projects/web/src/PlanDialogs.tsx)支持手动追加缺少的说明栏目。[项目看板](../../modules/projects/web/src/PlanTab.tsx)和[全部任务](../../modules/projects/web/src/AllTasksPage.tsx)接入筛选、标记、快速添加和草稿回执。拆解候选可逐项变更类型。
+- [项目同步](../../modules/projects/sync_plan.go)按独立字段合并类型，处理旧端缺省与新端显式回退。快照预览、模块恢复和整机备份共用分类规则。
+
+## 2026-12-30 第八十批改动
+
+Phase 4 推进 Q15。见[需求编辑与拆分](./projects-v2-planning.md#需求编辑与拆分)和[需求与任务关联的同步](./projects-v2-sync.md#需求与任务关联的同步)。
+
+- [需求规则](../../modules/projects/domain/requirement/requirement.go)、[模块迁移 v23](../../modules/projects/requirement_schema.go)和[需求保存](../../modules/projects/requirements.go)加入独立标识、原版本校验、关联历史和待登记回执。
+- [需求区](../../modules/projects/web/src/Requirements.tsx)支持正文、验收结论、检索已有任务、回收和本机加密草稿。[拆分预览](../../modules/projects/web/src/PlanTab.tsx)支持手工与 AI 候选、同名提示、任务类型和逐项续办。任务和关联在同一个项目事务内写入。
+- [计划同步](../../modules/projects/sync_plan.go)及[选择恢复](../../modules/projects/restore_selection.go)保留各任务的关联历史。项目批次、独立回收、永久清理、同步设置说明及整机备份接入需求。
+
+## 2026-12-30 第八十一批改动
+
+Phase 4 推进 Q17。见[一级子任务和检查项](./projects-v2-planning.md#一级子任务和检查项)与[父任务与检查项同步](./projects-v2-sync.md#父任务与检查项同步)。
+
+- [任务明细规则](../../modules/projects/domain/board/work.go)与[任务事务](../../modules/projects/task_work.go)实现同项目一级父级、检查项版本、估算、验收和完成例外。模块迁移 v24 维护明细及父级索引。
+- [编辑器](../../modules/projects/web/src/TaskWorkFields.tsx)、看板及草稿回执接入明细。快捷切换和拖动同样受未完成事项约束。
+- [字段合并](../../modules/projects/sync_fields.go)、[恢复预览](../../modules/projects/domain/recovery/compare.go)和整机恢复处理检查项竞争、已删除项及本机保留的子任务。
+
+## 2026-12-30 第八十二批改动
+
+Phase 4 推进 Q18。见[自定义列与重开](./projects-v2-planning.md#自定义列与重开)及[看板列与任务位置](./projects-v2-sync.md#看板列与任务位置)。
+
+- [列规则](../../modules/projects/domain/board/columns.go)与[模块迁移 v25](../../modules/projects/board_layout.go)保留旧三列，支持新五列、稳定语义、删除预览和重开去向。
+- [列管理](../../modules/projects/web/src/BoardSettings.tsx)、[看板](../../modules/projects/web/src/PlanTab.tsx)和[定位事务](../../modules/projects/task_position.go)按具体列分组、拖动、键盘移动并保留原任务及锚点版本。
+- 项目和任务沿用已有同步身份、冲突处理、刷新事件及恢复路径。列迁移仅登记实际变更的卡片。
+
+## 2026-12-30 第八十三批改动
+
+Phase 4 推进 Q19。见[跨项目依赖与阻塞](./projects-v2-planning.md#跨项目依赖与阻塞)及[任务依赖和人工越过记录](./projects-v2-sync.md#任务依赖和人工越过记录)。
+
+- [依赖判定](../../modules/projects/domain/board/dependencies.go)及[可见关系查询](../../modules/projects/task_dependencies.go)支持跨项目选择、环路判定、阻塞与等待、人工越过和排程候选过滤。需求关联与前置任务复用模块内部的有向关系版本规则。
+- [任务编辑器](../../modules/projects/web/src/TaskDependencies.tsx)、看板、全部任务、拆分采纳及本机草稿接入前置条件。任务详情、位置写入和删除列映射复核推进条件。
+- 依赖和历史随任务同步及备份。离线合并保留失效关系，界面允许解除。Q22 再接入实际排程。
+
+## 2026-12-30 第八十四批改动
+
+Phase 4 推进 Q20。见[迭代与逐项结转](./projects-v2-planning.md#迭代与逐项结转)及[迭代归属与关闭记录](./projects-v2-sync.md#迭代归属与关闭记录)。
+
+- [迭代规则](../../modules/projects/domain/iteration/iteration.go)定义四种周期与逐项去向。[关闭事务](../../modules/projects/iteration_close.go)复核完整成员和后继版本，按需生成唯一后继，原子保存任务归属和关闭清单。
+- [迭代面板](../../modules/projects/web/src/Iterations.tsx)、看板、任务表单和本机草稿接入迭代，里程碑保留独立验收。
+- [模块迁移 v26](../../modules/projects/iteration_schema.go)将迭代接入项目同步、回收、清理、单项恢复和备份，当前归属随任务同步。
+
+## 2026-12-30 第八十五批改动
+
+Phase 4 推进 Q21。见[筛选范围与三种进度](./projects-v2-planning.md#筛选范围与三种进度)和[里程碑权重与任务结束原因](./projects-v2-sync.md#里程碑权重与任务结束原因)。
+
+- [范围计算](../../modules/projects/web/src/progressMetrics.ts)与[进度摘要](../../modules/projects/web/src/PlanProgress.tsx)按筛选范围去重并展示件数、点数、权重、覆盖率与交付验收。里程碑卡片不再因已验收直接显示任务完成 100%。
+- [结束原因与权重规则](../../modules/projects/domain/board/outcome.go)和[模块迁移 v27](../../modules/projects/store_schema.go)接入编辑、拖动重开、草稿、字段合并和恢复。全部任务页与开发概览使用全项目有效任务视图。
+- 取消项保留在看板，不计作交付，不解除后继依赖。迭代和需求按各自范围展示有效任务数。
+
+## 2026-12-30 第八十六批改动
+
+Phase 4 推进 Q22。见[加入今日与提前释放](./projects-v2-planning.md#加入今日与提前释放)、[协议边界](./projects-v2-domain.md#项目任务与执行时间块的边界)和[同步归属](./projects-v2-sync.md#任务排程与时间块归属)。
+
+- [任务约束](../../modules/projects/domain/board/timing.go)接入编辑、草稿和同步。个人待办转入按稳定来源去重，来源丢失或内容冲突时保留待办。
+- [看板入口](../../modules/projects/web/src/TodayPlan.tsx)和[项目适配器](../../modules/projects/today.go)支持手动选时、主动开启自动建议、调整多块、核对剩余分钟和重开后重新安排。
+- [日程规划](../../modules/schedule/domain/reference_day.go)、[批量确认](../../modules/schedule/reference_batch.go)和[未来占用释放](../../modules/schedule/reference_release.go)接入授权、版本复核、时间块登记和刷新。日程 v4 只新增索引。
+
+## 2026-12-30 第八十七批改动
+
+Phase 4 推进 Q23。见[任务内的研发关联](./projects-v2-planning.md#任务内的研发关联)、[任务工作区操作](./projects-v2-development.md#任务工作区操作)和[同步归属](./projects-v2-sync.md#任务研发引用与本机工作树)。
+
+- [任务抽屉](../../modules/projects/web/src/TaskDevelopment.tsx)支持手工记录与主动获取提交、评审和 CI 候选。验收结果单独填写。
+- [工作区](../../modules/projects/task_workspace.go)提供已有分支和工作树选择、创建分支及独立工作树、打开本机编辑器。创建与任务保存分开确认。
+- [研发引用](../../modules/projects/domain/board/development.go)接入任务编辑、草稿回执、离线逐目标合并和恢复。未新增模块依赖或表。
+
+## 2026-12-30 第八十八批改动
+
+Phase 4 推进 Q24。见[交付请求](./projects-v2-planning.md#核实提交中的交付请求)、[本机核验范围](./projects-v2-development.md#本机目标分支的核验范围)和[同步归属](./projects-v2-sync.md#已采纳的交付请求与任务曾用号)。
+
+- [看板核实入口](../../modules/projects/web/src/TaskDelivery.tsx)只提供已关联且未处理的完整提交。[核验适配器](../../modules/projects/task_delivery.go)在预览与确认时重新读取本机默认分支、原始提交和任务快照。
+- [交付规则](../../modules/projects/domain/board/delivery.go)区分待验证和关闭请求。用户确认后复用任务工作流、未完成项保护、依赖判定与同步登记。
+- [任务编号](../../modules/projects/task_numbers.go)保留离线碰撞后的旧号，扫描跳过歧义关联。新单项清理凭证记录已用号，项目模块 v28 增加查询索引。
+
+## 2026-12-30 第八十九批改动
+
+Phase 4 推进 Q25。见[字段选择](./projects-v2-planning.md#按字段核对远端议题)、[平台边界](./projects-v2-development.md#议题写回边界)与[同步归属](./projects-v2-sync.md#议题绑定和共同版本)。
+
+- [议题值对象](../../modules/projects/domain/issue/exchange.go)按标题、正文、标签和状态比较双方变化。任务稳定键沿用既有导入规则，旧来源行只供核对。
+- [交换入口](../../modules/projects/collab_exchange.go)固定账号重读、最小字段更新并核对回执。任务保存与原有看板规则和同步登记共用事务。
+- [协作页](../../modules/projects/web/src/IssueExchange.tsx)支持核对已导入任务、本机加密保存方向及重连后重新确认。项目同步设置说明已更新。
+
+## 2026-12-30 第九十批改动
+
+Phase 4 推进 Q26。见[甘特图规则](./projects-v2-planning.md#任务计划区间与甘特图)与[同步归属](./projects-v2-sync.md#甘特图日期与顺延批准)。
+
+- [计划领域](../../modules/projects/domain/board/span.go)按自然日处理范围和依赖顺延。任务计划与执行约束、截止提醒独立。
+- [项目接口](../../modules/projects/timeline.go)按项目或有效项目组读取快照。确认时重算提案，批量写入日期与出站标记，沿用项目刷新。
+- [计划页面](../../modules/projects/web/src/PlanTimeline.tsx)支持桌面拖动、手机日期输入、里程碑、前置关系、冲突提示及逐项查看顺延前后的日期。
+
+## 2026-12-30 第九十一批改动
+
+Phase 5 推进 Q27、Q29。见[局部暂存和丢弃恢复](./projects-v2-development.md#局部暂存和丢弃恢复)和[同步归属](./projects-v2-sync.md#git-局部修改与丢弃恢复)。
+
+- [仓库执行锁](../../modules/projects/git_guard.go)覆盖日常写入、任务工作树、协作检出、发布和批量拉取。同一公共目录的多个工作树串行，获得执行权后再核对绑定。
+- [补丁选择](../../modules/projects/domain/repository/patch.go)与[索引写入](../../modules/projects/git_partial.go)支持按块、行双向操作。[变更页](../../modules/projects/web/src/PartialStage.tsx)显示最终补丁再确认。
+- [丢弃与恢复](../../modules/projects/git_discard.go)核对真实状态，保留本机原件。设置页列出排除范围。
+
+## 2026-12-30 第九十二批改动
+
+Phase 5 继续推进 Q27、Q29。见[按对象核对和恢复储藏](./projects-v2-development.md#按对象核对和恢复储藏)及[同步归属](./projects-v2-sync.md#本机储藏与恢复分支)。
+
+- [储藏处理](../../modules/projects/git_stash.go)按对象号与序号预检，区分应用和删除，支持恢复暂存状态和从储藏原始提交新建分支。切换前自动储藏有唯一标记，切换不成功可按对象查找。
+- [储藏复核](../../modules/projects/web/src/StashReview.tsx)展示来源、目标、影响统计和操作后果。变更页和分支页提供刷新与恢复指引。
+
+## 2026-12-30 第九十三批改动
+
+Phase 5 继续推进 Q27、Q29。见[提交、重置和历史找回](./projects-v2-development.md#提交重置和历史找回)与[同步归属](./projects-v2-sync.md#历史预览和恢复引用)。
+
+- [历史操作规则](../../modules/projects/domain/repository/history.go)定义各模式的保护范围。[Git 适配](../../modules/projects/git_history.go)将项目、当前分支、索引、目标、远端跟踪引用与批准绑定，重写前保留旧提交和必要的原暂存文件。
+- [本机恢复查询](../../modules/projects/git_reflog.go)展示恢复点、当前历史和 HEAD 日志。[变更页](../../modules/projects/web/src/HistoryReview.tsx)支持复核普通提交、Amend、三种重置范围和创建恢复分支，旧提交入口不再接受无预览请求。
+- 无新增持久化设置或同步实体，设置页列出本机排除项。
+
+## 2026-12-30 第九十四批改动
+
+Phase 5 继续推进 Q27、Q29。见[合并、变基和单提交操作](./projects-v2-development.md#合并变基和单提交操作)及[同步边界](./projects-v2-sync.md#本机-git-序列操作)。
+
+- [序列规则](../../modules/projects/domain/repository/sequence.go)约束启动、继续、中止、跳过和主线选择。[状态读取](../../modules/projects/git_sequence_state.go)从工作树实际标记重建进度，区分未合并项和已暂存的处理结果。
+- [Git 适配](../../modules/projects/git_sequence.go)提供四类操作的预览、独立确认、恢复点、跳过或中止前的双版本文件保护，并在命令结束后重读状态。原「本机恢复列表」补充文件版本来源。
+- [变更页](../../modules/projects/web/src/SequencePanel.tsx)新增分支与提交选择、路径交集提示、实际冲突定位和下一步可用动作。冲突文件按 Git 组合差异显示，避免误报为空。
+
+## 2026-12-30 第九十五批改动
+
+Phase 5 推进 Q28。见[本机工作树管理](./projects-v2-development.md#本机工作树管理)和[同步与备份边界](./projects-v2-sync.md#本机工作树管理)。
+
+- [清单](../../modules/projects/worktree_catalog.go)复用任务工作区读取，标明主目录、项目绑定、任务、修改、端口和进程。[移除规则](../../modules/projects/domain/repository/worktree.go)汇总全部阻断原因。
+- [操作入口](../../modules/projects/worktree_actions.go)支持创建、检出空闲分支、打开编辑器、调整本机端口、预览运行和非强制移除。执行前重新取得仓库锁并复核选择。
+- [分支页](../../modules/projects/web/src/WorktreesPanel.tsx)按需展开，脚本复用项目命令运行和停止入口，运行记录标明实际工作树。没有新增跨模块依赖和持久化同步实体。
+
+## 2026-12-30 第九十六批改动
+
+Phase 5 开始 Q30，先覆盖已有批量快进拉取。见[批量快进](./projects-v2-development.md#批量快进)和[本机调度边界](./projects-v2-sync.md#批量快进)。
+
+- [逐仓预览](../../modules/projects/batch_pull.go)核对实际工作树、上游、提交和可达性。网络抓取后再次核对项目、分支和提交，只合入确认过的完整提交。
+- [本机队列](../../modules/projects/web/src/pullQueue.ts)按公共仓库分组，最多并发三个仓库。已发送请求保留各自结果，停止排队后跳过尚未发送项。
+- [项目列表和概览回执](../../modules/projects/web/src/ProjectBatchReceipt.tsx)支持逐仓勾选、显示运行目标、取消未开始项及仅对明确失败项重新预览。归档保持原有整批事务。
+
+## 2026-12-30 第九十七批改动
+
+Phase 5 继续 Q30。见[多仓库操作](./projects-v2-development.md#多仓库操作)及[同步边界](./projects-v2-sync.md#多仓库操作)。
+
+- [逐仓预检](../../modules/projects/batch_repository.go)和[执行](../../modules/projects/batch_repository_execute.go)支持抓取、推送、切换、测试、构建、打开。推送前后核对实际远端提交。
+- [本机票据](../../modules/projects/batch_repository_receipt.go)按项目与入口一次认领，超时只查询回执。测试和构建沿用命令页运行入口。
+- [项目列表](../../modules/projects/web/src/RepoBatchPanel.tsx)按组或勾选范围预览，支持逐项改选、停止排队、待核对与失败重试。快进和其他动作共用分组并发限制。
+
+## 2026-12-30 第九十八批改动
+
+Phase 5 推进 Q31。见[提交源码浏览](./projects-v2-development.md#提交源码浏览)和[同步边界](./projects-v2-sync.md#提交源码浏览)。
+
+- [源码读取](../../modules/projects/source.go)按完整提交和项目版本限定范围。[提交页](../../modules/projects/web/src/SourceBrowser.tsx)支持逐层浏览、文本分页、文件历史、逐行来源和提交详情。
+- [编辑器定位](../../modules/projects/opener.go)及[可选深读](../../modules/codelab/project_reader.go)复核工作树文件。深读使用版本化公开能力，双方各自定义消息，项目不读取源码阅读的数据。
+- [宿主权限](../../internal/apphost/capgate.go)覆盖源码浏览和多仓库操作。批量快进分离至单独的受限路由，旧版客户端需刷新，批量归档协议保持不变。
+
+## 2026-12-30 第九十九批改动
+
+Phase 5 推进 Q32。见[多来源比较](./projects-v2-development.md#多来源比较)和[本机数据归属](./projects-v2-sync.md#多来源比较)。
+
+- [端点及方向](../../modules/projects/domain/repository/compare.go)支持提交、分支、标签、索引和工作树。[比较清单](../../modules/projects/compare.go)按项目及版本核对所选路径。
+- [文件读取](../../modules/projects/compare_content.go)限制图片尺寸、大文件与差异输出，禁止把截断结果用于完整补丁。源码页支持图片及大文件按需加载。
+- [比较页](../../modules/projects/web/src/CompareBrowser.tsx)提供统一与双栏差异、图片并排与透明叠加，行号定位复核当前磁盘内容。
+
+## 2026-12-30 第一百批改动
+
+Phase 5 推进 Q33 的已有请求写入。见[评审写入](./projects-v2-development.md#评审写入)和[同步归属](./projects-v2-sync.md#评审写入)。
+
+- [评审规则](../../modules/projects/domain/repository/review.go)区分评论、批准、合并、关闭，拒绝过期来源、本人批准、草稿批准与合并、可合并状态不明的写入。
+- [平台适配](../../modules/projects/collab_review_platform.go)接入 GitHub、GitLab、Gitea。[执行入口](../../modules/projects/collab_review.go)固定认证账号、仓库与双侧版本，单次确认后允许只读查询回执。旧按编号关闭入口返回 410。
+- [协作页](../../modules/projects/web/src/ReviewActions.tsx)展示正文和目标，保留当前窗口的草稿，提示版本变化、平台拒绝和结果不明。
+
+## 2026-12-30 第一百零一批改动
+
+Phase 5 继续推进 Q33。见[创建合并请求](./projects-v2-development.md#创建合并请求)与[建单草稿归属](./projects-v2-sync.md#建单草稿)。
+
+- [分支和标题规则](../../modules/projects/domain/repository/proposal.go)限制同仓库分支，拒绝无效输入和不支持的远端草稿。三个平台分别声明建单与远端草稿能力。
+- [平台建单](../../modules/projects/collab_proposal.go)使用评审账号核验、双侧提交预览、一次性确认、回读和只读回执查询。创建中发生推送或平台返回不一致时提示人工核对。
+- [建单窗口](../../modules/projects/web/src/ProposalDialog.tsx)提供分页分支提示、手动填写、平台链接、远端草稿和实际外发预览。[本机草稿](../../modules/projects/web/src/proposalDrafts.ts)按工作区、项目和仓库来源隔离，独立加密，不自动外发。
+
+## 2026-12-30 第一百零二批改动
+
+Phase 5 继续推进 Q33。见[行内审查与检查](./projects-v2-development.md#行内审查与检查)及[本机数据归属](./projects-v2-sync.md#行内审查与检查)。
+
+- [定位规则](../../modules/projects/domain/repository/review_line.go)复用统一差异块解析，分离上下文候选和单次批准。版本、路径、左右侧、行号和上下文均匹配才能写入。
+- [差异读取](../../modules/projects/collab_review_diff.go)与[平台写入](../../modules/projects/collab_review_inline.go)适配 GitHub、GitLab、Gitea，拒绝不完整差异、过期坐标和无法排除 Gitea 待发评论的操作。
+- [检查和保护摘要](../../modules/projects/collab_review_policy.go)按平台读取可见规则，并纳入批准和合并摘要。[协作窗口](../../modules/projects/web/src/ReviewContext.tsx)提供差异选行、规则详情、过期提示和上下文候选。
+
+## 2026-12-30 第一百零三批改动
+
+Phase 6 开始推进 Q34。见[开发环境检查与虚拟环境](./projects-v2-development.md#开发环境检查与虚拟环境)及[本机数据归属](./projects-v2-sync.md#开发环境检查与虚拟环境)。
+
+- [工具需求规则](../../modules/projects/domain/script/environment.go)与[依赖清单](../../modules/projects/environment_files.go)区分最低版本、推荐工具链、待审脚本和无法核对的输入。
+- [检查入口](../../modules/projects/environment.go)按需读取工具版本、服务计数和端口状态。[虚拟环境创建](../../modules/projects/environment_venv.go)使用单次确认，不覆盖已有目录。
+- [命令页环境窗口](../../modules/projects/web/src/EnvironmentCheck.tsx)提供手动检查、官方来源、创建预览及复检。两个接口均纳入项目命令能力。
+
+## 2026-12-30 第一百零四批改动
+
+Phase 6 推进 Q35。见[可复用运行配置](./projects-v2-development.md#可复用运行配置)和[运行配置独立版本](./projects-v2-sync.md#运行配置独立版本)。
+
+- [配置规则](../../modules/projects/domain/script/profile.go)与[独立版本仓储](../../modules/projects/store_run_profiles.go)支持多端分支、移除与恢复。[模块迁移 v29](../../modules/projects/run_profile_schema.go)接入出站、快照、回收、清理及恢复。
+- [预检和单次批准](../../modules/projects/run_profiles.go)核对版本、目录、程序、变量与前置条件。[执行器](../../modules/projects/scripts.go)接入短任务超时、退出码和输出统计。
+- [配置编辑器](../../modules/projects/web/src/RunProfiles.tsx)支持草稿、分支核对、恢复、预览运行和常驻服务交接。原自定义命令继续保留。
+
+## 2026-12-30 第一百零五批改动
+
+Phase 6 推进 Q36、Q37 的短任务部分。见[短任务工作流与续办](./projects-v2-development.md#短任务工作流与续办)和[工作流独立版本](./projects-v2-sync.md#工作流独立版本)。
+
+- [依赖规则](../../modules/projects/domain/script/workflow.go)与[设备预检](../../modules/projects/workflow_plan.go)验证同组引用、端口、独占产物、步骤依赖和续办条件。
+- [执行器](../../modules/projects/workflow_runner.go)接入限流、跳过失败链、遇错停止、幂等退避、取消和本机检查点。[项目命令页](../../modules/projects/web/src/TaskFlows.tsx)支持编辑、分支核对、执行预览、运行记录与续办。
+- [模块迁移 v30](../../modules/projects/workflow_schema.go)增加工作流定义及设备检查点，定义纳入同步、快照、整机恢复与回收清理。补齐运行配置和工作流本机出站登记中断后的启动恢复。
+
+## 2026-12-30 第一百零六批改动
+
+Phase 6 推进 Q36、Q37 的[工作流服务步骤](./projects-v2-development.md#工作流服务步骤)。
+
+- [本机服务能力](../../modules/localsvc/workflow_process.go)核对已登记的项目进程、版本和实例，返回启动或复用回执。停止权只对本次创建的进程有效，健康检查同时核对进程组和本机 TCP 连接。
+- [项目消费端](../../modules/projects/workflow_service.go)接入单次批准、上游就绪复查和逆序收尾。原有服务、重新接管和被替换的实例不取得停止权。清理失败单独显示。
+- [工作流界面](../../modules/projects/web/src/TaskFlows.tsx)新增就绪超时、收尾选择、启动范围与执行结果。[服务步骤的同步归属](./projects-v2-sync.md#服务步骤的同步归属)区分便携策略和设备回执。
+
+## 2026-12-30 第一百零七批改动
+
+- Q38 接入[变量优先级与显式空值](../../modules/projects/domain/script/variables.go)、[本机加密覆盖与工作树核对](../../modules/projects/profile_inputs.go)和[运行范围对照](../../modules/projects/profile_runtime.go)。项目迁移 v31 独立保存本机密文。运行配置只同步名称与引用关系。
+- [输入弹窗](../../modules/projects/web/src/ProfileInputs.tsx)支持切换已登记工作树、保存和撤销覆盖、补齐临时输入、查看来源及遮蔽状态。[工作流](../../modules/projects/web/src/TaskFlows.tsx)按短任务步骤选择输入，预览、确认、排队和重试重算范围，续办不恢复临时值。常驻服务仍由所有者管理。
+
+## 2026-12-30 第一百零八批改动
+
+- Q39 新增[底部控制台](../../modules/projects/web/src/ProjectConsole.tsx)，接入概览、命令页、分支工作树、运行配置和工作流。提供运行、日志、测试、构建、问题、终端六页，按任务保留脱敏日志、搜索及暂停跟随状态。取消读取与停止进程分离。
+- [设备日志投影](../../modules/projects/script_console.go)按完整行过滤和限长，记录失效、路径变化或目录不符时拒绝定位。[重新运行](../../modules/projects/web/src/ConsoleReplay.tsx)要求按命令类型重新审核，终端每次请求独立票据。所有新增状态只在本机内存保留。
+
+## 2026-12-30 第一百零九批改动
+
+- Q40 接入[项目内发布中心](../../modules/projects/web/src/ReleaseCenter.tsx)和[独立计划查询与保存](../../modules/projects/release_center.go)。断开部署或本机 Git 后可查看项目的版本、提交、目标、说明与回执。部署摘要只取宿主插槽，不把项目计划当作运行版本。
+- 保存和执行分开，复用完整提交、目标与发布选项核对和原有出站登记。v32 追加本机核实时间，未决平台请求不更新该时间。同步与备份只携带原有计划。
+- 存量整改范围包括项目端 `api.ts` 对 `/api/deploy/ssh-keys` 的直接访问，需改为由宿主装配的授权能力。发布中心不使用此接口。
+
+## 2026-12-30 第一百一十批改动
+
+- Q41 从[发布中心](../../modules/projects/web/src/ReleaseCenter.tsx)按目标与完整提交定位 [CI 运行](../../modules/projects/web/src/CITab.tsx)，接入分页、失败阶段、[作业比较与产物](../../modules/projects/web/src/CIRunEvidence.tsx)。GitHub、GitLab、Gitea 按当前适配能力展示操作、限制和平台入口。
+- [远端操作](../../modules/projects/ci_action.go)改为预览和一次性确认，核对仓库、账号和运行尝试。旧版直接执行入口停用。作业日志在服务端限量脱敏，产物由平台提供。远端状态与本机确认不进入同步和备份。
+
+## 2026-12-30 第一百一十一批改动
+
+- Q42 在[项目 CI、提交和推送确认框](../../modules/projects/web/src/LocalCICheck.tsx)接入按次授权的本机短脚本。可预览命令、停止进程、查看日志和复核结果，不修改 Git 钩子。
+- [执行与授权](../../modules/projects/local_ci.go)绑定项目、脚本、用途、[工作树内容](../../modules/projects/local_ci_tree.go)和实际 Git 目标。提交与推送写入前重新核对，推送固定到确认的单一上游和完整提交。脚本定义沿用项目同步，检查与批准仅存本机。
+
+## 2026-12-30 第一百一十二批改动
+
+- Q43 在既有版本计划、同提交标签复用与分步续办基础上补齐[指定范围生成说明](../../modules/projects/release_changes.go)、[任务候选和显式采纳](../../modules/projects/web/src/ReleaseRange.tsx)。切换目标后保留编辑内容，重新确认后才可提交。默认范围与自选范围使用同一读取边界。
+- [版本输入](../../modules/projects/web/src/releaseIntent.ts)增加预发布编号递增、构建元数据保留、数字前导零与标签限制。选中的任务编号作为说明文本随已确认计划同步和备份，临时范围、预览和候选不跨端传递。
+
+## 2026-12-30 第一百一十三批改动
+
+- Q44 在[项目部署页和实例列表](../../modules/deploy/web/src/pages/DeploymentsPage.tsx)接入[环境管理和分配](../../modules/deploy/web/src/components/DeploymentEnvironments.tsx)。旧实例未分配，自定义环境显式选风险，更名不改变风险。未分配、引用失效、预发和生产目标要求在发布控制台确认，批量操作保留整批。
+- [部署仓储](../../modules/deploy/store/environments.go)使用部署迁移 v5。环境与远端实例经现有 projects 分区[独立同步](../../modules/deploy/store/environment_sync.go)，恢复时一并保护和写入。本机实例分配留在本机。
+
+## 2026-12-30 第一百一十四批改动
+
+- Q45 在原有按目标平台构建和显式复用之上补[整批核对](../../modules/deploy/deployer/artifact_plan.go)、跨构建与传输的占用、工作目录提交和构建输入摘要。失败时不自动换包。实际版本的内容摘要通过既有远端实例通道同步和备份，归档文件仍留在本机。
+- [归档清理](../../modules/deploy/store/artifacts.go)统一手动和自动保护规则。[本机产物库](../../modules/deploy/web/src/components/ArtifactLibrary.tsx)显示摘要、历史引用、预计释放空间和保护原因，远端清理额外保留切换前目录。仅在部署迁移 v6 追加字段与索引。
+
+## 2026-12-30 第一百一十五批改动
+
+- Q46 在[授权领域规则](../../modules/deploy/domain/delivery/authorization.go)区分 L1 分步、默认 L2 辅助和 L3 条件自动。后台与实时入口共用[一次性计划确认](../../modules/deploy/tasks/review.go)，在受理和取得实例锁后分别核对目标。预览和同步无执行副作用。
+- [交付控制台](../../modules/deploy/web/src/components/DeliveryReview.tsx)显示实际主机、环境风险、版本、计划动作和目标顺序。按次确认保留五分钟，关闭、超时或重启后重新预览。回执仍可在丢失确认响应时按原号核对。
+
+## 2026-12-30 第一百一十六批改动
+
+- Q47 [批次规划](../../modules/deploy/domain/delivery/rollout.go)供预览和执行共用。串行逐台发布，滚动默认一台，有限并行默认四台。金丝雀须在当前选择中单独指定一台并至少观察五秒，不承诺按流量分配。
+- [批次调度](../../modules/deploy/tasks/waves.go)等待同批全部返回，首个失败或待核实阻断后续批次。开启观察时，逐台核对当前指向与健康信号。批量面板展示计划、观察、未开始及待核实目标。
+
+## 2026-12-30 第一百一十七批改动
+
+- Q48 [预检](../../modules/deploy/tasks/preflight.go)区分硬阻断、需人工确认的警告和普通提示。控制台列出执行设备、目标、可追溯的提交、配置变更计数、依赖和恢复条件。HTTP 与实时确认均校验警告确认。
+- [执行目标](../../modules/deploy/deployer/confirmation.go)绑定实例执行参数及跳板路线。新构建复核本机来源，已有包复核提交和内容，授权与预检摘要只在内存中使用。
+
+## 2026-12-30 第一百一十八批改动
+
+- Q49 [代理恢复](../../modules/deploy/caddy/recovery.go)在受限目录保存原站点、原主配置和候选文件，重载成功后继续保留到发布探活与代码指向核对结束。替换或恢复前比对目标内容，外部变更或恢复失败保留现场。
+- [发布执行器](../../modules/deploy/deployer/deployer.go)在代理恢复后按原有条件回切代码、重启和二次探活。失败流水仍保留，缺乏入口、共享配置或服务恢复证据时保持待核实。探活失败停止复制原始地址、远端错误正文及应用日志。
+
+## 2026-12-30 第一百一十九批改动
+
+- Q50 [配置历史](../../modules/deploy/store/configuration_history.go)随成功回执保留本机加密快照。[发布控制台](../../modules/deploy/web/src/components/ConfigurationHistory.tsx)区分实例草稿、最近成功记录和分页历史，对照变量与文件时隐藏值。确认后只复制实例变量与内联文件，另行预览发布。
+- [目标文件恢复](../../modules/deploy/deployer/configuration_checkpoint.go)记录写入前的现场，区分首写、原有空文件与受保护路径。失败时先核对整组文件，外部改动或指向不明时保留现场。钩子和容器激活不再转发原始命令输出。
+
+## 2026-12-30 第一百二十批改动
+
+- Q51 [项目运行概览](../../modules/deploy/web/src/components/ProjectHealth.tsx)按项目展示可达性、探活、运行状态、版本指向、主机资源、最近部署及过去 24 小时的本机失败和待核实记录。支持按异常筛选、定位实例和手动检查单个目标。
+- [运行观察](../../modules/deploy/domain/delivery/inspection.go)按开始时间处理乱序，分别计算运行状态和探活时效。[部署仓储](../../modules/deploy/store/inspections.go)条件写入本机状态，按配置版本隔离采样。导航插槽扩展停止与未知计数，过期不推断停服。
+
+## 2026-12-30 第一百二十一批改动
+
+- Q52 [有限恢复决策](../../modules/deploy/domain/delivery/recovery.go)以执行设备的限时许可为上限，要求连续两轮定时故障证据。维护、离线、版本漂移和正常停服均阻断启动，手动控制先撤权。
+- [巡检调度与复核](../../modules/deploy/recovery_runner.go)共用发布受理、执行和恢复窗口。项目只经版本化能力提供是否允许自动动作。[运行概览](../../modules/deploy/web/src/components/RecoveryDialog.tsx)提供限时授权、维护与撤销，旧批量恢复保持关闭。
+
+## 2026-12-30 第一百二十二批改动
+
+- Q53 [目标机占用和回执](../../modules/deploy/targetguard/guard.go)按稳定实例标识串行处理远端写入。同号交付在首次修改前登记，发布、配置同步、回滚和有限恢复共用目标占用。
+- [回执核对](../../modules/deploy/web/src/components/DeliveryReceiptLookup.tsx)可按原任务号查询本机或指定远端实例。沿用既有便携部署分区，补充[双库元数据往返场景](../../modules/deploy/store/portable_delivery_test.go)及同步设置说明。
+
+## 2026-12-30 第一百二十三批改动
+
+- Q54 的[项目与任务会话](../../modules/projects/web/src/ProjectAssistant.tsx)接入[来源读取与回答复核](../../modules/projects/ai_assistant.go)。项目、任务和主笔记可分别选用，版本、引用和可展开的实际资料由服务端提供。每轮单独授权，历史只在打开的面板中展示。
+- Q55 的[项目 AI 限制](../../modules/projects/ai_policy.go)接入既有生成入口、项目工具、检索和反向引用。项目迁移 v33 与字段同步记录规则，笔记所有者按祖先权限回答，设备只在内存保留本次运行的有限操作记录。
+
+## 2026-12-30 第一百二十四批改动
+
+- Q56、Q57 的[手工交接](../../modules/projects/web/src/TaskHandoff.tsx)从已保存任务选择同仓库工作树，支持功能、修复与只读审阅模板。用户可编辑简报并单独选择起始提交根目录的 AGENTS.md，下载前重读版本和核对脱敏内容。
+- [回报核对](../../modules/projects/ai_handoff.go)按任务、起始提交、实际工作树和可达提交核对 JSON。代理报告与本机已提交差异分开列出，勾选只添加到待保存的研发关联。Q58 接入只读展示、人工草稿、本机调用记录和停止入口，不提供外部控制或无人值守授权。
+
+## 2026-12-30 第一百二十五批改动
+
+- Q59 的[共享资料](../../modules/projects/knowledge.go)采用项目内逐笔记版本，支持添加、原子重选和解除。主树与多项目资料共用稳定标识，宿主按两端当前授权实时反查。笔记提供七种模板，项目端仅提交标题、目录版本和操作标识。
+- Q60 的[采纳流程](../../modules/notes/decision.go)由笔记编辑器发起。保存草稿后人工确认七个章节，可选择同目录旧结论。每次采纳新建确定性标识的独立笔记，并记录手动修订，保留原草稿和旧结论。
+
+## 2026-12-30 第一百二十六批改动
+
+- Q61、Q62 在[项目资料页](../../modules/projects/web/src/ProjectActivity.tsx)按当前项目、有效组或全部可见项目检索任务、需求、资料、任务提交、议题关联、评审关联、本机工作流和发布计划。来源独立分页、限时及重试。空查询按时间浏览，可按当地自然日限定各来源的分页范围，按来源、项目与事件标识去重，发布计划缺少发生时间，只参与检索。
+- [笔记检索](../../modules/notes/knowledge_query.go)只返回授权命中的标识、标题及更新时间。主树继承权限，共享资料限本页。项目重新核对范围后才响应。页面切换、停用或刷新时撤销旧结果。
+
+## 2026-12-30 第一百二十七批改动
+
+- Q63、Q65 的[规则复盘](../../modules/projects/reports.go)支持日、周、月、迭代与指定区间，区分期间交付和生成时仍在跟进的任务。用户可以编辑下一步及反思、下载 Markdown，确认后通过笔记能力新建主树下的报告。沿用项目已有 WeeklyReporter 插槽的创建和完成口径。
+- Q64 在[本地风险投影](../../modules/projects/development_risks.go)增加临期且前置未完成、阻塞或等待七天未更新两类证据。沿用本机提醒与自动解除，不产生计划写入。
+
+## 2026-12-30 第一百二十八批改动
+
+Phase 8 继续推进 Q61、Q62、Q65。
+
+- [项目检索](../../modules/projects/activity.go)和[来源游标](../../modules/projects/activity_cursor.go)以原始时间精度及稳定标识翻页。同一项目内重复关联的提交只取一条。模块迁移 v35 追加查询索引。
+- [笔记检索](../../modules/notes/knowledge_query.go)按请求目录向上确认祖先，再向下展开已授权的主树。共享页不向子页扩权。项目端使用本地定义的 v2 消息，不读取笔记表。
+- [检索与时间线](../../modules/projects/web/src/ProjectActivity.tsx)为每个来源分别保存翻页位置，回退和重试重新读取权限。需求直接展开对应条目，提交、工作流及发布计划可定位到具体记录。工作流详情只返回名称、状态、时间和步骤状态计数。
+
+## 2026-12-30 第一百二十九批改动
+
+Phase 8 继续推进 Q63、Q65。
+
+- [版本范围](../../modules/projects/report_release.go)区分单提交和两计划区间，核对项目、目标、祖先及完整历史，再以任务已确认关联解析当前需求。Git 读取在数据库事务之外，生成正文时重新核对计划。
+- [本机来源](../../modules/projects/report_sources.go)提供 CI 样本、发布回执、工作流和资料索引。[复盘界面](../../modules/projects/web/src/ProjectReport.tsx)通过既有宿主插槽查看部署摘要，并按范围隔离人工填写的版本、故障和归档记录。保存前只重算正文并核对主笔记。
+- [同步与备份归属](./projects-v2-sync.md#翻页位置与复盘核对区)区分便携正文、本机证据和临时输入。未新建同步实体。
+
+## 2026-12-30 第一百三十批改动
+
+Phase 8 继续推进 Q54、Q55、Q58、Q61。
+
+- [项目助手选材](../../modules/projects/web/src/AssistantMaterials.tsx)接入项目范围的标题检索和独立翻页。候选仅在当前会话中显示，每轮最多选三篇，顺序与回答中的引用一致。
+- [项目侧适配器](../../modules/projects/ai_materials.go)从自己的资料引用计算授权根。[笔记侧能力](../../modules/notes/knowledge_selection.go)在同一快照中核对所有页面及其祖先。单页授权不扩展到子树，任一记录失效都拒绝整组。
+- 含笔记的问答在实际发往模型前增加来源复核。停止或回答期间来源变化时丢弃结果。原有主笔记、项目及任务入口保留。
+
+## 2026-12-30 第一百三十一批改动
+
+Phase 8 继续推进 Q63、Q65。
+
+- [复盘润色](../../modules/projects/ai_polish.go)复用项目授权、预览、一次性确认和取消机制。[人工核对](../../modules/projects/web/src/ReportPolish.tsx)只提交选定的人工反思或下一步。用户可对照原文后决定是否替换，替换后需重新确认笔记写入。
+- [同步归属](./projects-v2-sync.md#助手资料与复盘润色)区分助手临时材料和人工保存的最终版本。未改动业务表、同步实体或备份格式。
+
+## 2026-12-30 第一百三十二批改动
+
+Phase 8 继续推进 Q60。
+
+- [项目侧选择任务](../../modules/projects/web/src/DecisionTaskPicker.tsx)复用项目任务时间线，支持按编号检索、翻页与移除。新建草稿时核对选中版本，[笔记领域](../../modules/notes/domain/knowledge/tasks.go)仅向正文加入标准弱引用。
+- [任务授权](../../modules/projects/decision_tasks.go)与[人工采纳](../../modules/notes/decision_tasks.go)通过版本化本机能力连接。已保存的草稿与采纳页可核对并打开任务。旧编号、普通链接仍需手工确认。已记录[同步和备份归属](./projects-v2-sync.md#架构决策的任务引用)。
+
+## 2026-12-30 第一百三十三至一百三十四批改动
+
+Phase 8 继续推进 Q61、Q62、Q63。
+
+- [发布回执检索](../../modules/projects/activity_receipts.go)与发布中心共用计划身份、目标和同版本冲突判定。回执在项目、组及全部可见项目范围按本机核实时刻排序，支持跳转到计划。复盘采用相同的状态解释，平台尚未确认时明确指出核实的是远端标签。
+- [统一时间线](../../modules/projects/web/src/activityTimeline.ts)保留每个来源实际展示到的行级位置。翻页时重新核权，未展示的来源不前移，失败来源可单独重试或明确跳过。关键词检索和指定单一来源仍独立翻页。未增加持久化记录。
+
+## 2026-12-30 第一百三十五至一百三十六批改动
+
+Phase 8 继续推进 Q62、Q63、Q64。
+
+- [计划活动](../../modules/projects/plan_activity.go)随任务与里程碑的本机写事务保存。[领域规则](../../modules/projects/domain/board/activity.go)将一次编辑中的多项改变合为一条，单独调整排序或改名不记活动。甘特图确认、换列、迭代关闭按实际改变的任务分别记录。回收后隐藏，恢复后可查，永久清理随目标删除。
+- [时间线和复盘](../../modules/projects/plan_activity_read.go)按现在可见的标题和编号展示，支持跳到任务或里程碑。月报、迭代报告和故障复盘在本机核对区列出期间事件，区分进入和退出阻塞或等待。关闭只计退出跟进，不能证明原因已消除。[同步边界](./projects-v2-sync.md#本机计划变更流水)已记录。
+
+## 2026-12-30 第一百三十七至一百三十八批改动
+
+Phase 8 推进 Q64，并与 Q19 的任务依赖规则对齐。
+
+- [前置核对](../../modules/projects/risk_dependencies.go)复用看板的可见依赖图，补齐跨项目前置与取消语义。缺失、不可见或成环时仅提醒核对当前任务。[人工越过提醒](../../modules/projects/domain/attention/dependency.go)比较当前限制和历史上实际越过的条件，不读取人工原因，不推断连续阻塞时间。
+- [风险卡片明细](../../modules/projects/web/src/PlanRiskDetails.tsx)支持逐项查看和分页导航。汇总、明细和每个翻页请求分别在自己的只读事务内核对。风险解除或首项前置数量改变时，旧提醒失效。详见[交互](./projects-v2-experience.md#研发概览的本机风险提醒)及[本机数据边界](./projects-v2-sync.md#本机风险证据与稍后提醒)。
+
+## 2026-12-30 第一百三十九批改动
+
+Phase 8 继续推进 Q64。
+
+- [计划风险汇总](../../modules/projects/development_risks.go)按稳定顺序计算全组版本，[前置核对](../../modules/projects/risk_dependencies.go)区分可见前置等量替换。组内非首项变动也使旧延后失效。明细请求复查同一项目和类别的整组版本，发生变化时提示刷新。
+- [本机提醒](../../modules/projects/web/src/projectRisks.ts)根据最近一次成功读取的发起时间判断能否清理延后。支持 Web Locks 的浏览器按工作台串行执行清理和用户操作，页面卸载时取消排队。写回前重新读取，避免旧快照直接覆盖其他标签页已经写入的续期和新版本。记录仅属于本机通知，沿用[同步排除规则](./projects-v2-sync.md#本机风险证据与稍后提醒)。
+
+## 2026-12-30 第一百四十至一百四十一批改动
+
+Phase 8 继续推进 Q54、Q55。
+
+- [本机提交取材](../../modules/projects/ai_commit_sources.go)在项目绑定的工作树中读取可达提交，任务会话只使用[明确关联或已采纳的交付](../../modules/projects/domain/board/delivery.go)。[检索与分页](../../modules/projects/ai_commit_candidates.go)仅针对可展示标题和短标识。
+- [项目和任务助手](../../modules/projects/web/src/ProjectAssistant.tsx)允许跨页勾选最多三条提交，按选择顺序预览。模型仅收到提交标题和时间，回答里的提交来源可跳回本机详情。已记录[外发限制](./projects-v2-ai.md#第一百四十至一百四十一批助手提交摘要)与[同步排除范围](./projects-v2-sync.md#助手本机提交取材)。
+
+## 2026-12-30 第一百四十二批改动
+
+Phase 8 继续推进 Q55。
+
+- [助手 README 取材](../../modules/projects/ai_readme.go)只接受当前 HEAD 中根目录的普通文件，按[选段规则](../../modules/projects/domain/disclosure/readme.go)限制行数、大小与敏感内容。用户可单独预览文档、选择任务资料或同时勾选提交摘要。
+- [外发预览](../../modules/projects/web/src/AIReview.tsx)将本机短提交标识和发送正文分开展示，回答中的文档证据可打开对应提交。已记录[授权范围](./projects-v2-ai.md#第一百四十二批-readme-选段)及[同步与备份归属](./projects-v2-sync.md#助手-readme-选段)。
+
+## 2026-12-30 第一百四十三至一百四十五批改动
+
+Phase 8 推进 Q56、Q57、Q58 和 Q65。
+
+- [手工交接](../../modules/projects/web/src/TaskHandoff.tsx)对照代理自报和本机已提交变化。可展开[单文件差异](../../modules/projects/ai_handoff_review.go)，核对漏报文件、未匹配项和未报告的本机提交。加入编辑框前再次核对范围，只允许开发和修复模板生成待保存的关联。
+- [简报导出](../../modules/projects/ai_handoff_export.go)支持逐次选择项目资料，编辑草稿与资料摘录分开。下载前重读授权来源并消费一次性确认。停止时取消已登记的交接读取，撤销旧预览和旧回报版本。已记录[交接权限](./projects-v2-ai.md#简报选材与一次性下载确认)与[本机数据边界](./projects-v2-sync.md#手工交接选材和回报差异)。
+
+## 2026-12-30 第一百四十六至一百四十七批改动
+
+Phase 8 推进 Q57、Q65。
+
+- [项目交接模板](../../modules/projects/web/src/BriefTemplates.tsx)支持命名、新建、替换、另存和移除。手工交接选择模板后可预读补充说明，生成、导出和回报复核沿用所选基础类型。详见[使用边界](./projects-v2-ai.md#项目交接模板)。
+- [模板领域规则](../../modules/projects/domain/disclosure/templates.go)按内容标识合并，支持同名离线副本。模块 v37 和[管理接口](../../modules/projects/handoff_templates.go)接入项目出站、刷新、快照及整机恢复。详见[同步归属](./projects-v2-sync.md#项目交接模板)。
+
+## 2026-12-30 第一百四十八至一百四十九批改动
+
+Phase 8 推进 Q54、Q55、Q58、Q65。
+
+- [单文件选材](../../modules/projects/ai_code.go)从本轮已选提交读取候选。项目和任务共用[范围限制](../../modules/projects/domain/disclosure/code.go)，按次选取源码连续行或单文件增删行。预览、发送前和回答返回后复核版本和授权，整轮读取纳入本机停止操作。
+- [问答界面](../../modules/projects/web/src/AssistantCode.tsx)区分摘要、源码和差异。变更提交或文件时重新选择范围，回答附可展开的本机来源及对应提交入口。详见[单文件问答](./projects-v2-ai.md#单文件源码和提交差异)和[同步归属](./projects-v2-sync.md#助手单文件选材)。
+
+## 2026-12-30 第一百五十至一百五十一批改动
+
+Phase 8 推进 Q63、Q65。
+
+- [复盘的 CI 核对](../../modules/projects/report_ci.go)支持对 GitHub 与 GitLab 主动读取小批运行，按选定期间与固定目标提交筛选。产物读取前后复核运行及仓库身份，拒绝重跑期间的混合证据。项目换绑仓库后，旧计划不能再借另一仓库的同提交缓存证明 CI 结论。
+- [报告界面](../../modules/projects/web/src/ReportCI.tsx)支持逐条采纳平台运行、产物元数据和[本机发布回执](../../modules/projects/web/src/ReportEvidence.tsx)。加入草稿后可编辑，重新确认后才保存笔记。详见[复盘范围](./projects-v2-ai.md#复盘中的平台运行和发布回执)与[数据归属](./projects-v2-sync.md#复盘平台证据)。
+
+## 2026-12-30 第一百五十二至一百五十三批改动
+
+Phase 8 推进 Q56、Q57、Q58、Q65。
+
+- [交接范围](../../modules/projects/domain/disclosure/handoff_scope.go)支持多个目标目录。[本机读取](../../modules/projects/ai_handoff_scope.go)仅在明确勾选后按起始提交逐级读取 AGENTS.md，合并共同祖先，标明缺少规则的层级。目录失效或无法安全取得整组规则时停止生成。
+- [手工交接](../../modules/projects/web/src/TaskHandoff.tsx)将目标目录带入下载确认和回报复核。可见净差异按文件标出范围外变更，未匹配的范围外自报项单列。详见[操作范围](./projects-v2-ai.md#交接目标与分层规则)及[同步归属](./projects-v2-sync.md#交接目录和项目规则)。
+
+## 2026-12-30 第一百五十四至一百五十五批改动
+
+Phase 8 推进 Q61、Q62、Q63、Q65。
+
+- [运行检索](../../modules/projects/activity_scripts.go)经[宿主控制台权限](../../internal/apphost/capgate.go)专用入口读取。[可检索摘要](../../modules/projects/domain/script/activity.go)只含可见名称、固定用途和状态，按启动或终态时间参与统一分页，工作流步骤不再单列。查询后复核可见项目和目录绑定。
+- [时间线](../../modules/projects/web/src/ProjectActivity.tsx)和[故障复盘](../../modules/projects/web/src/ReportEvidence.tsx)可跳到对应控制台记录。运行变化时提示手工刷新，权限失效或记录淘汰后不使用缓存代替查询。详见[使用边界](./projects-v2-ai.md#本机脚本与本地-ci)和[同步归属](./projects-v2-sync.md#本机运行检索与故障核对)。
+
+## 2026-12-30 第一百五十六至一百五十七批改动
+
+Phase 8 推进 Q55、Q58、Q65。
+
+- [取材授权](../../modules/projects/ai_read_permit.go)已用于提交说明、日志诊断、任务拆解、进展摘要、助手问答与复盘润色。发送时先按用户、项目版本、停止代次、操作与选择领取确认，再重建来源并核对实际外发内容。[手工交接](../../modules/projects/ai_handoff_export.go)另用独立确认表，导出前先核对任务、基线与选材。
+- [预览入口](../../modules/projects/web/src/AIReview.tsx)在来源、权限发生变化或超时后丢弃确认。停止会中断已登记的取材，界面忽略已取消的增量及候选。详见[停止边界](./projects-v2-ai.md#取材前的确认与停止)和[同步归属](./projects-v2-sync.md#助手取材确认)。
+
+## 2026-12-30 第一百五十八至一百五十九批改动
+
+Phase 8 推进 Q63、Q65。
+
+- [交付对照](../../modules/projects/domain/report/delivery.go)区分甘特图计划结束、任务截止与实际交付。月报和迭代报告按目标分别列出按期、超期、未完成、非交付关闭与时间缺失的任务，另列本期交付但计划结束在其他期间或尚未设置计划的任务。
+- [报告快照](../../modules/projects/report_plan.go)补充逐项结转去向、里程碑标记及关联任务统计。[核对入口](../../modules/projects/web/src/ReportPlanSources.tsx)可按栏目、编号、标题和结果筛选并跳转。保存前同时核对正文和来源版本。详见[统计口径](./projects-v2-ai.md#计划与交付对照)和[同步归属](./projects-v2-sync.md#报告计划来源)。
+
+## 2026-12-30 第一百六十至一百六十一批改动
+
+Phase 8 推进 Q64、Q65。
+
+- [连续失败判定](../../modules/projects/domain/attention/risk.go)按运行标识选择最高尝试。概览可[逐次核对](../../modules/projects/web/src/PlanRiskDetails.tsx)同一工作流的失败、超时或启动失败，并直接打开运行。中间运行重跑会改变整组版本，旧标签页的过时快照不能清掉更新的延后提醒。
+- [风险明细](../../modules/projects/risk_ci.go)在翻页时重新核对绑定、非内置账号存在性和观察器样本。账号变更会作废关联的缓存与在途采样，缺失内置凭据时显式账号仍可独立轮询。详见[同步归属](./projects-v2-sync.md#ci-风险明细)。
+
+## 2026-12-30 第一百六十二至一百六十三批改动
+
+Phase 8 推进 Q61、Q63、Q65。
+
+- [归档核对](../../modules/projects/web/src/ReportArchive.tsx)按来源展示部署统计、本机服务和当前命令。通过[独立只读入口](../../modules/projects/report_archive.go)分别实施本机服务和项目脚本权限检查。[命令分类](../../modules/projects/domain/report/archive.go)区分自有工作流与当前项目代执行的步骤。
+- [资料索引](../../modules/projects/web/src/ProjectActivity.tsx)沿用当前项目的资料检索和逐页核权。普通报告及保存前重读不再附带首批笔记标题。详见[归档核对范围](./projects-v2-ai.md#归档资源与资料索引)及[同步归属](./projects-v2-sync.md#归档核对)。
+
+## 2026-12-30 第一百六十四至一百六十五批改动
+
+Phase 8 推进 Q63、Q64、Q65。
+
+- 月报和迭代报告在同一只读事务中读取正文、最近操作和[按任务汇总的风险变化](../../modules/projects/report_risks.go)。按操作发生时的迭代归属统计，分别列出受影响任务数、反复进入数、进出次数和当前处理状态。
+- [风险核对区](../../modules/projects/web/src/ReportRiskReview.tsx)支持分类、翻页和打开任务。换页与手动采纳都核对整期版本，期间、可见范围或任务证据变化时要求重新生成。详见[口径](./projects-v2-ai.md#期间风险变化核对)和[同步说明](./projects-v2-sync.md#期间风险变化)。
+
+## 2026-12-30 第一百六十六批改动
+
+Phase 8 推进 Q63、Q65。
+
+- [复盘草稿](../../modules/projects/web/src/reportRiskDraft.ts)保留最近一次主动采纳的统计句与来源版本。重新生成后可替换旧句或确认转为人工说明。下载与保存前按需在正文事务中核对版本，不向服务端发送人工处置文字。
+- 原样摘要与人工处置分别处理。编辑摘要后按人工说明保留，撤销编辑恢复原句时重新核对。普通 Markdown 下载仍在本地完成。
+
+## 2026-12-30 第一百六十七至一百六十八批改动
+
+Phase 8 推进 Q54、Q55、Q58 和 Q65。
+
+- [项目与任务会话](../../modules/projects/web/src/ProjectAssistant.tsx)按回答区分推断、证据缺口和建议。引用只展开本轮服务端提供的资料，支持返回引用处，缺号和越界编号需要人工核对。
+- [项目助手](../../modules/projects/ai_assistant.go)在模型发送和答案交付前核对身份、来源、项目规则与停止状态。[复盘润色](../../modules/projects/ai_polish.go)在发送与交付前核对同一身份。详见[引用约束](./projects-v2-ai.md#逐条引用与证据缺口)及[同步归属](./projects-v2-sync.md#助手回答的引用定位)。
+
+## 2026-12-30 第一百六十九至一百七十批改动
+
+推进 Q32、Q33、Q66 和 Q68 的窄屏阅读与评审操作，Phase 9 设备联验待执行。
+
+- [行内审查](../../modules/projects/web/src/ReviewDiffBrowser.tsx)改为按页选文件，分段浏览原始差异，支持跳到前后改动、旧位置候选和已选评论行。[行坐标核对](../../modules/projects/web/src/reviewNavigation.ts)区分版本、前后路径、侧别、页码及上下文。返回修改时原位置必须在重新读取的差异中唯一匹配，失败保留评论草稿。
+- [工作区和本机提交](../../modules/projects/web/src/DiffView.tsx)按当前文件宽度折行并分批挂载。[多来源比较](../../modules/projects/web/src/CompareBrowser.tsx)窄屏时自动改用统一视图，恢复宽度后沿用当前窗口的选择。详见[阅读与触控](./projects-v2-experience.md#窄屏差异阅读与行内审查)和[同步归属](./projects-v2-sync.md#差异阅读位置与评论坐标)。
+
+## 2026-12-30 第一百七十一至一百七十二批改动
+
+推进 Q41、Q55 和 Q68 的远端作业日志阅读与选段诊断。Phase 9 真机联验待执行。
+
+- [作业日志](../../modules/projects/web/src/CILogDialog.tsx)支持分段阅读、全文检索、前后异常定位和按原行号连续选择。运行版本、来源或权限变化时卸载旧阅读器。详见[手机端操作](./projects-v2-experience.md#手机端作业日志与异常定位)。
+- [日志快照](../../modules/projects/ci_log.go)统一展示和诊断的来源与授权复核。[选段规则](../../modules/projects/domain/disclosure/ci_log.go)限制行数与字节，拒绝截断、空选区和旧版本。详见[外发确认](./projects-v2-ai.md#远端作业诊断选段)与[同步归属](./projects-v2-sync.md#作业日志阅读与选段诊断)。
+
+## 2026-12-30 第一百七十三至一百七十四批改动
+
+推进 Q46、Q48、Q52、Q68 和 Q70 的启停与发布确认。编码及用例源码已写入，Phase 7 和 Phase 9 的阶段验收后置。
+
+- [实例控制窗口](../../modules/deploy/web/src/components/InstanceControl.tsx)覆盖部署概览和实例列表。[服务端](../../modules/deploy/control.go)分离只读预览和单次领取，在恢复占用、目标漂移和旧客户端直发时停止。[执行器](../../modules/deploy/monitor/monitor.go)使用已核对的实例与主机，手工控制与发布共用远端占用。详见[操作和兼容性](./projects-v2-delivery.md#手动控制部署实例)。
+- [交付确认](../../modules/deploy/web/src/components/DeliveryReview.tsx)突出主机与实例数量、环境风险、本次授权及回滚前后版本。[影响核对](../../modules/deploy/web/src/deliveryImpact.ts)对照冻结请求、预览和批次。详见[窄屏操作](./projects-v2-experience.md#窄屏启停与发布确认)和[同步归属](./projects-v2-sync.md#手工启停与交付影响预览)。
+
+## 2026-12-30 第一百七十五至一百七十六批改动
+
+推进 Q46、Q48、Q49 和 Q53 的远端逐步回执。保留 L1、L2 原有执行入口，L3 仍关闭。
+
+- [目标机步骤](../../modules/deploy/targetguard/steps.go)按实例和原任务号登记。[交付执行器](../../modules/deploy/deployer/deployer.go)覆盖发布、配置同步、手动回滚及失败后的受限恢复。仅在上一步成功后才确认，恢复步骤单独登记。
+- [查询接口](../../modules/deploy/target_receipt.go)在目标连接和读取后复核实例与路由。[核对窗口](../../modules/deploy/web/src/components/DeliveryReceiptLookup.tsx)区分已完成、仅登记和无明细，撤销失效查询。详见[逐步回执](./projects-v2-delivery.md#目标机逐步回执)和[同步归属](./projects-v2-sync.md#目标机逐步回执)。
+
+## 2026-12-30 第一百七十七至一百七十八批改动
+
+推进 Q45、Q46 和 Q47 的指定 CI 运行核对。用户可对单项和批量已有归档主动选择一次运行，L3 仍关闭。
+
+- [项目侧只读能力](../../modules/projects/deployment_ci.go)核实绑定仓库、账号、指定运行和完整提交。部署侧使用[独立消息适配器](../../modules/deploy/records/deployment_ci.go)和[预检规则](../../modules/deploy/domain/delivery/ci.go)，不访问项目存储、账号和日志。
+- [确认流程](../../modules/deploy/tasks/review.go)重读来源、尝试和产物摘要。[批次调度](../../modules/deploy/tasks/waves.go)在下一批执行前核对证据。[选包输入](../../modules/deploy/web/src/components/ArchiveRunField.tsx)与[确认区](../../modules/deploy/web/src/components/DeliveryReview.tsx)区分同提交和同包。详见[协议及限制](./projects-v2-delivery.md#指定运行的归档预检)与[同步归属](./projects-v2-sync.md#选包时核对指定-ci-运行)。
+
+## 2026-12-30 第一百七十九至一百八十批改动
+
+推进 Q46 的[一次性定时授权](./projects-v2-delivery.md#一次性定时授权)。适用范围为单个远端开发或测试实例、已有归档和指定 GitHub 推送运行。
+
+- [领域计划](../../modules/deploy/domain/delivery/conditional.go)约束证据和启动时段，派生跨设备可复算的任务号。[任务管理器](../../modules/deploy/tasks/conditional.go)负责短期许可、取消和到时重读，等待期间不持有数据库或目标机锁。
+- [项目侧](../../modules/projects/deployment_ci.go)返回同仓库分支尖端证据。[发布执行器](../../modules/deploy/deployer/conditional.go)在传输前复核当前版本、探活、独占和首步登记。页面单独确认时段与一次性授权，旧实时入口拒绝申请 L3。
+- [同步归属](./projects-v2-sync.md#一次性定时交付)排除本机许可和等待状态。已写领域、平台、受理、目标回执和页面边界用例，统一后置执行。
+
+## 2026-12-30 第一百八十一至一百八十二批改动
+
+为 Phase 9 的 Q69 和 A17 补充[目录交互采样](./projects-v2-implementation.md#目录交互采样)。[工作台脚本](../../scripts/e2e-projects-directory.mjs)调用公开接口生成千项目样本。[浏览器端](../../scripts/lib/project-directory-browser.mjs)分别记录首批可用、目录收齐、搜索及归档筛选，再核对回车打开的项目身份。[统计逻辑](../../scripts/lib/project-directory-samples.mjs)保留冷、热原始分布和错误分类。当前只有代码，尚无新实测结论。
+
+## 2026-12-30 第一百八十三至一百八十四批改动
+
+- Phase 9 的 Q66、Q68、Q69 继续推进[大看板交互](./projects-v2-experience.md#大看板交互)。[任务位置](../../modules/projects/web/src/taskPosition.ts)按原卡和锚点版本生成临时顺序。[看板](../../modules/projects/web/src/PlanTab.tsx)在松手时重新计算间隙，失败时先撤回临时位置再重读。
+- [长列](../../modules/projects/web/src/TaskWindow.tsx)按段保留高度，拖动、快捷键和返回定位覆盖未挂载的任务。移动菜单限制一次显示的候选数量，支持完整编号定位。[同步归属](./projects-v2-sync.md#看板临时位置与分段高度)沿用原有任务提交和草稿处理。
+
+## 2026-12-30 第一百八十五至一百八十六批改动
+
+- Phase 9 的 Q69 补充[万任务看板拖动采样](./projects-v2-implementation.md#万任务看板拖动采样)。[独立脚本](../../scripts/e2e-projects-board.mjs)通过公开接口建立十万条合成任务，分组记录正常移动和锚点版本冲突。临时环境与分位数统计由目录和看板共用。
+- [浏览器采样](../../scripts/lib/project-board-browser.mjs)记录原生放置事件、相邻动画帧位置、提交回执、失败复位、计划刷新和持久化顺序。帧间隔用于估算掉帧。[同步归属](./projects-v2-sync.md#万任务看板采样)明确排除测量数据。
+
+## 2026-12-30 第一百八十七至一百八十八批改动
+
+- Phase 9 的 Q69 继续处理[单条任务导出与合入](./projects-v2-implementation.md#单条任务导出与合入采样)。[同步合入](../../modules/projects/sync_plan.go)和人工决议在同一事务内复用原任务，[编号分配](../../modules/projects/task_numbers.go)对同号或旧号重放省去占用者查询。按主键导出任务时传递取消上下文。
+- [基准与双端用例](../../modules/projects/sync_task_cost_test.go)固定检查项，分开计量导出、实际更新和同版重放。[观测连接](../../modules/projects/sync_query_probe_test.go)记录执行语句、返回行数及写入范围。[同步归属](./projects-v2-sync.md#同号任务合入与本机观测)沿用任务协议。
+
+## 2026-12-30 第一百八十九至一百九十批改动
+
+- Phase 9 的 Q69 将[详情状态读取](../../modules/projects/repo_check.go)纳入仓库队列。初次打开可复用同一绑定与基线的详情检查，写后重读要求扫描在请求之后开始。结果提交和返回时核对工作区。仅详情检查不补写远端资料，沿用[本机排除规则](./projects-v2-sync.md#详情读取与进程取消)。
+- [详情页面](../../modules/projects/web/src/ProjectDetail.tsx)允许取消初次读取及重新检查。暂存、检出和分支写操作的回执到达时撤销旧读取。[排队的只读 Git 命令](../../modules/projects/gitkit.go)独立建组，最后退订或超时时按组取消。
+- 新增[按需启用的 200 仓库采样](./projects-v2-implementation.md#慢仓库与详情并发采样)，记录前台耗时、并发、去重、等待与残留。历史记录中详情不占用检查额度的描述只适用于此前版本。
+
+## 2026-12-30 第一百九十一至一百九十二批改动
+
+- Phase 9 的 Q69 为[历史读取](../../modules/projects/commit_pages.go)增加分段对象号缓存和翻页边界校验。保留已有数组接口，分页只展开当前页摘要。[同步归属](./projects-v2-sync.md#历史分页的同步归属)为设备可再生缓存。
+- [提交列表](../../modules/projects/web/src/CommitWindow.tsx)按可见区渲染，跨页延续轨道，支持键盘定位。分页允许取消、保留已读列表和按原条件重试。比较、源码、引用和提交只读命令随请求取消。
+- [十万提交采样](./projects-v2-implementation.md#十万提交的分页与比较)单列历史分页、比较清单和取消，默认不生成大仓库。
+
+## 2026-12-30 第一百九十三至一百九十四批改动
+
+- Phase 9 的 Q69 将[计划活动翻页](../../modules/projects/plan_activity_page.go)拆为同刻尾段和严格更早两段。共用只读快照，复核项目、组和目标可见性，按剩余页容量读取，沿用现有游标及索引。
+- [部署列表](../../modules/deploy/store/deployments.go)在关闭行集后按项目去重，经[部署端口](../../modules/deploy/records/project_summaries.go)与[项目端摘要](../../modules/projects/deployment_summaries.go)分批解析四个展示字段。无跨模块业务类型或私有表访问。[同步归属](./projects-v2-sync.md#活动分页与部署列表摘要的同步归属)保持现有设备流水和临时投影边界。
+- 补充[百万条计划活动与五百个部署实例](./projects-v2-implementation.md#百万条计划活动与五百个部署实例)的独立采样入口，默认跳过大样本。另写分页顺序、时间范围、权限、批量上限、去重、缺项及撤权降级用例。
+
+## 2026-12-30 第一百九十五至一百九十六批改动
+
+- Q59、Q61、Q69 将共享资料页从逐项读取改为一次[受权标题查询](../../modules/notes/shared_headers.go)。[项目端](../../modules/projects/knowledge_headers.go)核对返回标识，回传前复查关联版本及当前主目录，解绑、改绑或回收后丢弃旧结果。旧提供方不支持批量时保留关联并提示重新核对。
+- [资料页](../../modules/projects/web/src/ProjectNoteCard.tsx)和[项目检索](../../modules/projects/web/src/ProjectActivity.tsx)在页面隐藏时清理结果，恢复时重新核权。跨项目隔离模板和候选项，检索重新读取时保留页位置。详见[项目资料列表与页面恢复核权](./projects-v2-ai.md#项目资料列表与页面恢复核权)和[同步归属](./projects-v2-sync.md#共享资料标题与可见周期)。
+
+## 2026-12-30 第一百九十七至一百九十八批改动
+
+推进 Phase 8 的[在线保存与回执核对](./projects-v2-ai.md#在线保存笔记与回执核对)。[笔记写入](../../modules/notes/capability_markdown.go)在同一事务核对祖先权限、原目录和正文。相同标识下内容不同会拒绝，无条件覆盖不能冒充创建。进展摘要追加冻结第一次提交的页面版本，防止回执丢失后再次追加。
+
+[项目笔记](../../modules/projects/web/src/ProjectNoteCard.tsx)分开处理新建与重试关联。[摘要](../../modules/projects/web/src/ProjectSummaryDialog.tsx)与[报告](../../modules/projects/web/src/ProjectReport.tsx)隔离旧会话回执。模板创建返回前重新核对项目主目录。沿用[原模块同步与备份](./projects-v2-sync.md#项目文档与进展摘要重试)，无新表或新偏好。
+
+## 2026-12-30 第一百九十九至二百批改动
+
+推进 Q23、Q25、Q61、Q62 的[研发关联检索与定位](./projects-v2-ai.md#研发关联检索与定位)。[项目投影](../../modules/projects/activity_development.go)纳入已确认分支、人工关联提交和 CI 运行，按关联身份稳定翻页。评审单列，议题支持单独按编号精确查询。[资料页](../../modules/projects/web/src/ProjectActivity.tsx)只携带任务与目标身份定位[任务抽屉](../../modules/projects/web/src/TaskDevelopment.tsx)。不读取实时平台结果，不打开外链或执行命令。
+
+[同步及备份归属](./projects-v2-sync.md#研发关联检索的同步归属)沿用任务本身的通道，查询与定位仅是临时投影。新旧服务混用时，旧提供者可能拒绝新增来源，其他来源可以独立继续，统一时间线须由用户明确选择跳过。
+
+## 2026-12-30 第二百零一至二百零二批改动
+
+推进 Q23 的[评审与构建反查](./projects-v2-planning.md#从评审和构建反查任务)。[项目只读查询](../../modules/projects/development_tasks.go)按平台对象和手工页面分别匹配当前项目的有效任务。[反查面板](../../modules/projects/web/src/LinkedTasks.tsx)提供分页和任务抽屉定位。评审列表移除重复的旧关闭入口，关闭操作沿用现有评审确认。CI 的精确编号仅用于读取与定位，作业控制继续核对原有平台范围及编号精度。
+
+[同步及备份归属](./projects-v2-sync.md#评审与构建反查的同步归属)沿用任务实体。没有增加跨模块引用或持久化数据。编译及验证后置。
+
+## 2026-12-30 第二百零三至二百零四批改动
+
+推进 Q43 [发布中断核对](./projects-v2-delivery.md#只核对中断的版本发布)。[发布中心](../../modules/projects/web/src/ReleaseCenter.tsx)为待核实请求增加[单独核对入口](../../modules/projects/release_reconcile.go)，只查询已经存在的标签与平台版本。正常发布和核对都在[最终标签检查](../../modules/projects/release_proof.go)成功后再更新回执，避免平台查询期间标签变化造成误报。沿用项目脚本权限和[本机回执归属](./projects-v2-sync.md#版本发布中断核对)。
+
 ### 尚未覆盖的场景与存量边界
 
 下表记录下一步所需条件。静态确认的依赖仍需整改，边界脚本通过不能证明可选模块真正独立。
@@ -489,11 +1330,11 @@ Apple M1 Pro、darwin/arm64，单项目、5 个里程碑，四分之一任务已
 | 编号 | 当前状态 | 验证条件 |
 |---|---|---|
 | A02 | 模拟验证通过 | 补真实提供方、项目级禁用、会话隔离及撤权验收。 |
-| A03 | 已接入本机副本、单项目及单项恢复、持久暂停、条件补偿、单模块账本事务及中断报告，待阶段验收 | 验证来源替换、磁盘故障、并发编辑、重试与多端收敛。验证多仓储写入保护，复核部署独立写入和多进程场景。 |
-| A04 | 已接入批次恢复、设备回执、单项及整批清理、删除基线与部署关联保护，待阶段验收 | 复核离线重入、里程碑解绑、跨端部署阻塞、逐项登记与归档恢复。 |
-| A15 | 项目与部署已分别在单模块宿主启动。移除两者后五个消费方仍可编译 | 主机档案、菜单与穿透巡检已迁回所属模块。复核旗舰仓储装配和共用基础库中的业务实现，验证完整裁剪发行版及组网、远程访问能力降级。 |
+| A03 | 已接入本机副本、单项目及单项恢复、持久暂停、条件补偿、单模块账本事务、中断报告、整机备份提交保护与部署恢复互斥，待阶段验收 | 验证来源替换、磁盘故障、并发编辑、重试与多端收敛。已接入同库跨连接池与跨进程文件锁，待验收异常退出、目录权限、旧程序并发和部署独立写入。 |
+| A04 | 已接入批次恢复、设备回执、单项及整批清理、删除基线、部署关联保护与删除补登，待阶段验收 | 复核离线重入、里程碑解绑、跨端部署阻塞、逐项登记与归档恢复。 |
+| A15 | 项目与部署已分别在单模块宿主启动。移除两者后五个消费方仍可编译 | 机器同步、启动修复与菜单解析已迁回所属模块。本机凭据改为按次授权，待验证。继续复核旗舰模块清单、冻结旧库引导和共用基础库，验证完整裁剪发行版及组网、远程访问能力降级。 |
 | A16 | 已接入本机关联预检、账号最小查询、服务版本保护及中断恢复，待阶段验收 | 验证旧库升级、账号删除与项目解绑中断、部分登记失败、重放收敛。项目账号列已收归项目迁移，复核历史密文修复与失效引用回收。 |
-| A17 | 已测摘要 | 补齐冷、热缓存下的首屏 SQL、反序列化、网络、渲染及慢仓库分布。 |
+| A17 | 已测摘要，千项目目录采样代码待运行 | 补齐首屏冷、热分布、独立 SQL 与反序列化分析、渲染及慢仓库分布。 |
 | A19 | 已接入列表错误提示、项目资料、笔记关联、任务、里程碑和看板位置加密草稿及按依赖顺序手动重试，待阶段验收 | 验证宿主可用但外网断开、冷启动不可达、会话切换、多标签页、失去权限、丢失回执和旧端兼容。 |
 | A20 | 已验证两种前端装配 | 仍需验证完整裁剪部署后端的发行版、窄屏与键盘焦点。 |
 
@@ -835,3 +1676,579 @@ git diff --check
 
 - 已补[本地对象服务场景](../../internal/syncer/log_s3_test.go)，覆盖签名条件、预检后占位、写入后响应异常、冲突重试、重放、探测清理和服务忽略条件。本批只编码与格式化，未编译或运行测试。
 - 阶段末复核对象服务的实际条件创建语义、代理断开、前缀切换、探测权限、跨目录并发、出站保留与稳定轮次零上传。
+
+### 第五十一批与 Phase 2 待验收项
+
+- 已补[独立部署检索与统计](../../modules/deploy/discovery_test.go)、[托管密钥不回写](../../modules/deploy/store/store_test.go)及[解绑回滚与补登](../../internal/store/ssh_key_removal_test.go)。按阶段安排只编码与格式化，未编译或执行测试。
+- 阶段末核对搜索和周报真实装配、裁剪与停用、混合凭据授权、旧库悬空标识、并发改绑、启动补登、备份恢复及双端收敛后零上传。
+
+### 第五十二批与 Phase 2 待验收项
+
+- 已补[主机墓碑与同标识恢复](../../modules/deploy/store/host_removal_test.go)，调整[部署仓储](../../modules/deploy/store/store_test.go)和[双端部署同步](../../internal/syncer/adapters/projects_test.go)的拒删预期。本批仅编码和格式化，未运行编译、类型检查、普通或竞态测试。
+- 阶段末核对旧库与独立模块库、双端乱序墓碑、快照恢复、跳板链缺失和修复、远端清理期间改绑、批量撤回、登记失败、收敛后零上传与界面刷新。
+
+### 第五十三批与 Phase 2 待验收项
+
+- 已补[删除登记中断及主机恢复回滚样例](../../modules/deploy/store/removal_receipts_test.go)。按阶段集中验证，本批只编码和格式化，未运行编译、类型检查、普通或竞态测试。
+- 阶段末验证旧库与独立模块升级、登记半写与确认中断、多进程交错、重启后重复投递及二次零上传。完整回执可复用，只有部分账本写入成功时仍需核对同键重复出站及收敛。
+- 复核旧客户端无版本字段、改绑、超时与批量撤回，验证凭据开关、损坏密文、快捷偏好失败、脚本回滚及整机恢复失败范围的基线。远端清理与本机提交仍然分步执行。
+
+### 第五十四批与 Phase 2 待验收项
+
+- 已补[实例登记确认中断样例](../../modules/deploy/store/deployment_sync_v1_test.go)，覆盖巡检、导出、墓碑、快照、启动去重与过期表单。更新[发布恢复夹具](../../modules/deploy/deployer/release_identity_test.go)以读取已确认版本。按阶段集中验证，本批只编码与格式化，未运行编译、类型检查、普通或竞态测试。
+- 阶段末复核旧库升级、登记前中断、出站与脏标记只写一半、快速连续编辑后删除、并发回读、时间精度、双设备零上传、恢复基线、虚拟本机隔离。复核排队改绑、批量选择变化、构建期间更新、实时连接断开、旧客户端缺少版本和远端部分生效等场景。
+
+### 第五十五批与 Phase 2 待验收项
+
+- 已编写[本机回执综合场景](../../modules/deploy/tasks/submission_test.go)，模拟两个任务管理器共用主库、批次顺序变化、清理运行现场、版本变化和迟到终态。按阶段集中验证，尚未运行编译、类型检查、测试及竞态检查。
+- 阶段验收时复核空库与旧库 v4 迁移、首次受理并发、数据库中断、响应丢失、慢订阅者、关闭后按号查询、环境变量保存后重启未确认、旧客户端及备份排除。真实进程崩溃和多设备执行权另行验证。
+
+### 第五十六批与 Phase 2 待验收项
+
+- 已编写[调用方消息场景](../../internal/weekly/weekly_test.go)和[笔记写入场景](../../modules/notes/review_test.go)。仅编辑、格式化，未运行编译、静态检查、类型检查、测试或竞态检查。
+- 阶段末复核来源缺席及停用、子功能映射、跨夏令时与自然月、旧缓存清理、权限变化、过时版本与回收、跨设备原标识收敛、恢复及同步后零上传。复核旧设备自定义周报标题和目录的兼容性。
+
+### 第五十七批与 Phase 2 待验收项
+
+- [检索回归场景](../../internal/search/search_test.go)改用调用端协议样本，覆盖来源省略、类型及链接隔离、畸形回复和部分成功。按阶段集中验证，未执行编译、静态检查、类型检查、测试或竞态检查。
+- 真实数据库查询仍需分别在各所有者侧验证。阶段末复核主库与独立缓存、单连接、历史空字段、标签过滤、模型脱敏、功能开关切换、命令面板冷启动与设备撤权。既有聚合测试中移除的跨模块建表和写表方式不能作为后续测试夹具。
+
+### 第五十八批与 Phase 2 待验收项
+
+- 按阶段统一验证，本批只编码、格式化及更新文档。未执行编译、类型检查、普通测试或竞态测试。
+- 阶段末复核首页位置和宽度、缺席与停用、同名节点切网、会话过期及撤权、迟到响应、凭据候选、安装中断、收藏同步与恢复。核对隧道并发编辑、配置失效、应用超时、补偿失败、本机隧道不出站以及服务端同步收敛。
+
+### 第五十九批与 Phase 2 待验收项
+
+- 已编写[整机提交场景](../../internal/syncer/archive_commit_test.go)，覆盖普通模块导出失败、空模块、单轮读取、同名模块替换、去重、旧目录同名副本仍在时的新版原件删除及凭据开关变化。按阶段统一验证，未执行编译、类型检查、普通测试或竞态测试。
+- 阶段末复核真实桶的密钥轮换、凭据撤回、同名模块替换、缺项告警、配额清理、首次初始化、并行同步的出站回调、跨设备按模块恢复及大附件下重复备份的流量和内存。
+
+### 第六十批与 Phase 2 待验收项
+
+- 已编写[独立仓储恢复场景](../../modules/deploy/store/deployment_sync_v1_test.go)，按调用顺序模拟发布占用、远端延迟、重复交付、探活、业务提交后的删除及失败释放。未执行编译、类型检查、普通测试或竞态测试。
+- 阶段末联验远端和本机整模块恢复、旧提供者及缺席降级、局部恢复、发布与回滚中断、批量撤回、占用释放和账本失败后的重新确认。单独复核跨连接池、跨进程及真实远端执行记录。
+
+### 第六十一批与 Phase 2 待验收项
+
+- 更新了[独立项目](../../modules/projects/standalone_test.go)、[独立部署](../../modules/deploy/standalone_test.go)、[旗舰同步目录](../../cmd/dashbord/sync_catalog_test.go)、[无总线访问](../../internal/contracts/project_deployment_test.go)和[旧库启动顺序](../../internal/store/store_test.go)场景。只进行了源码编辑与 Go 格式化，未执行编译、类型检查、普通测试或竞态测试。
+- 阶段末统一核对模块迁移、历史目录快照、凭据隔离、双设备重放、单模块及整机恢复、未勾选机器同步时的实例合入与页面刷新。模块清单生成脚本依赖 `go run`，留到编译阶段重新生成部署说明和模块索引。
+
+### 第六十二批与 Phase 2 待验收项
+
+- 已补充[输入生命周期](../../modules/hostkit/internal/sudoinput/input_test.go)、[正文隔离](../../modules/hostkit/cmdkit/cmdkit_test.go)、[授权拒绝](../../internal/contracts/local_deploy_test.go)、[设置清除](../../internal/store/local_services_test.go)和[独立部署](../../modules/deploy/standalone_test.go)场景。仅编辑源码和格式化，未运行编译、静态检查、普通或竞态测试。依赖 Go 编译的模块说明生成留到阶段末。
+- 阶段末验证设备有无提供者、停用、撤权、换密、取消、无密钥宿主、免密及禁用认证缓存的行为。确认本机口令不会出现在命令正文、输出、远端连接、同步和备份中。设置写锁只协调本进程，需另行评估多进程共享设备库时的并发更新。
+
+### 第六十三批与 Phase 2 待验收项
+
+- 已补[独立进程](../../modules/hostkit/dbguard/file_test.go)、[项目恢复和条件补偿](../../modules/projects/restore_checkpoint_test.go)、[部署交付](../../modules/deploy/store/deployment_sync_v1_test.go)场景。只编辑源码并格式化，编译、静态检查、普通测试与竞态测试仍延后。
+- 阶段末在 macOS、Linux 本机文件系统核对真实多进程写入、取消和异常退出、不可写目录、符号链接、迁移与恢复回执。另行验证无文件内存库、旧程序和未装配部署分区的边界。文件锁不提供跨模块原子提交或跨设备排他。
+
+### 第六十四批与 Phase 3 待验收项
+
+- [项目路由用例](../../modules/projects/development_test.go)和[导航规则用例](../../modules/projects/web/tests/plan.test.mjs)已补源码。编译、类型检查、普通测试、竞态与浏览器验收统一延后。
+- 后续验证创建回执丢失、同名并发、同步登记中断、双端合入与快照恢复。核对跨标签注销、身份切换、存储受限、后台刷新、归档或回收中的深链、服务能力撤回和窄屏布局。
+- 本批只提供返回页签、重新打开计划项和本机状态提示。完整八区详情、编辑器可用性检查与工作树恢复仍按 Q11、Q12 后续阶段实施。
+
+### 第六十五批与 Phase 3 待验收项
+
+- [导航回归源码](../../modules/projects/web/tests/plan.test.mjs)覆盖完整八区、空项目、仅远端、非 Git、部署撤销和旧深链。[本机打开回归源码](../../modules/projects/opener_target_test.go)覆盖已换绑、路径缺失、单文件与指向项目外的符号链接。编译、类型检查、测试、竞态和浏览器验收均待阶段集中执行。
+- 仍需验证裁剪部署和本机模块、加载失败恢复、授权撤回、窄屏与键盘焦点、冷启动请求量及不同桌面环境。旧版打开调用缺少路径基线时只能核对当前路径。文件系统检查和外部程序读取之间仍可能发生变化。
+- Q7 仍需补空项目直接关联远端，Q10 仍需扩展列表视图、组合筛选与返回定位。Q12 的分支与工作树恢复继续留在后续阶段。
+
+### 第六十六批与 Phase 3 待验收项
+
+- 已补充[身份回归源码](../../modules/projects/domain/repository/binding_test.go)和[关联路由回归源码](../../modules/projects/bind_remote_test.go)，覆盖误粘贴凭据、工作区不一致、过期表单、重复仓库、计划原位保留、出站标识及单条导出。按阶段统一安排编译、类型检查、测试、竞态和浏览器联验，当前均未执行。
+- 仍需联验双机离线分别关联不同仓库、二次同步零上传、快照与整机恢复、克隆期间版本变化，以及已有归档项目导航。查重限当前设备可见项目，不对两台离线设备提供全局唯一约束。
+- Phase 2 和 Phase 3 尚未验收。Q10 列表视图、组合筛选和返回定位继续推进。
+
+### 第六十七批与 Phase 3 待验收项
+
+- 已写入[投影用例](../../modules/projects/web/tests/projectList.test.mjs)、[批量用例](../../modules/projects/web/tests/batch.test.mjs)和[摘要用例](../../modules/projects/development_test.go)。编译、类型检查、测试、竞态及浏览器验收留待阶段末，尚无通过结论。
+- 待联验窄屏、实际滚动容器、深浅主题、失效分组、跨设备移组、权限变化、迟到响应、确认期切页和大列表开销。后续继续推进保存视图、阶段及发布状态、分页和虚拟渲染。Phase 2、Phase 3 均未验收。
+
+### 第六十八批与 Phase 3 待验收项
+
+- 已补[视图用例](../../modules/projects/list_views_test.go)、[双设备及整机恢复用例](../../internal/syncer/adapters/project_list_views_test.go)和[前端投影用例](../../modules/projects/web/tests/projectList.test.mjs)。编译、类型检查、测试与竞态检查仍延后。
+- 待联验升级、首次同步、离线并发、零上传、偏好快照、整机恢复、过期确认、断网重发、组晚到和窄屏交互。未通过阶段验收前不声明 Phase 2 或 Phase 3 完成。Q10 后续继续推进阶段与发布状态、稳定分页和虚拟渲染。
+
+### 第六十九批与 Phase 3 待验收项
+
+- 已写[阶段与目录用例](../../modules/projects/project_stage_test.go)、[跨端及恢复用例](../../internal/syncer/adapters/project_list_views_test.go)、[前端分段与筛选用例](../../modules/projects/web/tests/projectList.test.mjs)。编译、类型检查、测试、竞态、浏览器及性能验收均延后，尚无通过结论。
+- 待核对旧库升级、旧设备缺省阶段、同阶段离线冲突、归档后暂停恢复、回执失效和跨端计划到达顺序。按千项目样本实测连续刷新、虚拟占位高度、卡片换列、焦点跨段、折叠后返回和全选交集。Phase 2、Phase 3 均未验收。
+
+### 第七十批与 Phase 3 待验收项
+
+- 已写[巡检间隔用例](../../modules/projects/domain/repository/refresh_test.go)、[队列与缓存用例](../../modules/projects/repo_queue_test.go)和[进度流用例](../../modules/projects/web/tests/repositoryProgress.test.mjs)。按本轮要求未运行编译、类型检查、测试、竞态或浏览器验收。
+- 待记录多标签页同时检查、慢仓库、项目改绑、刷新中切换身份和取消后的峰值并发、去重数、等待队列与进程残留。队列额度仅覆盖检查入口，详情实时文件读取和写操作后的强制重读需分开计量。Git 仍枚举未跟踪文件，未证明千项目或超大工作树的耗时达标。Phase 2、Phase 3 均未验收。
+
+### 第七十一批与 Phase 3 待验收项
+
+- 已补[损坏配置与字段隔离用例](../../modules/projects/project_summary_test.go)和[分页预览与回执用例](../../modules/projects/web/tests/projectList.test.mjs)。按本轮要求未运行编译、类型检查、测试或竞态检查。
+- 待实测千项目首屏与搜索分布、首批焦点衔接、归档占满首页、旧书签直达、目录和详情互相先到、登录失效、跨页回收、扩展抛错及切换提交。旧服务端不提供单项详情，新页面需要配套服务端。项目详情仍会读取当前项目的完整配置和核对本机工作树。未完成设备联验和性能预算验证，Phase 2、Phase 3 均未验收。
+
+### 第七十二批与 Phase 3 待验收项
+
+- 已补[按键规则](../../modules/projects/web/tests/projectShortcuts.test.mjs)、[版本和快照](../../modules/projects/shortcuts_test.go)及[双端偏好往返](../../internal/syncer/adapters/project_shortcuts_test.go)用例源码。编译、类型检查、测试和竞态检查留到阶段编码完成后。
+- 待联验宿主面板关闭后的焦点、中文输入法、终端与扩展区、虚拟分段、长列表快切、跨端重复键、待登记恢复、读屏反馈和触控移动。预设与窄屏适配继续按 Phase 3 推进，Phase 2、Phase 3 均未验收。
+
+### 第七十三批与 Phase 3 待验收项
+
+- 已补[界面投影](../../modules/projects/web/tests/projectDisplay.test.mjs)、[版本与快照](../../modules/projects/display_options_test.go)及[双设备与整机恢复](../../internal/syncer/adapters/project_display_test.go)用例源码。按阶段节奏未运行编译、类型检查、测试或竞态检查。
+- 待联验旧用户升级、隐藏入口后继续编辑、旧书签与权限失效、快捷键和偏好同名项、触屏及键盘、窄窗连续缩放、非安全上下文的在线偏好读取。Q68 的审查和异常确认随后续业务面板继续。性能预算与设备实测尚未完成，Phase 2、Phase 3 均未验收。
+
+### 第七十四批与 Phase 3 待验收项
+
+- 已补[本机接口与缓存](../../modules/projects/development_risks_test.go)及[提醒生命周期](../../modules/projects/web/tests/projectRisks.test.mjs)用例源码。按阶段安排，编译、类型检查、测试和竞态检查统一后置。
+- 待联验不同工作区时区、目录大数据量、权限失效、跨标签页提醒、隐藏页签深链、部署统计不可用和归档后运行状态。Q64 的临期依赖、长期阻塞和未处理风险关联待后续计划模型及 Phase 8，Phase 2 和 Phase 3 均未验收。
+
+### 第七十五批与 Phase 3 待验收项
+
+- 已补[计划读取和归档](../../modules/projects/development_agenda_test.go)、[日期、入口和分组版本](../../modules/projects/web/tests/agendaModel.test.mjs)用例源码。编译、类型检查、常规测试与竞态检查按阶段后置。
+- 待联验 v21 升级、无部署模块、跨日唤醒、任务移动后返回、旧书签和键盘焦点。个人执行安排留在 Phase 4。尚未验证大目录响应预算，Phase 2 与 Phase 3 均未验收。
+
+### 第七十六批与 Phase 3 待验收项
+
+- 已补[归档、补登记和快进](../../modules/projects/batch_test.go)、[失败重试范围](../../modules/projects/web/tests/batch.test.mjs)及[侧栏查找](../../modules/projects/web/tests/sidebarSearch.test.mjs)用例源码。编译、类型检查、常规与竞态测试统一后置。
+- 待联验大目录折叠全选、确认期间切换页面、断网丢失回执、账号撤权、归档恢复同步及移动端侧栏焦点。Phase 2 与 Phase 3 均未验收。
+
+### 第七十七批与 Phase 3 待验收项
+
+- [回归用例源码](../../modules/projects/web/tests/plan.test.mjs)补充跨项目同号、恢复原版本、撤权清理、暂存新建表单以及连续移除后的焦点候选。编译、类型检查、常规测试与竞态检查后置。
+- 待联验窄屏与键盘焦点、宿主提醒切换、后台版本变化、断网重试和保存后刷新时序。当前暂存只在原页面有效。Phase 2 和 Phase 3 尚未验收。
+
+### 第七十八批与 Phase 3 待验收项
+
+- 已补[导航故障用例源码](../../modules/projects/web/tests/navigationProtocol.test.mjs)。编译、类型检查、常规测试和竞态检查继续后置。
+- 待联验挂载异常、页内停用、撤权、跨工作区切换、旧书签、小屏和性能预算。Phase 2、Phase 3 尚未验收。
+
+### 第七十九批与 Phase 4 待验收项
+
+- 已补[旧端、草稿与快照用例](../../modules/projects/task_type_test.go)、[类型模板用例](../../modules/projects/web/tests/taskTypes.test.mjs)及[双设备和整机恢复用例](../../internal/syncer/adapters/project_task_type_test.go)源码。编译、类型检查、常规测试和竞态测试继续后置。
+- 待联验 v21 旧库升级、同类型字段冲突、跨版本缺省、筛选切换时回执丢失、移动端模板和输入法。模板栏目作为普通说明文本保存。需求、子任务、列语义和排期仍待推进。Phase 2、Phase 3 和 Phase 4 均未验收。
+
+### 第八十批与 Phase 4 待验收项
+
+- 已写[版本、拆分与恢复用例](../../modules/projects/requirements_test.go)及[双设备同步、回收和整机备份用例](../../internal/syncer/adapters/project_requirement_test.go)。本批只做编码和格式化，未运行编译、类型检查、常规或竞态测试。
+- 待联验 v22 带待登记序号和永久清理凭证的旧库升级、双端同字段冲突、局部还原、浏览器断线续办、移动端和 AI 外发确认。任务间依赖尚未接入拆分，未确认候选仅保留在当前窗口。子任务、检查项、列语义及排期仍待推进。
+
+### 第八十一批与 Phase 4 待验收项
+
+- 已补[任务事务与草稿](../../modules/projects/task_work_test.go)、[父级恢复](../../modules/projects/domain/recovery/parent_test.go)、[双设备同步和整机恢复](../../internal/syncer/adapters/project_task_work_test.go)以及[浏览器回执](../../modules/projects/web/tests/taskWork.test.mjs)用例源码。编译、类型检查、常规与竞态测试均后置。
+- 待联验 v23 升级、离线成环、同项并发编辑和移除、完成确认过期、父任务回收与还原、移动端操作。依赖与进度去重按后续计划推进，Phase 2、3、4 均未验收。
+
+### 第八十二批与 Phase 4 待验收项
+
+- 已写[旧库升级与位置事务](../../modules/projects/board_layout_test.go)、[显示与移动](../../modules/projects/web/tests/boardColumns.test.mjs)、[双设备改列及整机恢复](../../internal/syncer/adapters/project_columns_test.go)用例源码。按当前安排未执行编译、类型检查、常规或竞态测试。
+- 待联验跨版本布局、同列并发更名、回收项映射、列配置与任务乱序到达、键盘与触控定位。待办和进行中合并展示后需核对旧端状态及排序。阻塞、等待、取消和跨项目依赖仍待推进。Phase 2、3、4 均未验收。
+
+### 第八十三批与 Phase 4 待验收项
+
+- 已写[任务推进与不可判定范围](../../modules/projects/task_dependencies_test.go)、[草稿回执](../../modules/projects/web/tests/taskWork.test.mjs)和[双端离线环、收敛与恢复](../../internal/syncer/adapters/project_task_dependencies_test.go)用例源码。按当前安排，编译、类型检查、常规及竞态测试均后置。
+- 待联验旧端基线、长依赖链、双端同时建立反向边、跨项目回收与恢复、删除列映射、越过原因及移动草稿回执。取消结束原因、迭代与实际排程仍待推进。Phase 2、3、4 均未验收。
+
+### 第八十四批与 Phase 4 待验收项
+
+- 已写[周期、过期预览、重试及回收改派](../../modules/projects/iterations_test.go)、[本机加密草稿回执](../../modules/projects/web/tests/taskDrafts.test.mjs)及[双端并发结转、收敛与备份恢复](../../internal/syncer/adapters/project_iterations_test.go)用例源码。编译、类型检查、常规与竞态测试均后置。
+- 待联验旧库升级、离线异议、跨端乱序、单项回滚、清理重入、补登记中断及关闭时跨端编辑。下一批推进 Q21 进度口径。Phase 2、3、4 均未验收。
+
+### 第八十五批与 Phase 4 待验收项
+
+- 已写[筛选、父子、零分母和权重](../../modules/projects/web/tests/progressMetrics.test.mjs)、[草稿回执](../../modules/projects/web/tests/taskDrafts.test.mjs)、[任务重开与目标统计](../../modules/projects/progress_test.go)、[双端合并及备份恢复](../../internal/syncer/adapters/project_progress_test.go)用例源码。编译、类型检查、常规及竞态测试后置。
+- 待联验 v27 旧库升级、旧端同步、并发取消与重开、筛选切换、回收恢复、跨目标父子和大项目聚合性能。Q22 接续可选排程。Phase 2、3、4 均未验收。
+
+### 第八十六批与 Phase 4 待验收项
+
+- 已补排程窗口与预算、重复确认、释放与来源隔离、待办转入、重开、草稿回执、双端同步与备份恢复的用例源码。本批未执行编译、静态检查、测试或竞态测试，集中到阶段末。
+- 待联验日程 v4 升级、禁用与恢复、跨日与时区、调整后冲突、任务结束与确认同时发生、两设备离线选择不同时段、同步后无回环及大项目性能。日程端单独移动只复核日程约束，未向任务所有者重新读取最早开始与截止。
+- Q23–Q25 继续衔接任务与研发操作，Q26 轻量甘特图另行推进。Phase 2、3、4 均未验收。
+
+### 第八十七批与 Phase 4 待验收项
+
+- 已补任务关联、仓库改名、工作树、草稿、双端合并与恢复用例源码。按用户要求先编码，编译、静态检查、测试和竞态检查统一后置。
+- 待实机验证三平台候选、本机编辑器、工作树并发变化、分支删除后回看及离线草稿。Q24 的目标分支核验、Q25 的双向议题更新与 Q26 甘特图另行推进。Phase 2、3、4 均未验收。
+
+### 第八十八批与 Phase 4 待验收项
+
+- 已补显式动词、目标可达性、分支漂移、验收要求、重开防重放、同号重排、双端曾用号和清理凭证恢复的用例源码。按用户要求继续后置编译、静态检查、常规测试和竞态测试。迁移、前端交互和真实仓库均未执行验收。
+- 目前只核对本机默认分支，旧式裸编号兼容开关未开放。旧凭证缺少的编号不能推断。Q25 双向议题更新与 Q26 甘特图仍待推进。Phase 2、3、4 均未验收。
+
+### 第八十九批与 Phase 4 待验收项
+
+- 已添加字段比较与合并、模拟平台、双设备修改、零回传、快照与整机备份恢复用例源码。本批仅编码和格式化，未运行编译、测试、竞态及浏览器验证。
+- 待验证三平台标签权限、异步变更、断线重连、旧任务兼容及丢失回执。外部写入与本地保存无法构成原子事务。Phase 2、3、4 均未验收。
+
+### 第九十批与 Phase 4 待验收项
+
+- 已补自然日、菱形依赖、循环、跨项目顺延、拒绝过期提案和保持提醒的用例源码。宿主双设备用例通过项目公开接口提交计划范围，再核对独立修改、零回传、项目快照及整机备份恢复。
+- 本批仅编码及格式化。编译、常规测试、竞态测试、桌面拖动和手机操作均后置。待验证大型项目组读取和日程时间块不变。当前不展示日程占用。Phase 2、3、4 均未验收。
+
+### 第九十一批与 Phase 5 待验收项
+
+- 已写补丁选择和临时仓库用例，覆盖跨块偏移、反向补丁、缺失换行、字面路径、外部索引锁、过期批准、丢弃分类与恢复回执。
+- 仅编码与格式化。编译、常规和竞态测试、界面操作均后置。仍需验证多工作树并发、取消、跨盘失败、权限和大文件边界。Phase 2 至 5 未验收。
+
+### 第九十二批与 Phase 5 待验收项
+
+- 已写同名储藏重排、目标变化、恢复原始索引、切换前未跟踪文件保存的临时仓库用例。编译、常规和竞态测试、实际界面操作后置。
+- 需验收外部 Git 并发、冲突和回执丢失。应用内互斥不能保证终端进程在最后核对与按序号删除之间不改变储藏列表。后续仍有历史重写保护、Reflog、序列操作的继续与中止、工作树移除等。Phase 2 至 5 尚未验收。
+
+### 第九十三批与 Phase 5 待验收项
+
+- 已写领域规则、仅存在于暂存区的内容恢复、远端跟踪引用变化、旧入口拒绝、Reflog 找回和忽略路径碰撞用例。仅编码及格式化，编译、常规、竞态和界面验证后置。
+- 待验收首个提交、用户钩子、外部 Git 并发、各平台路径和不同 Git 版本下的重置行为。远端发布范围为本机跟踪引用估算，工作区同步模式仅支持干净工作树。恢复引用需自行管理。
+- 后续继续序列操作、冲突处理、工作树管理和批量操作等。Phase 2 至 5 尚未验收。
+
+### 第九十四批与 Phase 5 待验收项
+
+- 已写状态决策、主线、分支漂移、跨请求恢复合并冲突、冲突标记、人工修改保护和复杂变基拒绝的用例源码。仅编码和格式化，编译、常规测试、竞态与界面验收继续后置。
+- 待验收 Git 版本和平台差异、变基进度、单提交跳过、外部工具并发、钩子与回执丢失。复杂交互式变基和 Bisect 后置。仍需推进工作树管理与多仓库操作，Phase 2 至 5 尚未验收。
+
+### 第九十五批与 Phase 5 待验收项
+
+- 已写领域和临时仓库用例源码，涵盖脏目录、忽略项、工作树锁、任务关联、未合并提交、恢复副本、端口冲突、命令清单变更与保留分支。仅编码和格式化，未运行编译、常规测试、竞态测试或界面验收。
+- 待验收双工作树独立运行、不同平台的进程可见性、Git 版本差异、外部写入、超时及回执丢失。当前只覆盖根目录命令的 PORT，尚无通用变量覆盖。下一项为 Q30 多仓库操作。Phase 2 至 5 尚未验收。
+
+### 第九十六批与 Phase 5 待验收项
+
+- 已写相同落后数量下上游漂移、缺少预览、并发上限、同仓串行、取消和回执丢失的用例源码。编译、常规测试、竞态测试和界面验收继续后置。
+- 待验证真实远端、代理、账号、挂起后恢复、断线及手工重试。当前只覆盖快进，批量独立抓取、推送、切换、测试、构建和打开仍待推进。Phase 2 至 5 尚未验收。
+
+### 第九十七批与 Phase 5 待验收项
+
+- 已写动作规则、票据复用、工作树漂移、命令清单变化、本机裸仓抓取与推送、失败重试范围的用例源码。按要求未编译、未运行常规或竞态测试。
+- 待验收真实远端及代理、图形应用、断线恢复、同目录重复绑定和长命令取消。批量测试与构建目前只覆盖工作树根目录识别的命令。Phase 2 至 5 尚未验收。
+
+### 第九十八批与 Phase 5 待验收项
+
+- 已写特殊路径、正文与工作树隔离、来源错位、二进制与大文件历史、版本漂移、阅读绑定和宿主权限用例源码。编译、静态检查、常规与竞态测试、浏览器验收继续后置。
+- 待验收真实编辑器、缺少或停用阅读模块、提交后文件变化和权限撤销。Q32 多来源比较、图片与大文件按需读取仍待推进。Phase 2 至 5 尚未验收。
+
+### 第九十九批与 Phase 5 待验收项
+
+- 已写来源与方向、同名引用、索引隔离、版本漂移、图片、二进制、大文件、截断、编辑器定位及行号对齐用例源码。遵照用户要求未编译，未运行静态检查、常规或竞态测试。
+- 待验收大仓库清单性能、真实编辑器、附注标签、图片叠加、异常退出后的临时文件与文件权限撤销。工作树比较只含已跟踪变化，改名分列删除和新增。Phase 2 至 5 尚未验收，下一项为 Q33 平台协作。
+
+### 第一百批与 Phase 5 待验收项
+
+- 已写[模拟平台用例](../../modules/projects/collab_review_test.go)，覆盖旧入口、账号与源和目标版本变化、正文替换、超大对象编号、重复确认、响应丢失和三平台写入参数。按用户要求未执行编译、静态检查、常规或竞态测试，未在真实平台写入。
+- 待验收权限撤回、旧版本自建实例、分支保护、限流、断线和列表刷新时的草稿保留。Q33 仍需推进建单和草稿、行内审查与重新定位、检查及保护规则展示。Phase 2 至 5 尚未验收。
+
+### 第一百零一批与 Phase 5 待验收项
+
+- 已写[建单协议用例](../../modules/projects/collab_proposal_test.go)和[本机草稿用例](../../modules/projects/web/tests/proposalDrafts.test.mjs)。涵盖版本推进、草稿选择变化、回读不符、重复确认、长正文、密文错位和跨来源隔离。未运行编译、静态检查、常规或竞态测试，未向真实平台建单。
+- 待验收三平台权限差异、分支分页、网络中断、浏览器存储受限和真实草稿状态。当前只支持同仓库建单。Q33 仍需行内审查与重新定位、检查及保护规则展示。Phase 2 至 5 尚未验收。
+
+### 第一百零二批与 Phase 5 待验收项
+
+- 已写[定位规则用例](../../modules/projects/domain/repository/review_line_test.go)及[模拟平台用例](../../modules/projects/collab_review_inline_test.go)，覆盖行移动、重复位置、截断、重命名、左右侧、上下文变化、保护规则变化和 Gitea 待发评审。遵照用户要求未运行编译、静态检查、常规或竞态测试，未访问真实账号。
+- 待验收三平台实际权限、差异分页、大文件、规则可见性和并发推送。当前行内审查支持完整文本增删行，候选仅对浏览中的差异页定位，保护摘要不保证覆盖组织级全部规则。Phase 2 至 5 尚未验收。
+
+### 第一百零三批与 Phase 6 待验收项
+
+- 已写[版本需求用例](../../modules/projects/domain/script/environment_test.go)、[检查和批准用例](../../modules/projects/environment_test.go)及宿主能力契约样例。覆盖项目内同名命令、链接、脚本待审、服务缺席、端口冲突、已有目录保护和票据过期。按用户要求，未执行编译、静态检查、常规或竞态测试，未实际创建虚拟环境。
+- 待验收不同宿主的工具安装路径、复杂范围、目录变更、服务权限、实际创建与失败复检。当前只内置无 pip 的虚拟环境创建，其他工具按官方说明手动安装。Phase 2 至 6 尚未验收，下一项为 Q35 可复用运行配置。
+
+### 第一百零四批与 Phase 6 待验收项
+
+- 已写[版本规则用例](../../modules/projects/domain/script/profile_test.go)、[本机执行与确认用例](../../modules/projects/run_profiles_test.go)及[双设备同步和备份用例](../../internal/syncer/adapters/projects_run_profiles_test.go)。按用户要求后置编译、静态检查、常规和竞态测试，未运行迁移或真实任务。
+- 待验收升级、冲突和回收往返、超时进程组、端口抢占、服务交接、权限变化及预览后替换目录。当前常驻服务经编辑器交接，含变量任务隐藏原始输出，执行根限本机项目绑定。Phase 2 至 6 尚未验收。
+
+### 第一百零五批与 Phase 6 待验收项
+
+- 已写[依赖与策略用例](../../modules/projects/domain/script/workflow_test.go)、[执行和中断用例](../../modules/projects/workflow_runner_test.go)及[双设备与备份用例](../../internal/syncer/adapters/projects_run_profiles_test.go)。按用户要求未运行编译、静态检查、常规测试或竞态测试，未执行数据库迁移和真实流程。
+- 后续补齐服务所有者启动回执、健康条件及清理协议。待验收双设备离线分支、旧库升级、回收清理、组归属变化、并发取消和异常退出后的进程核对。Phase 2 至 6 尚未验收。
+
+### 第一百零六批与 Phase 6 待验收项
+
+- 已写[所有者边界用例](../../modules/localsvc/workflow_process_test.go)、[消费者回执用例](../../modules/projects/workflow_service_test.go)、[资源存续用例](../../modules/projects/domain/script/workflow_test.go)，并扩充[同步和备份用例](../../internal/syncer/adapters/projects_run_profiles_test.go)。按用户要求未执行编译、静态检查、测试或竞态测试，未实际启停服务。
+- 需要在 Linux 和 macOS 上验收监听归属、接管、取消、并发替换、凭证失效及真实服务清理。当前限定已登记的项目受管进程，使用 TCP 就绪条件。Phase 2 至 6 尚未验收。下一项为 Q38 分层变量、凭据与命令授权。
+
+### 第一百零七批与 Phase 6 待验收项
+
+- 已写[领域变量用例](../../modules/projects/domain/script/variables_test.go)、[设备覆盖与授权用例](../../modules/projects/profile_inputs_test.go)，扩充[同步与恢复用例](../../internal/syncer/adapters/projects_run_profiles_test.go)。仅编辑和格式化，按用户要求暂未运行编译、静态检查、常规或竞态测试，也未执行迁移或实际运行命令验收。
+- 待验收本机密钥缺席、工作树切换和替换、离线合并、端口冲突、前置文件变更、工作流分步输入和授权失效。差异标记以当前宿主进程为界。原自定义脚本与仓库发现命令的授权入口仍独立。Phase 2 至 6 尚未验收。
+
+### 第一百零八批与 Phase 6 待验收项
+
+- 已写[控制台隔离和授权用例](../../modules/projects/script_console_test.go)、[日志续读和筛选用例](../../modules/projects/web/tests/consoleModel.test.mjs)，补充宿主能力路由样本。用户要求先编码，未执行编译、静态检查、普通测试、竞态测试和浏览器操作。
+- 测试与构建按关键字筛选，终端打开执行设备上的系统应用。待验收多任务切换、断线续读、真实长日志、面板布局、编辑器定位、停止和重跑，以及无图形会话和权限撤销。Phase 2 至 6 尚未验收。下一项为 Q40 项目内发布中心。
+
+### 第一百零九批与 Phase 7 待验收项
+
+- 已写[计划保存、跨端恢复与回执隔离用例](../../modules/projects/release_center_test.go)、[续办输入核对用例](../../modules/projects/web/tests/releaseIntent.test.mjs)，更新导航与宿主权限样本。按用户要求先完成编码，编译、静态检查、普通测试、竞态测试及浏览器验收后置。
+- 待联验 v32 旧库升级、仅保存不执行、停用部署、无目录设备恢复、同步到达与同名冲突。部署仅展示项目汇总，CI 目前提供导航。下一项为 Q41 远端 CI。
+
+### 第一百一十批与 Phase 7 待验收项
+
+- 已补[远端操作、日志和提交隔离用例](../../modules/projects/ci_action_test.go)、[比较和平台动作样本](../../modules/projects/web/tests/ciComparison.test.mjs)及宿主授权路由样本。按要求只编码，编译、静态检查、测试、竞态和浏览器验收统一后置。
+- 需联验不同平台权限、来源变化、重试响应丢失、分页边界及平台下载。比较范围限当前页，日志为有限预览，未连接真实平台或触发 CI。下一项为 Q42 脚本型本地 CI。
+
+### 第一百一十一批与 Phase 7 待验收项
+
+- 已补[检查适用范围用例](../../modules/projects/domain/ci/local_test.go)、[临时工作树、提交与本地裸仓库推送用例](../../modules/projects/local_ci_test.go)及宿主权限样本。依用户要求先编码，编译、静态检查、测试、竞态和浏览器验收后置。
+- 需联验首次提交、修改提交、执行中停止、授权超时、大仓库边界、用户钩子和确认后外部编辑。下一项为 Q43 SemVer 草稿、预发布、指定提交与分步续办。
+
+### 第一百一十二批与 Phase 7 待验收项
+
+- 已补[指定提交、标签范围、任务关联样本](../../modules/projects/release_changes_test.go)与[预发布编号样本](../../modules/projects/web/tests/releaseIntent.test.mjs)。沿用[同提交标签与断点续办用例](../../modules/projects/release_safety_test.go)。仅编码和格式化，编译、静态检查、测试、竞态与浏览器验收后置。
+- 待联验浅仓库、超长范围、任务编号变化、历史计划恢复、各平台的草稿能力和网络中断后的回读。下一项为 Q44 可定制环境。
+
+### 第一百一十三批与 Phase 7 待验收项
+
+- 已补[风险与分配、旧端、延迟到达和回滚样本](../../modules/deploy/store/environment_test.go)，扩展[双设备与快照用例](../../internal/syncer/adapters/projects_test.go)。仅编码和格式化，编译、静态检查、测试、竞态与浏览器验收后置。
+- 待联验混合风险批量确认、离线并发更名、恢复后首次刷新和本机权限变化。Q44 的页面确认不替代 Q46 的服务端授权。下一项为 Q45 按目标复用不可变产物。
+
+### 第一百一十四批与 Phase 7 待验收项
+
+- 已补[回滚候选与清理](../../modules/deploy/store/artifact_retention_test.go)、[混合平台、传输占用和同长度内容替换](../../modules/deploy/deployer/gc_test.go)、[当前摘要跨端和版本切换](../../internal/syncer/adapters/projects_test.go)的用例源码。仅编码和格式化，编译、静态检查、测试、竞态与浏览器验收后置。
+- 待联验跨环境选用同一包、并发钉选、文件缺失、远端回退与历史归档升级。本机使用计数不提供跨设备执行权，工作目录提交不能证明工作区干净。下一项为 Q46 分级发布授权。
+
+### 第一百一十五批与 Phase 7 待验收项
+
+- 已补[等级与条件授权样本](../../modules/deploy/domain/delivery/authorization_test.go)、[预览失效、环境更名与重启样本](../../modules/deploy/tasks/review_test.go)。仅编码和格式化，编译、静态检查、测试、竞态和浏览器验收后置。
+- 尚无目标侧跨设备独占占用和可信逐步回执，L3 保持关闭。旧直发客户端须改为确认预览后提交。待联验长时间排队时配置变化、旧实时连接、过期和断线回执。下一项为 Q47 渐进交付。
+
+### 第一百一十六批与 Phase 7 待验收项
+
+- 已写批次顺序、非法上限、首批失败、待核实和观察中取消的样本。编译、测试、竞态与页面联验统一后置。
+- 上限约束本次任务同时切换的实例数，无法保证外部流量或其他设备引起的不可用数。观察阶段只读，不自动回滚。待联验混合架构、跨批配置变化、断连与观察时取消。
+
+### 第一百一十七批与 Phase 7 待验收项
+
+- 已写未确认警告、过期巡检和同时间戳配置漂移的样本，按当前节奏后置编译和测试。
+- 目前未主动连接目标探测端口、实际目录容量或外部依赖，也无已绑定提交的 CI 证明。均须人工核实。目录提交无法覆盖未提交内容，临时文件大小与时间亦不能证明内容未变。精确选包使用已有不可变归档。
+
+### 第一百一十八批与 Phase 7 待验收项
+
+- 已写代理重载后探活失败、反向重载、并发漂移和保留现场的目标替身样本。编译、常规测试、竞态和真实代理联验均待阶段末执行。
+- 仅默认适配器提供代理现场恢复。主配置或站点为符号链接时拒绝自动替换。同机串行保护只在当前进程生效。未配置外部入口检查时无法核实外部路由，数据库、共享配置和原先未运行的代理仍须人工确认。下一项为 Q50 配置草稿、生效版本和历史。
+
+### 第一百一十九批与 Phase 7 待验收项
+
+- 已写脱敏、密文与回执绑定、过期草稿、同步出站与凭据关闭、首次写入、原权限、外部编辑及共享路径冲突的用例源码。按阶段安排后置编译、普通测试、竞态测试及目标联验，尚无验证结论。
+- 本机历史不回填旧流水，不能证明远端未被修改。仍需核实多设备发布、版本切换时断线、文件恢复中途失败、服务重载和现场清理。下一项为 Q51 项目级轻量监控。
+
+### 第一百二十批与 Phase 7 待验收项
+
+- 已写五分钟边界、时钟回拨、离线恢复、乱序采样、配置漂移、无出站、快照恢复、主动和被动检查、版本指向与项目统计协议用例源码。编译、常规测试、竞态及页面联验仍按阶段安排后置。
+- 当前只显示最近一次运行证据与本机交付回执。主机资源依赖机器巡检，版本核对仅能证明目录指向。HTTP 或 TCP 需要用户手动触发，后续 Q52 仍须独立核对运行意图、授权、维护、故障证据及在途交付。
+
+### 第一百二十一批与 Phase 7 待验收项
+
+- 已写许可有效期、撤权、维护、重复采样、退避上限、停服零启动、跳板及主机绑定和队列互斥用例源码。仅开放开发与测试环境的已启用远端受管 systemd 单元，其他目标继续人工处理。仍需验证手动停服与在途命令的交错、目标系统状态及控制台刷新。
+
+### 第一百二十二批与 Phase 7 待验收项
+
+- 已写两设备竞争、重复请求、旧占用、应答丢失、独立实例、两库同步及快照恢复用例源码。目标机需管理权限，断线遗留占用需人工核实。相同目标的不同实例标识、不同请求号和旧客户端不共享完整防重保证。逐步回执尚未覆盖全部阶段，L3 仍关闭。
+- 按用户要求仅推进编码。编译、类型检查、常规与竞态测试、页面与真实目标联验均未执行，Phase 7 尚未验收。后续按计划衔接 Phase 8 项目助手与任务会话。
+
+### 第一百二十三批与 Phase 8 待验收项
+
+- 项目、任务及主笔记的授权和来源引用已写入源码。缺少继承授权证明的旧笔记提供者不参与。仓库全文、多资料检索、后台生成和代理控制均未开放。已发出的内容无法通过取消追回，文本过滤仍需人工复核。
+- 已补会话隔离、工具过滤、版本失效、祖先保护和规则跨库往返用例。依用户要求，编译、类型检查、常规与竞态测试及页面联验全部后置，未宣告验收。
+
+### 第一百二十四批与 Phase 8 待验收项
+
+- 只支持已有本机 Git 工作树。模板编辑仅限本次交接，根目录以外或未提交的规则需人工补充。回报为手工粘贴的 JSON，重新打开后需根据原简报填写起始提交。可以核对本机可达性，不能证明外部操作者身份、测试结果、工作树中尚未提交的改动或外部停止状态。
+- 已写交接用例与停止后确认失效用例，按要求将编译、类型检查、常规测试、竞态与浏览器联验统一后置。L3 和外部代理直接控制保持关闭。后续为 Q59 的知识正文与跨项目引用。
+
+### 第一百二十五批与 Phase 8 待验收项
+
+- 已写双设备独立修改、重放收敛、快照恢复、反向引用、模板越权和采纳追溯用例。编译、类型检查、测试、竞态与浏览器操作统一后置。任务章节目前由用户填写，跨目录替代和任务有效性复核尚未实现。
+
+### 第一百二十六至一百二十七批与 Phase 8 待验收项
+
+- 搜索限已保存的任务关联和当前可见事实，尚无平台全库实时搜索。时间线按各来源的本页更新合并，使用偏移分页，尚未接入完整历史流水与百万条活动游标。部分结果导航到所属面板。
+- 版本、故障和归档报告只预填可证实的任务、里程碑或本机提交统计，完整版本差异、CI、产物、事故证据、运行资源与资料索引仍需补齐。未接入可选 AI 润色和历史计划风险基线。
+- 已写授权撤销、范围隔离、时区边界、任务去重、报告与风险解除用例源码。按当前要求统一后置编译、类型检查、常规及竞态测试和界面联验。Phase 8 保持待验，未开放外部代理直接控制。
+
+### 第一百二十八至一百二十九批与 Phase 8 待验收项
+
+- 已写[项目翻页](../../modules/projects/activity_test.go)、[资料查询](../../modules/notes/knowledge_test.go)、[报告与工作流证据](../../modules/projects/reports_test.go)用例源码。前两批提到的偏移分页已替换。跨页仍采用实时数据，当前时间线没有完整的历史变更流水。
+- 版本范围依赖本机历史，CI 只有近期样本。产物校验、实际回退、故障原因和恢复结论需人工填写。部署摘要不覆盖所有运行资源，资料核对区最多展示最近 20 个授权页面。
+- 本批仅编码、格式化和记录方案。迁移、编译、类型检查、常规与竞态测试、百万级数据性能及浏览器联验均后置。需覆盖版本范围变化、跨页授权收回、设备记录隔离、导航及保存后笔记同步恢复。Phase 8 保持待验。
+
+### 第一百三十至一百三十一批与 Phase 8 待验收项
+
+- 已补[笔记选页](../../modules/notes/knowledge_test.go)与[项目模拟请求](../../modules/projects/ai_materials_test.go)的用例源码，覆盖授权根、继承排除、页面移动、整批拒绝、外发前撤权、字段选择、敏感文本及确认重放。此前未接入的多资料选取和可选润色已进入实现。
+- 保留人工外发核对，无法追回模型已收到的内容。正文、来源和保护策略跨模块分别读取，无法提供跨进程原子快照。尚需浏览器核对多选、撤权及时清理、候选采纳和同步恢复。编译、类型检查、常规与竞态测试均后置，Phase 8 保持待验。
+
+### 第一百三十二批与 Phase 8 待验收项
+
+- 已写[项目任务授权用例](../../modules/projects/decision_tasks_test.go)及[笔记采纳用例](../../modules/notes/decision_tasks_test.go)，覆盖同目录跨项目、错误调用方、删除、过期版本、提供方缺失、损坏引用及手写编号兼容。尚未运行。
+- 两模块独立提交，任务在最后一次读取之后仍可能变化。需联验任务改名和回收、改绑主目录、撤权、跨端正文合并与分模块恢复、旧提供者拒绝新模板及宿主跳转。编译、类型检查、常规与竞态测试均后置。
+
+### 第一百三十三至一百三十四批与 Phase 8 待验收项
+
+- 已写[发布回执分页](../../modules/projects/activity_receipts_test.go)、[跨设备隔离和冲突](../../modules/projects/release_center_test.go)与[多来源翻页](../../modules/projects/web/tests/activityTimeline.test.mjs)用例源码。编译、类型检查、普通与竞态测试继续后置。
+- 统一翻页基于实时快照，各来源并非同时读取。失效来源跳过后需回首页重新核对。回执读取会检查范围内有回执项目的全部计划，待测大数据量下的延时、取消与内存。尚未提供逐次变更的历史流水，Phase 8 保持待验。
+
+### 第一百三十五至一百三十六批与 Phase 8 待验收项
+
+- 已写[本机计划活动用例](../../modules/projects/plan_activity_test.go)，覆盖 v35 升级、写入失败回滚、重试去重、标题投影、回收恢复、永久删除、风险计数及另一设备恢复隔离。按阶段集中验证，编译、类型检查、常规与竞态测试均未执行。
+- 待联验按组顺延、迭代跨期、批量换列、同刻翻页及刷新后导航，测量大量活动时的读写开销和磁盘增长。当前只记录升级后已接入的本机操作，缺少跨端历史基线，不支持重放或还原任意时点的计划。
+
+### 第一百三十七至一百三十八批与 Phase 8 待验收项
+
+- 已写[跨项目风险和明细翻页](../../modules/projects/risk_details_test.go)、[提醒版本与导航](../../modules/projects/web/tests/projectRisks.test.mjs)用例源码。编译、类型检查、常规测试及竞态测试继续后置。
+- 待联验十万任务下的大型依赖闭包、工作台重置、回收时请求取消、跨时区全天截止和多标签页提醒。翻页使用实时数据，锚点消失时返回空页。延后按项目和类别生效，首项和总数未变时，同组其他成员的替换可能要等延后到期才会出现在当前提醒中。
+
+### 第一百三十九批与 Phase 8 待验收项
+
+- 已补[整组版本和明细分页](../../modules/projects/risk_details_test.go)、[多标签页清理](../../modules/projects/web/tests/projectRisks.test.mjs)用例源码。编译、类型检查、常规和竞态测试继续后置。
+- 待测超大单组排序、摘要计算和翻页的耗时与内存。不支持 Web Locks 或申请被拒时，浏览器存储没有跨标签页原子读改写。仍需联验同时写入、系统时钟调整及浏览器存储被禁用的场景。
+
+### 第一百四十至一百四十一批与 Phase 8 待验收项
+
+- 已写[助手选取提交与翻页](../../modules/projects/ai_commit_sources_test.go)用例源码，覆盖任务隔离、敏感标题、旧缓存、重复勾选、时间与版本变化、预览和实际外发的一致性。编译、类型检查、常规和竞态测试继续后置。
+- 待联验大型仓库、浅克隆及缺失对象、分支切换、任务关联被远端撤销、跨页选择与回答溯源。外发前后分别读取，不能锁定外部进程正在修改的仓库。
+
+### 第一百四十二批与 Phase 8 待验收项
+
+- 已写[文档选段和版本变化](../../modules/projects/ai_readme_test.go)用例源码。编译、类型检查、常规和竞态测试继续后置。
+- 待联验符号链接、超限或非 UTF-8 文档、短文档行号、组合选择和跨设备改绑。现阶段只支持根目录的 `README.md`，不支持其他大小写、文件格式和子目录。
+
+### 第一百四十三至一百四十五批与 Phase 8 待验收项
+
+- 已写[回报与差异复核](../../modules/projects/ai_handoff_review_test.go)、[简报授权与导出](../../modules/projects/ai_handoff_export_test.go)用例源码。编译、类型检查、常规与竞态测试继续后置。
+- 待联验工作树加锁和切换、混合文件类型、目录替换、笔记上锁与异步通知、取消与下载竞争、服务重启和浏览器保存失败。仍需人工核实未提交改动和测试结果，不能停止外部代理或收回已下载文件。自定义模板由第一百四十六至一百四十七批接入。
+
+### 第一百四十六至一百四十七批与 Phase 8 待验收项
+
+- 已写[交接模板用例](../../modules/projects/handoff_templates_test.go)，覆盖 v36 升级、双端同名修改、移除、无回环、快照恢复、过期版本、敏感输入、只读约束与跨模板下载确认。编译、类型检查、常规测试及竞态测试均后置。
+- 待联验新旧客户端混用、整机恢复、项目更新时编辑窗口的输入保留、同步登记失败与故障补登。静态过滤可能误判或遗漏敏感文字，保存前仍需人工核对。
+
+### 第一百四十八至一百四十九批与 Phase 8 待验收项
+
+- 已写[单文件领域用例](../../modules/projects/domain/disclosure/code_test.go)与[问答取材用例](../../modules/projects/ai_code_test.go)，覆盖任务隔离、清单最小披露、未提交改动、行数与大小、敏感删除行、对象切换、预览绑定和撤销。编译、类型检查、常规和竞态测试继续后置。
+- 待联验 Git 版本与差异配置、浅克隆、路径编码、代理取消与大仓库下多次读取的时延。自动过滤不能识别所有私密文字。没有接入任意工作树源码读取或外部代理执行。
+
+### 第一百五十至一百五十一批与 Phase 8 待验收项
+
+- 已写[复盘平台用例](../../modules/projects/report_ci_test.go)，覆盖两类平台的模拟读取、跨时区日期边界、目标提交、变更范围、读取中重跑、同名仓库替换、产物过滤及正文隔离。编译、类型检查、常规和竞态测试继续后置。
+- 待联验真实平台限流和权限变化、超时取消、各平台分页、证据采纳后手工修订与笔记保存往返。报告只展示首批样本，未下载或校验产物文件。回退、归因与恢复仍需人工核实。
+
+### 第一百五十二至一百五十三批与 Phase 8 待验收项
+
+- 已写[多目录交接用例](../../modules/projects/ai_handoff_scope_test.go)，涵盖共同祖先、目录名边界、工作区覆盖、规则脱敏和超限拒绝、基线目录删除、变更目录后的下载和采纳。按本轮安排后置编译、类型检查、常规与竞态测试。
+- 待联验旧服务响应、真实多工作树、符号链接和子模块、跨平台目录名及移动端回报操作。目录偏差只供本机核对，直接代理控制仍未开放。
+
+### 第一百五十四至一百五十五批与 Phase 8 待验收项
+
+- 已写[模块用例](../../modules/projects/activity_scripts_test.go)及[宿主拒绝路径](../../internal/apphost/capgate_contract_test.go)，覆盖专用入口、范围与绑定、隐藏字段、工作流去重、记录淘汰、终态时间和同刻翻页。编译、类型检查、常规与竞态测试继续后置。
+- 待联验受限宿主、切换脚本能力、跨时区故障报告、连续运行中翻页和控制台跳转。记录只在本机进程内保留，跨页状态变化可能需要返回首页重查。
+
+### 第一百五十六至一百五十七批与 Phase 8 待验收项
+
+- 已补[模型确认用例](../../modules/projects/ai_disclosure_test.go)及[交接导出用例](../../modules/projects/ai_handoff_export_test.go)，记录被拒请求触发的上游读取次数，覆盖停止、身份变化、作业或动作切换、简报编辑、并发领取、取材后过期及停止后回收预览名额。编译、类型检查、常规和竞态测试统一后置。
+- 待联验慢速平台请求中停止、同一确认双击、浏览器休眠与重连、跨设备禁用后再启用。外部已经收到的资料和本机已下载的文件无法追回。
+
+### 第一百五十八至一百五十九批与 Phase 8 待验收项
+
+- 已补[领域用例](../../modules/projects/domain/report/delivery_test.go)和[项目快照用例](../../modules/projects/report_plan_test.go)，覆盖夏令时、定时与全天边界、提前和跨期交付、取消、缺失时间、迭代决议、任务回收、同名里程碑替换。编译、类型检查、常规和竞态测试继续后置。
+- 待联验大规模月报、不同设备时区、权限变化后重读、窄屏来源导航、下载及保存到笔记后多端恢复。历史期初计划无法从当前事实还原，人工验收以填写内容为准。
+
+### 第一百六十至一百六十一批与 Phase 8 待验收项
+
+- 已补[运行判定](../../modules/projects/domain/attention/risk_test.go)、[明细与撤权](../../modules/projects/risk_ci_test.go)及[浏览器提醒](../../modules/projects/web/tests/projectRisks.test.mjs)用例源码。编译、类型检查、常规和竞态测试继续后置。
+- 待联验真实账号切换、跨设备凭据变化、运行详情导航及多标签页恢复。采样仅覆盖仓库近期 30 条，平台侧权限变化要到本机重新采样后才能确认。
+
+### 第一百六十二至一百六十三批与 Phase 8 待验收项
+
+- 已补[设备隔离与撤权用例](../../modules/projects/report_archive_test.go)、[宿主权限用例](../../internal/apphost/capgate_contract_test.go)及[摘要用例](../../modules/projects/web/tests/archiveResources.test.mjs)源码。编译、类型检查、常规及竞态测试继续后置。
+- 待联验设备能力开关、真实服务与工作流、归档后继续运行、资料翻页中上锁、保存到笔记和双设备恢复。各来源在不同时刻读取，不能据此证明资源已完成移交或全部停止。
+
+### 第一百六十四至一百六十五批与 Phase 8 待验收项
+
+- 已补[分类与摘要用例](../../modules/projects/domain/report/risk_test.go)及[报告和翻页用例](../../modules/projects/report_risks_test.go)源码，覆盖跨夏令时边界、事件前后迭代归属、末页更名、任务回收与版本失效。编译、类型检查、常规和竞态测试继续后置。
+- 待联验大项目翻页、跨设备编辑、采纳时撤权、草稿保留、导出与笔记恢复。本机没有完整历史时无法重建期初风险。
+
+### 第一百六十六批与 Phase 8 待验收项
+
+- 已补[编辑与重新采纳用例](../../modules/projects/web/tests/reportRiskDraft.test.mjs)和[按需复核用例](../../modules/projects/report_risks_test.go)源码。编译、类型检查、常规及竞态测试后置。
+- 待联验来源在采纳后变化、旧端缺失版本、人工改写与撤销、笔记回执丢失和断网下载。核对只保证读取时的状态，后续笔记写入与项目读取各自独立。
+
+### 第一百六十七至一百六十八批与 Phase 8 待验收项
+
+- 已补[分段](../../modules/projects/domain/disclosure/answer_test.go)、[模拟模型与身份切换](../../modules/projects/ai_answer_test.go)及[本轮引用](../../modules/projects/web/tests/assistantCitations.test.mjs)用例源码。编译、类型检查、常规和竞态测试后置。
+- 待联验真实提供方格式偏差、宿主身份变化、笔记上锁、停止后的迟到回答、键盘焦点返回与窄屏阅读。调用记录只描述模型端请求状态，不能证明结果已经交付给用户。
+
+### 第一百六十九至一百七十批待验收项
+
+- 已补[评审导航用例](../../modules/projects/web/tests/reviewNavigation.test.mjs)源码，覆盖跨分段、重命名、重复上下文、过期版本、同号左右行和重复文件。编译、类型检查、常规和竞态测试后置。
+- 待联验手机与平板旋转、软键盘、读屏、浏览器焦点、三平台真实权限、切页断网和预览后远端推送。候选只在当前平台页内查找。80 行是浏览器每段的挂载上限，平台请求仍逐页读取，未测量渲染和传输成本。
+
+### 第一百七十一至一百七十二批待验收项
+
+- 已补[选段边界](../../modules/projects/domain/disclosure/ci_log_test.go)、[行数截断](../../modules/projects/ci_action_test.go)、[授权切换](../../modules/projects/ci_log_test.go)、[日志版本和预览](../../modules/projects/ai_disclosure_test.go)与[跨段检索](../../modules/projects/web/tests/ciLog.test.mjs)用例源码。编译、类型检查、常规和竞态测试后置。
+- 待联验 GitHub 与 GitLab 在作业重试、日志追加、账号切换和断网后的表现，以及手机与平板上的输入法、行号触控、长行折行、选段预览和关闭后焦点。分段限制浏览器同时展示的行数，平台日志仍按请求重新读取。
+
+### 第一百七十三至一百七十四批待验收项
+
+- 已补[控制范围与失效](../../modules/deploy/control_test.go)、[交付预览](../../modules/deploy/tasks/review_test.go)和[主机及批次核对](../../modules/deploy/web/tests/deliveryImpact.test.mjs)用例源码。编译、类型检查、常规和竞态测试后置。
+- 待联验实际设备权限、首次连接指纹、恢复与手动停止交错、跨设备占用、超时后巡检、同名主机、旧客户端及手机横竖屏。目标机控制需要管理权限，远端占用释放结果不明时需人工检查。尚未对真实实例执行操作。
+
+### 第一百七十五至一百七十六批待验收项
+
+- 已写[跨设备逐步回执](../../modules/deploy/targetguard/steps_test.go)和[展示边界](../../modules/deploy/web/tests/receiptSteps.test.mjs)用例源码。编译、类型检查、常规和竞态测试后置。
+- 待联验真实 SSH、目录权限、两设备同号请求、登记后断线、切换和恢复期间取消、代理检查失败、执行设备提交后收尾失联、旧版无明细、手机滚动与查询时授权变化。仍需评估高时延目标的脚本耗时和长期目录占用。
+
+### 第一百七十七至一百七十八批待验收项
+
+- 已补[项目能力](../../modules/projects/deployment_ci_test.go)、[归档预检](../../modules/deploy/tasks/archive_ci_test.go)、[批次中止](../../modules/deploy/tasks/waves_test.go)和[界面核对](../../modules/deploy/web/tests/deliveryImpact.test.mjs)用例源码。编译、类型检查、常规与竞态测试均后置。模块文档生成器依赖 Go 编译，届时一并更新生成区。
+- 待联验 GitHub 与 GitLab 的账号切换、撤权、重跑、同名仓库迁移、产物到期、旧服务忽略字段、长数字编号、平台限流及滚动观察期间重跑。单项运行通过不能作为自动授权的全部检查依据。
+
+### 第一百七十九至一百八十批待验收项
+
+- 按用户要求暂未运行编译、类型检查、常规与竞态测试。阶段验收需用真实同摘要归档核实服务启停、时钟跨窗、主动撤销、双设备竞争和发布前分支变化。还需联验浏览器展示与目标机会话断开。
+
+### 第一百八十一至一百八十二批待验收项
+
+- 已编写[统计口径用例](../../scripts/lib/project-directory-samples.test.mjs)和[目录响应头用例](../../modules/projects/project_summary_test.go)。按要求未编译、未运行测试或浏览器采样。待使用同设备、同构建选项和同数据分布执行前后对照。首屏及搜索的性能预算尚未验收。
+
+### 第一百八十三至一百八十四批待验收项
+
+- [看板位置用例](../../modules/projects/web/tests/boardColumns.test.mjs)覆盖同列间隙、跨列移动、万卡精确搜索、空目标变化和旧版本。按要求后置编译、类型检查、测试和竞态测试。
+- 万任务浏览器联验时分别记录松手至正确位置绘制、提交回执、失败复位、长任务和掉帧。100 毫秒本地反馈目标尚无实测结果。另需核对自动滚动、跨段键盘定位、抽屉关闭、窄屏选择和同步刷新时的操作。
+
+### 第一百八十五至一百八十六批待验收项
+
+- 已写[样本分布和指标判定用例](../../scripts/lib/project-board-samples.test.mjs)。编译、类型检查、常规测试、竞态测试和浏览器采样均后置，尚无实测性能结论。阶段联验需用相同构建参数和设备分别复测目录与看板，补录设备、磁盘、数据库版本与扩展组合，另验跨列拖动、长距离滚动、双端并发和手机操作。
+
+### 第一百八十七至一百八十八批待验收项
+
+- 已写同号更新、重复投递、两台设备反序接收占号和改号、历史编号保留及零回推用例。按要求后置编译、测试、竞态和基准执行。尚未得到本轮查询计划和实测结果，不能由早期导出耗时推定本轮合入表现。
+
+### 第一百八十九至一百九十批待验收项
+
+- 仅完成编码，编译、类型检查、回归、竞态及仓库专项采样均后置。待核对多页共用、取消后的重试、写后新扫描、改绑及卸载时迟到回执。仍需真实慢盘和不可达挂载验证，进程组取消不能中断宿主正在等待的文件系统调用。
+
+### 第一百九十一至一百九十二批待验收项
+
+- 已补历史边界、旧客户端正文及引用变化用例。编译、类型检查、回归、竞态、浏览器和专项采样均待执行。真实多分支、浅克隆加深但引用未变、慢盘与旧服务端继续联验，尚无本轮性能结论。
+
+### 第一百九十三至一百九十四批待验收项
+
+- 编译、类型检查、常规与竞态测试、大样本采集及浏览器联验均后置。待实测同刻深页的索引与排序、稀疏组查询和完整宿主下的批量摘要。概览样本使用部署侧协议替身，尚无真实项目端查询耗时或端到端结论。
+
+### 第一百九十五至一百九十六批待验收项
+
+- 已写[笔记继承权限](../../modules/notes/shared_headers_test.go)与[项目读取期间改绑](../../modules/projects/knowledge_headers_test.go)用例。编译、类型检查、测试、竞态和浏览器联验后置。待验证单连接库、旧提供方、改绑及撤权期间的迟到回执、翻页后跨标签锁定、历史快照恢复和模板创建回执丢失。
+
+### 第一百九十七至一百九十八批待验收项
+
+- 已补[能力重放与版本冲突](../../modules/notes/capability_markdown_test.go)、[创建期间改绑](../../modules/projects/knowledge_headers_test.go)及[界面回执](../../modules/projects/web/tests/noteReceipt.test.mjs)用例源码。编译、类型检查、回归、竞态与浏览器联验统一后置。待核对旧提供者、不同窗口同时保存、丢失回执、权限变更、单连接运行和出站交接中断。操作意图仅保留在当前页面，跨会话需先查看原目录。
+
+### 第一百九十九至二百批待验收项
+
+- 已补[来源、分页与编号](../../modules/projects/activity_development_test.go)、[导航与保留草稿](../../modules/projects/web/tests/taskDevelopment.test.mjs)和[多来源去重](../../modules/projects/web/tests/activityTimeline.test.mjs)用例。编译、类型检查、测试、竞态及浏览器联验后置。待验证密集关联查询耗时、同一任务跨页、切换确认后恢复、窄屏定位和关联撤销时后台刷新。
+
+### 第二百零一至二百零二批待验收项
+
+- 已写[反查和候选用例](../../modules/projects/development_tasks_test.go)与[前端定位用例](../../modules/projects/web/tests/taskDevelopment.test.mjs)，尚未运行。覆盖同名任务、跨项目、解除、改绑、超大编号、多对象共用页面、翻页和核对范围改变。
+- 待联验 GitHub、GitLab 和 Gitea / Forgejo 的真实对象编号，平台超时降级、同步时撤下标题、恢复页面不自动访问平台、普通 CI 轮询不重发反查，以及已关闭评审和草稿冲突时的任务定位。
+
+### 第二百零三至二百零四批待验收项
+
+- 已补[平台响应丢失和标签漂移](../../modules/projects/release_safety_test.go)、原计划校验、缺失标签禁止重建、重复点击及宿主权限用例源码。尚未执行。完整 Phase 编码结束后集中编译和测试。
+- 还需联验三种平台、真实账号切换、草稿权限、旧客户端和网络中断。终检时刻之后的外部变更无法被历史回执覆盖。

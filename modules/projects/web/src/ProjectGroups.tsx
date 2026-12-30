@@ -1,7 +1,7 @@
 /** 项目组管理与归属筛选。只使用项目自己的目录请求，当前筛选和待确认输入不持久化。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderTree, RotateCcw } from 'lucide-react'
-import type { HubProject } from './api'
+import type { ProjectSummary } from './api'
 import { RecycleRow } from './RecycleRow'
 import { api, Dialog, Notice, useLiveEvent, useShell } from './runtime'
 
@@ -44,7 +44,13 @@ export function useProjectGroups(reload: () => Promise<void>) {
       setCatalog(next)
       setError('')
     } catch (e) {
-      if (!control.signal.aborted) setError(e instanceof Error ? e.message : '分组加载失败')
+      if (control.signal.aborted) return
+      // 暂时断网可以继续展示旧数据。权限撤销时必须清掉当前工作区缓存的名称和标识。
+      const status = (e as { status?: number })?.status
+      if (status === 401 || status === 403) {
+        setCatalog(undefined)
+      }
+      setError(e instanceof Error ? e.message : '分组加载失败')
     }
   }, [])
   useEffect(() => {
@@ -107,7 +113,7 @@ export function useProjectGroups(reload: () => Promise<void>) {
 export type GroupController = ReturnType<typeof useProjectGroups>
 
 /** 接收 model（目录控制器）与 projects（项目列表），返回管理弹窗。编辑开始时固定目标版本，不能自动套用刷新后的版本。 */
-export function ProjectGroups({ model, projects }: { model: GroupController; projects: HubProject[] }) {
+export function ProjectGroups({ model, projects }: { model: GroupController; projects: ProjectSummary[] }) {
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
   const [editing, setEditing] = useState<Group>()

@@ -2,6 +2,7 @@
 package syncer
 
 import (
+	"maps"
 	"strings"
 
 	wb "github.com/tp-life/workbench/syncer"
@@ -12,12 +13,12 @@ import (
 // 在路径中加入清理器不识别的层级。此处只转换内存中的清单，不移动、不改写远端文件。
 func (b *datasetBackend) datasetInventory(items []wb.ObjectInfo) []wb.ObjectInfo {
 	// 只在复制注册表时持读锁，遍历远端清单时不阻塞其他模块注册或读取。
-	b.engine.mu.RLock()
-	isolated := make(map[string]bool, len(b.engine.archives))
-	for id := range b.engine.archives {
-		isolated[id] = true
+	isolated := b.frozenArchives
+	if isolated == nil {
+		b.engine.mu.RLock()
+		isolated = maps.Clone(b.engine.archives)
+		b.engine.mu.RUnlock()
 	}
-	b.engine.mu.RUnlock()
 	// 清理不能调用解密或依赖网络比对。发现重复位置或损坏路径时，保留该模块全部日志和时间点，
 	// 即使普通拉取后来证明两份密文相同，也不允许清理自动消除潜在冲突的证据。
 	protected := map[string]bool{}
@@ -25,7 +26,7 @@ func (b *datasetBackend) datasetInventory(items []wb.ObjectInfo) []wb.ObjectInfo
 	for _, obj := range items {
 		key := strings.TrimPrefix(obj.Key, datasetRoot)
 		pos, isLog, err := parseLogPosition(key)
-		if !isLog || !isolated[pos.module] {
+		if !isLog || isolated[pos.module] == nil {
 			continue
 		}
 		if err != nil || seen[pos] {
@@ -39,7 +40,7 @@ func (b *datasetBackend) datasetInventory(items []wb.ObjectInfo) []wb.ObjectInfo
 		parts := strings.SplitN(logical, "/", 3)
 		if len(parts) == 3 {
 			mod := parts[1]
-			moduleScope := parts[0] == "sync" && isolated[mod]
+			moduleScope := parts[0] == "sync" && isolated[mod] != nil
 			backupScope := parts[0] == "backups" && len(isolated) > 0
 			if moduleScope || backupScope {
 				if !modern || (moduleScope && protected[mod]) {

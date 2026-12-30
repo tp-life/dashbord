@@ -1,5 +1,6 @@
-import { AIReviewButton, type AIApproval } from './AIReview'
-import { useEffect, useRef, useState } from 'react'
+/** 进展摘要仅在当前对话框内生成与编辑。用户明确保存后才提交给笔记能力，临时请求和版本不随项目同步。 */
+import { AIReviewButton, useAIInvalidation, type AIApproval } from './AIReview'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { BookPlus, Copy, FilePlus2, Loader2, Sparkles } from 'lucide-react'
 import { useShell } from './runtime'
 import { useFeatures } from './runtime'
@@ -9,7 +10,8 @@ import { Dialog } from './runtime'
 import { Segmented } from './runtime'
 import { streamSSE } from './runtime'
 import { notesLink } from './notesLink'
-import { projectAiApi, type HubProject } from './api'
+import { operationId } from './taskRequests'
+import { projectsApi, projectAiApi, type HubProject } from './api'
 
 /** 接收项目对象和关闭回调，返回摘要编辑窗。生成与笔记保存分别确认，错误留在窗口内。 */
 export function ProjectSummaryDialog({
@@ -28,9 +30,37 @@ export function ProjectSummaryDialog({
   const [err, setErr] = useState('')
   const abortRef = useRef<AbortController | null>(null)
 
+  const epoch = useRef(0)
+  const writing = useRef(false)
+  const creation = useRef<{ id: string; title: string } | null>(null)
+  const appendVersion = useRef('')
+  const [appended, setAppended] = useState(false)
+
+  /** 无参数或返回值。只有用户改变正文或重新生成时才开始新的创建和追加意图，午夜过后重试仍沿用旧标题。 */
+  const resetIntent = () => {
+    creation.current = null
+    appendVersion.current = ''
+    setAppended(false)
+  }
+
+  /** 无参数，无返回值。权限、主笔记或日期范围变化立即废弃旧流和旧写入回执，不能把旧摘要写给新的项目。 */
+  const discard = () => {
+    epoch.current++
+    abortRef.current?.abort()
+    abortRef.current = null
+    writing.current = false
+    resetIntent()
+    setSaving(false)
+    setBusy(false)
+    setText('')
+    setErr('')
+  }
+  useAIInvalidation(discard)
+
   /** 接收已核对的授权并返回 Promise<void>，仅显示当前项目与时间区间的请求错误。 */
   const run = async (approval: AIApproval) => {
     abortRef.current?.abort()
+    resetIntent()
     const ctrl = new AbortController()
     abortRef.current = ctrl
     setBusy(true)
@@ -49,53 +79,61 @@ export function ProjectSummaryDialog({
         ctrl.signal,
       )
     } catch (e: any) {
-      if (e.name !== 'AbortError') setErr(e.message || '生成失败')
+      if (!ctrl.signal.aborted && e.name !== 'AbortError') setErr(e.message || '生成失败')
     } finally {
       if (!ctrl.signal.aborted) setBusy(false)
     }
   }
 
-  useEffect(() => {
-    setBusy(false)
-    setText('')
-    setErr('')
-    return () => abortRef.current?.abort()
-  }, [project.id, days])
-
-  const appendToMainNote = async () => {
-    if (!project.note_id || !text.trim()) return
-    setSaving(true)
-    try {
-      await notesLink.append(project.note_id, `\n\n${text.trim()}\n`)
-      notify('已追加到项目主笔记', {
-        actionLabel: '打开笔记',
-        onClick: () => openLink({ module: 'notes', tab: project.note_id }),
-      })
-    } catch (e: any) {
-      notify('写入笔记失败：' + (e.message || e), true)
-    } finally {
-      setSaving(false)
+  useLayoutEffect(() => {
+    discard()
+    return () => {
+      epoch.current++
+      abortRef.current?.abort()
     }
-  }
+  }, [project.id, project.note_id, days, notesEnabled])
 
-  const saveAsSubNote = async () => {
-    if (!text.trim()) return
+  /** 接收 mode（追加或新建），返回写入完成的 Promise。两种操作互斥，失败保留原操作标识和版本，不自动重发。 */
+  const saveNote = async (mode: 'append' | 'create') => {
+    const markdown = text.trim()
+    const parent = project.note_id || ''
+    if (writing.current || busy || !markdown || !notesEnabled || (mode === 'append' && (!parent || appended))) return
+    writing.current = true
+    const current = epoch.current
     setSaving(true)
     try {
-      const today = new Date().toISOString().slice(0, 10)
-      const created = await notesLink.create({
-        title: `${project.name} · 进展摘要 (${today})`,
-        parent_id: project.note_id || undefined,
-        markdown: text.trim(),
-      })
-      notify(project.note_id ? '已保存为项目子笔记' : '已保存为新笔记', {
+      // 按项目重新核对主笔记，不能在目标被回收或改绑时自动降级成独立笔记。
+      const tree = await projectsApi.noteTree(project.id)
+      if (current !== epoch.current) return
+      if (tree.note_id !== parent || (parent ? tree.status !== 'linked' || tree.root?.id !== parent : tree.status !== 'unlinked')) {
+        notify('主笔记关联或权限已变化，请重新核对项目', true)
+        return
+      }
+      let id: string
+      if (mode === 'append') {
+        // 首次发出后即冻结版本。即便上次提交成功但回执丢失，手动重试也不能拿刚读到的新版本再追加一次。
+        appendVersion.current ||= tree.root?.updated_at || ''
+        const receipt = await notesLink.append(parent, appendVersion.current, markdown)
+        if (current !== epoch.current) return
+        id = receipt.id
+        setAppended(true)
+      } else {
+        creation.current ??= { id: operationId(), title: `${project.name} · 进展摘要 (${new Date().toISOString().slice(0, 10)})` }
+        const receipt = await notesLink.create({ ...creation.current, parent_id: parent || undefined, markdown })
+        if (current !== epoch.current) return
+        id = receipt.id
+      }
+      notify(mode === 'append' ? '已追加到项目主笔记' : parent ? '已保存为项目子笔记' : '已保存为新笔记', {
         actionLabel: '打开笔记',
-        onClick: () => openLink({ module: 'notes', tab: created.id }),
+        onClick: () => openLink({ module: 'notes', tab: id }),
       })
-    } catch (e: any) {
-      notify('创建笔记失败：' + (e.message || e), true)
+    } catch {
+      if (current === epoch.current) notify(mode === 'append' ? '追加未确认，请先核对主笔记，重试只会使用原版本' : '创建未确认，请先核对笔记目录', true)
     } finally {
-      setSaving(false)
+      if (current === epoch.current) {
+        writing.current = false
+        setSaving(false)
+      }
     }
   }
 
@@ -116,12 +154,12 @@ export function ProjectSummaryDialog({
             <Copy className="h-3.5 w-3.5" /> 复制
           </button>
           {notesEnabled && project.note_id && (
-            <button type="button" className="ui-btn" disabled={!text.trim() || busy || saving} onClick={() => void appendToMainNote()}>
-              <BookPlus className="h-3.5 w-3.5" /> 追加到项目笔记
+            <button type="button" className="ui-btn" disabled={!text.trim() || busy || saving || appended} onClick={() => void saveNote('append')}>
+              <BookPlus className="h-3.5 w-3.5" /> {appended ? '已追加到项目笔记' : '追加到项目笔记'}
             </button>
           )}
           {notesEnabled && (
-            <button type="button" className="ui-btn ui-btn-primary" disabled={!text.trim() || busy || saving} onClick={() => void saveAsSubNote()}>
+            <button type="button" className="ui-btn ui-btn-primary" disabled={!text.trim() || busy || saving} onClick={() => void saveNote('create')}>
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FilePlus2 className="h-3.5 w-3.5" />}
               {project.note_id ? '存为项目子笔记' : '存为笔记'}
             </button>
@@ -140,7 +178,7 @@ export function ProjectSummaryDialog({
               { value: '30', label: '近 30 天' },
             ]}
           />
-          <AIReviewButton type="button" className="ui-btn h-8 text-[12px]" disabled={busy} url={projectAiApi.summaryUrl(project.id)}
+          <AIReviewButton type="button" className="ui-btn h-8 text-[12px]" disabled={busy || saving} url={projectAiApi.summaryUrl(project.id)}
             input={{ days: Number(days) }} onSend={run}>
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
             {text ? '重新生成' : '预览并生成'}
@@ -153,7 +191,11 @@ export function ProjectSummaryDialog({
           <textarea
             className="ui-textarea min-h-[320px] font-mono text-[12.5px] leading-relaxed"
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            disabled={busy || saving}
+            onChange={(e) => {
+              if (e.target.value.trim() !== text.trim()) resetIntent()
+              setText(e.target.value)
+            }}
             placeholder={busy ? '正在分析提交与任务进展…' : '选择日期范围，核对发送内容后生成摘要。'}
           />
         )}

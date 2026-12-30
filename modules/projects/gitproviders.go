@@ -1,3 +1,4 @@
+// Git 平台账号与仓库访问适配器。凭据只用于当前授权请求，账号变化时及时回收关联的本机采样。
 package projects
 
 import (
@@ -755,6 +756,7 @@ func (m *Module) handleListGitAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// handleCreateGitAccount 接收 w（响应）和 r（账号资料），无返回值。验证或写入失败时返回错误，成功后重查自动匹配的项目。
 func (m *Module) handleCreateGitAccount(w http.ResponseWriter, r *http.Request) {
 	var in GitAccountInput
 	if !decode(w, r, &in) {
@@ -785,9 +787,11 @@ func (m *Module) handleCreateGitAccount(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	m.invalidateCIAccount(created.ID)
 	writeJSON(w, http.StatusCreated, accountViewFromStore(*created))
 }
 
+// handleUpdateGitAccount 接收 w（响应）和 r（更新请求），无返回值。验证失败保留原账号，写入成功后撤销旧授权下的缓存。
 func (m *Module) handleUpdateGitAccount(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if id == BuiltinGitHubAccountID {
@@ -843,9 +847,11 @@ func (m *Module) handleUpdateGitAccount(w http.ResponseWriter, r *http.Request) 
 		storeErr(w, err)
 		return
 	}
+	m.invalidateCIAccount(id)
 	writeJSON(w, http.StatusOK, accountViewFromStore(*updated))
 }
 
+// handleDeleteGitAccount 接收 w（响应）和 r（待删除账号），无返回值。拒绝删除内置账号，仓储失败不提前丢弃缓存。
 func (m *Module) handleDeleteGitAccount(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if id == BuiltinGitHubAccountID {
@@ -856,6 +862,7 @@ func (m *Module) handleDeleteGitAccount(w http.ResponseWriter, r *http.Request) 
 		storeErr(w, err)
 		return
 	}
+	m.invalidateCIAccount(id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

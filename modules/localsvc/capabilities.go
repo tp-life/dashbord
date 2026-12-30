@@ -43,8 +43,11 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return
 	}
 	man := m.Manifest()
+	// 认证只允许原生写入。不得为该能力提供 JSON 回退，否则面板可能冒用内置身份。
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(sudoInputV1), nil, m.provideSudoInput)
 	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(referenceLookupV1), nil, m.lookupReferences)
 	// 只提供原生处理器，避免 HTTP 调用者通过 JSON 接口获取进程控制或日志。
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(workflowProcessV1), nil, m.handleWorkflowProcess)
 	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(projectImpactV1), nil, m.handleProjectImpact)
 	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(deploymentProcessV1), nil, m.handleDeploymentProcess)
 	_ = contract.RefStatusV1.Provide(b, m.ID(), man.MustCapability(contract.RefStatusV1.ID),

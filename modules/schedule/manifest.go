@@ -10,6 +10,12 @@ import (
 // RegisterCapabilities binds handlers to these specs via Manifest().MustCapability(...) so each
 // capability is declared once and reported identically by GET /api/modules and Broker.
 var scheduleCapabilitySpecs = []module.CapabilitySpec{
+	{ID: previewBatch, Title: "预览任务今日空档", Description: "读取当前来源的安排和今日可用时间", Effect: "read", Visibility: "compiled_only", PermissionLabel: "预览任务今日空档"},
+	{ID: planBatch, Title: "批量确认今日安排", Description: "复核任务约束后一次保存多个时间块", Effect: "write", Visibility: "compiled_only", PermissionLabel: "批量确认今日安排"},
+	{ID: pendingRefs, Title: "核对未开始的安排", Description: "只读取本来源未来计划的引用和版本", Effect: "read", Visibility: "compiled_only", PermissionLabel: "核对未开始的安排"},
+	{ID: releaseRefs, Title: "释放已结束任务的占用", Description: "保留历史，仅释放版本相符的未来时间块", Effect: "write", Visibility: "compiled_only", PermissionLabel: "释放已结束任务的占用"},
+	{ID: previewRefV1, Title: "预览外部任务空档", Description: "只返回可选的起止时间或原任务已占用的时段", Effect: "read", Visibility: "compiled_only", PermissionLabel: "查看可用于安排任务的空档"},
+	{ID: planRefV1, Title: "确认外部任务时间块", Description: "复核可用性并按来源与任务标识幂等创建执行时间块", Effect: "write", Visibility: "compiled_only", PermissionLabel: "安排已确认任务的执行时间块"},
 	{ID: referenceLookupV1, Title: "查询日程与待办关联", Description: "仅按指定标识向内置反向引用索引返回日程与待办的可见名称和关联标识", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取日程与待办关联摘要"},
 	{
 		ID:              contract.OccurrencesV1.ID,

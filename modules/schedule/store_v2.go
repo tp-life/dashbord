@@ -265,8 +265,14 @@ func (s *scheduleStore) ListTimeBlocksByDate(planDate string) ([]TimeBlock, erro
 	return out, rows.Err()
 }
 
+// ListTimeBlocksInRange 接收起止时间，返回相交的有效时间块或查询错误。只读取单次快照。
 func (s *scheduleStore) ListTimeBlocksInRange(from, to time.Time) ([]TimeBlock, error) {
-	rows, err := s.db().Query(`SELECT `+timeBlockCols+` FROM schedule_time_blocks WHERE deleted_at IS NULL AND status != 'released' AND start_at < ? AND end_at > ? ORDER BY start_at ASC, id ASC`, to.UTC(), from.UTC())
+	return liveBlocksBetween(s.db(), from, to)
+}
+
+// liveBlocksBetween 接收连接或事务及时间范围，返回重叠时间块或读取错误。使用半开区间避免首尾相接时误判。
+func liveBlocksBetween(db scheduleQueryer, from, to time.Time) ([]TimeBlock, error) {
+	rows, err := db.Query(`SELECT `+timeBlockCols+` FROM schedule_time_blocks WHERE deleted_at IS NULL AND status != 'released' AND start_at < ? AND end_at > ? ORDER BY start_at ASC, id ASC`, to.UTC(), from.UTC())
 	if err != nil {
 		return nil, err
 	}

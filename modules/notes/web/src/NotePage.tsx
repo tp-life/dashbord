@@ -14,6 +14,7 @@ import { AudioBlockCard, audioBlockMarkdown, FileBlockCard, fileBlockMarkdown, i
 import { LockDialog, LockScreen, useIdleLock, type LockDialogMode } from './LockViews'
 import { useCodeTheme, useNoteSettings } from './theme'
 import { renderMarkdown } from './markdown'
+import { DecisionApproval } from './DecisionApproval'
 import { LiveReference } from './LiveReference'
 import { followNoteLink } from './noteLink'
 import { ProseHtml } from './ProseHtml'
@@ -1655,6 +1656,11 @@ export default function NotePage({ id, all, onSaved, onCreateChild, onDelete, on
           </div>
         )}
 
+        {/* 未保存、被锁定、发生冲突或只读的页面不能触发人工采纳。用版本作为键撤销过期确认。 */}
+        {!focusMode && !forceReadOnly && !isTrashed && !note.locked && !conflict && save === 'saved' &&
+          note.parent_id && note.content === content && note.title === title &&
+          (content.startsWith('# 架构决策草稿') || (content.startsWith('# 架构决策 · 已采纳') && content.includes('项目任务@'))) &&
+          <DecisionApproval key={note.id + note.updated_at} note={note} pages={all} />}
         {!focusMode && children.length > 0 && (
           <section className="mt-10 border-t pt-4" style={{ borderColor: 'var(--np-line)' }}>
             <div className="mb-2 text-[11px] font-medium uppercase tracking-wide opacity-60">子页面</div>

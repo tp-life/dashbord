@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"dashbord/modules/hostkit/internal/sudoinput"
 )
 
 // ErrNotFound 表示按标识未找到记录。
@@ -37,32 +39,37 @@ func ExpandLocalPath(p string) string {
 	return p
 }
 
+// LocalSudoSource 是设备认证的只写输入端口。连接参数只携带端口，具体执行器按需调用。
+type LocalSudoSource = sudoinput.Source
+
 // Host 是仅供 SSH 和本机执行器使用的连接参数，不表示可持久化的主机档案。
 // 凭据、跳板链和指纹写入回调仅在当前进程使用。禁止将任何字段通过 JSON 传给页面或同步引擎。
 type Host struct {
-	ID                   string                `json:"-"`
-	Name                 string                `json:"-"`
-	Host                 string                `json:"-"`
-	Port                 int                   `json:"-"`
-	Username             string                `json:"-"`
-	AuthType             string                `json:"-"`
-	KeyPath              string                `json:"-"`
-	SSHKeyID             string                `json:"-"`
-	LocalKeyPath         string                `json:"-"`
-	UseSSHPassForSudo    bool                  `json:"-"`
-	JumpHostID           string                `json:"-"`
-	ViaProxy             bool                  `json:"-"`
-	HostKeyFP            string                `json:"-"`
-	OSInfo               string                `json:"-"`
-	OSFamily             string                `json:"-"`
-	Arch                 string                `json:"-"`
-	UpdatedAt            time.Time             `json:"-"`
-	Password             string                `json:"-"`
-	KeyContent           string                `json:"-"`
-	ManagedKeyPassphrase string                `json:"-"`
-	SudoPassword         string                `json:"-"`
-	JumpChain            []*Host               `json:"-"`
-	SaveHostKeyFP        func(fp string) error `json:"-"`
+	ID                   string    `json:"-"`
+	Name                 string    `json:"-"`
+	Host                 string    `json:"-"`
+	Port                 int       `json:"-"`
+	Username             string    `json:"-"`
+	AuthType             string    `json:"-"`
+	KeyPath              string    `json:"-"`
+	SSHKeyID             string    `json:"-"`
+	LocalKeyPath         string    `json:"-"`
+	UseSSHPassForSudo    bool      `json:"-"`
+	JumpHostID           string    `json:"-"`
+	ViaProxy             bool      `json:"-"`
+	HostKeyFP            string    `json:"-"`
+	OSInfo               string    `json:"-"`
+	OSFamily             string    `json:"-"`
+	Arch                 string    `json:"-"`
+	UpdatedAt            time.Time `json:"-"`
+	Password             string    `json:"-"`
+	KeyContent           string    `json:"-"`
+	ManagedKeyPassphrase string    `json:"-"`
+	SudoPassword         string    `json:"-"`
+	// 本机仅携带按次请求认证的函数，不持有明文。远端和跳板连接不得调用该端口。
+	LocalSudo     LocalSudoSource       `json:"-"`
+	JumpChain     []*Host               `json:"-"`
+	SaveHostKeyFP func(fp string) error `json:"-"`
 }
 
 // EffectiveSudoPassword 无参数，优先返回专用提权密码，仅在明确允许时复用登录密码，无可用凭据时返回空串。

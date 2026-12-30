@@ -1,13 +1,11 @@
-import { AIReviewButton } from './AIReview'
+/** 项目失败诊断只展示本次已确认请求的增量，不持久化日志或模型结果。 */
+import { AIReviewButton, useAIInvalidation } from './AIReview'
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, Sparkles, X } from 'lucide-react'
 import { streamSSE } from './runtime'
 import { projectAiApi } from './api'
 
-/**
- * Reusable AI failure-log diagnosis button + streaming markdown/text panel.
- * Automatically stays hidden when AI is not configured.
- */
+/** 无参数，返回本机模型是否就绪（boolean）。查询失败时隐藏入口。 */
 export function useAIReady(): boolean {
   const [ready, setReady] = useState(false)
   useEffect(() => {
@@ -24,7 +22,9 @@ export function AIDiagnoseTrigger({
   busy,
 }: {
   projectId: string
-  payload: { source: 'ci' | 'script'; run_id?: string; job_id?: number }
+  payload: { source: 'script'; run_id: string } | {
+    source: 'ci-lines'; job_id: number; log_source: string; log_revision: string; lines: { from: number; to: number }
+  }
   onStart: (url: string, body: unknown) => void
   busy: boolean
 }) {
@@ -33,7 +33,7 @@ export function AIDiagnoseTrigger({
   return (
     <AIReviewButton
       type="button"
-      className="ui-btn h-7 px-2 text-[12px]"
+      className={payload.source === 'ci-lines' ? 'ui-btn min-h-11' : 'ui-btn h-7 px-2 text-[12px]'}
       disabled={busy}
       url={projectAiApi.diagnoseUrl(projectId)}
       input={payload}
@@ -41,11 +41,12 @@ export function AIDiagnoseTrigger({
       title="用 AI 分析失败日志并给出排查与修复建议"
     >
       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
-      AI 诊断
+      {payload.source === 'ci-lines' ? '预览选段诊断' : 'AI 诊断'}
     </AIReviewButton>
   )
 }
 
+/** 无参数，返回诊断面板状态及启动、关闭操作。网络异常仅展示在仍有效的会话中。 */
 export function useAIDiagnose() {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -55,6 +56,7 @@ export function useAIDiagnose() {
 
   useEffect(() => () => abortRef.current?.abort(), [])
 
+  /** 接收 url（诊断接口）和 body（已确认的选择），返回 Promise<void>。新请求替换旧请求，迟到结果直接丢弃。 */
   const start = async (url: string, body: unknown) => {
     abortRef.current?.abort()
     const ctrl = new AbortController()
@@ -69,27 +71,37 @@ export function useAIDiagnose() {
         url,
         body,
         (delta) => {
+          if (ctrl.signal.aborted) return
           acc += delta
           setText(acc)
         },
         ctrl.signal,
       )
     } catch (e: any) {
-      if (e.name !== 'AbortError') setErr(e.message || '诊断失败')
+      if (!ctrl.signal.aborted && e.name !== 'AbortError') setErr(e.message || '诊断失败')
     } finally {
-      setBusy(false)
+      if (abortRef.current === ctrl && !ctrl.signal.aborted) {
+        abortRef.current = null
+        setBusy(false)
+      }
     }
   }
 
+  /** 无参数或返回值。关闭或撤权后同步中止增量接收，清除未保存的诊断与异常。 */
   const close = () => {
     abortRef.current?.abort()
+    abortRef.current = null
+    setText('')
+    setErr('')
     setOpen(false)
     setBusy(false)
   }
 
+  useAIInvalidation(close)
   return { open, busy, text, err, start, close }
 }
 
+/** 接收显示状态与忙碌标记（布尔）、内容与错误（字符串）、关闭回调，返回诊断面板或空值，无异常。 */
 export function AIDiagnosePanel({
   open,
   busy,

@@ -204,3 +204,101 @@ func TestProjectDevelopmentMigration(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+// TestEmptyProjectAndResume 接收 t（测试上下文），覆盖无仓库创建、同一表单重试与计划定位，无返回值。
+// 使用临时项目库和真实模块路由，发现重复写入、错误项目标题、正文泄露或越权执行参数时终止。
+func TestEmptyProjectAndResume(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	r := chi.NewRouter()
+	NewWithStore(st).mountPlan(r)
+	// post 接收路径和请求体（string）、预期状态码（int）及解码目标（可空指针），无返回值。
+	// 未挂载任何本机服务，摘要须保留未知状态。响应不应暴露编辑器以外的计划正文。
+	post := func(path, body string, code int, result any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/projects-hub/"+path, strings.NewReader(body)))
+		if rec.Code != code || strings.Contains(rec.Body.String(), "private-body") {
+			t.Fatalf("%s 返回 %d %s", path, rec.Code, rec.Body.String())
+		}
+		if result != nil {
+			if err := json.Unmarshal(rec.Body.Bytes(), result); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const input = `{"name":"  空项目  ","operation_id":"47bd30d6-8376-4bc5-a292-e8651e9afff2","kind":"deploy","local_dir":"/private","build_command":"ignored"}`
+	var first, retry, other Project
+	post("empty", input, http.StatusCreated, &first)
+	post("empty", input, http.StatusOK, &retry)
+	post("empty", strings.Replace(input, "空项目", "改名", 1), http.StatusConflict, nil)
+	post("empty", strings.Replace(input, "47bd30d6", "67bd30d6", 1), http.StatusCreated, &other)
+	if first.ID == "" || first.ID != retry.ID || first.ID == other.ID || first.Name != "空项目" ||
+		first.Kind != ProjectKindCode || first.LocalDir != "" || first.BuildCommand != "" || first.Slug == other.Slug {
+		t.Fatalf("空项目创建或重试错误 %+v %+v %+v", first, retry, other)
+	}
+	task, err := st.CreateTask(Task{ProjectID: first.ID, Title: "下一步", Description: "private-body", Status: TaskDoing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := st.CreateMilestone(Milestone{ProjectID: first.ID, Title: "交付", Description: "private-body", Done: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// locate 用项目、引用（string）及预期状态码（int）请求单项目摘要，返回响应。格式错误由 post 终止测试。
+	locate := func(id, ref string, status int) resumeSummary {
+		t.Helper()
+		var out resumeSummary
+		post("development/resume", fmt.Sprintf(`{"project_id":%q,"ref":%q}`, id, ref), status, &out)
+		return out
+	}
+	ref := "task:" + task.ID
+	if out := locate(first.ID, ref, 200); out.Ref != ref || out.Title != task.Title || out.Number != task.Number || out.Services != nil || out.Done {
+		t.Fatalf("任务摘要错误 %+v", out)
+	}
+	if out := locate(first.ID, "milestone:"+ms.ID, 200); !out.Done || out.Title != ms.Title || out.Number != 0 {
+		t.Fatalf("里程碑摘要错误 %+v", out)
+	}
+	if out := locate(other.ID, ref, 200); out.ProjectID != other.ID || out.Ref != "" || out.Title != "" {
+		t.Fatalf("读取到其他项目的计划 %+v", out)
+	}
+	locate(first.ID, "script:run", 400)
+	archived := true
+	if _, err := st.UpdateProjectMeta(first.ID, ProjectMeta{Archived: &archived}); err != nil {
+		t.Fatal(err)
+	}
+	locate(first.ID, ref, 404)
+	post("empty", input, http.StatusConflict, nil)
+}
+
+// TestListActivity 接收 t（*testing.T，独立项目库），无返回值。跨项目截断、误选状态或输出正文时失败。
+// 样本仅串行写入临时库，核对列表调用不需要为每个项目读取任务详情。
+func TestListActivity(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	router := chi.NewRouter()
+	NewWithStore(st).Mount(router)
+	for i := 0; i < 8; i++ {
+		p, err := st.CreateProject(Project{Name: fmt.Sprintf("list-%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, status := range []string{TaskDoing, TaskDone, TaskTodo} {
+			if _, err = st.CreateTask(Task{ProjectID: p.ID, Status: status, Title: status, Description: "private-body"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/projects-hub/list-activity", nil))
+	var rows []listActivity
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &rows) != nil ||
+		len(rows) != 8 || strings.Contains(w.Body.String(), "private-body") {
+		t.Fatal("任务摘要范围或投影错误")
+	}
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if seen[row.ProjectID] || row.Title != TaskDoing || row.UpdatedAt.IsZero() {
+			t.Fatal("重复项目或错误的任务状态")
+		}
+		seen[row.ProjectID] = true
+	}
+}

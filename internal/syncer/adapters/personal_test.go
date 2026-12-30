@@ -33,6 +33,8 @@ type testDevice struct {
 	dir string
 }
 
+// newTestDevice 以 t（*testing.T）、be（同步后端）、name（设备名）和 mods（模块开关）装配模拟设备。
+// 返回独立设备，数据库或模块装配失败时终止当前测试。配置完成前不启动同步。
 func newTestDevice(t *testing.T, be wbsyncer.Backend, name string, mods map[string]bool) *testDevice {
 	t.Helper()
 	dir := t.TempDir()
@@ -45,6 +47,10 @@ func newTestDevice(t *testing.T, be wbsyncer.Backend, name string, mods map[stri
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	// 机器与部署分属两个同步通道，共用部署模块的迁移。仅有关联的设备需要升级该模块。
+	if mods[store.SyncModProjects] || mods[store.SyncModHosts] {
+		prepareDeploySchema(t, st)
+	}
 
 	cfg, _ := st.GetSyncSettings()
 	cfg.DeviceName = name

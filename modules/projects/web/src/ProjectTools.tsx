@@ -1,7 +1,9 @@
 /** 本机项目工具。发布表单只在用户明确确认后发起写请求，历史计划不自动执行。 */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Code2, ExternalLink, FolderOpen, Loader2, Tag as TagIcon, TerminalSquare } from 'lucide-react'
 import { CAP, useCapability, useLiveEvent, useShell } from './runtime'
+import { nextPrerelease, resumeProblem, validReleaseVersion } from './releaseIntent'
+import { ReleaseRange } from './ReleaseRange'
 import { Dialog, Field } from './runtime'
 import { Notice, RowMenu, Segmented, Tag } from './runtime'
 import { openApi, relTime, releaseApi, shortSha, type HubProject, type Opener, type ReleaseIntent, type ReleasePlan } from './api'
@@ -9,52 +11,88 @@ import { openApi, relTime, releaseApi, shortSha, type HubProject, type Opener, t
 // 本机打开方式
 
 const OPENER_KEY = 'dashbord.projects.opener'
-let openersCache: Promise<Opener[]> | null = null
-/** 无参数，返回打开方式列表 Promise。查询失败时回退到空列表。 */
-const loadOpeners = () => (openersCache ??= openApi.openers().then((r) => r.openers, () => []))
-
 const OPENER_ICON = { editor: Code2, terminal: TerminalSquare, files: FolderOpen }
 
-/** 无参数，返回本机可用应用、默认选择器和打开操作。查询失败时隐藏入口。 */
+/**
+ * 无参数，返回应用列表、默认应用选择器和显式打开操作。切回页面时重新核对宿主能力，
+ * 失败仅隐藏入口。设备偏好读取失败或存储已满均不影响本次操作，用户手势以外绝不自动重试。
+ */
 export function useOpeners() {
   const { notify } = useShell()
   const [openers, setOpeners] = useState<Opener[]>([])
+  const [busy, setBusy] = useState(false)
+  const sending = useRef(false)
   useEffect(() => {
-    loadOpeners().then(setOpeners)
+    let seq = 0
+    /** 无参数、无返回值。只接受最后发起的探测，离开组件后拒绝所有迟到的应用清单。 */
+    function refresh() {
+      const request = ++seq
+      openApi.openers().then(
+        data => { if (seq === request) setOpeners(data.display ? data.openers : []) },
+        () => { if (seq === request) setOpeners([]) },
+      )
+    }
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => {
+      seq++
+      window.removeEventListener('focus', refresh)
+    }
   }, [])
-  /** 无参数，返回已保存的打开方式或首个可用应用，列表为空时返回 undefined。 */
-  const preferred = () => {
-    const saved = localStorage.getItem(OPENER_KEY)
-    return openers.find((o) => o.id === saved) || openers.find((o) => o.kind === 'editor') || openers[0]
+  /** 无参数，返回仍可用的上次选择、默认编辑器或首个程序。存储被禁用或没有候选时安全降级。 */
+  function preferred() {
+    let saved: string | null = null
+    try {
+      saved = localStorage.getItem(OPENER_KEY)
+    } catch { /* 浏览器策略不允许读取本机偏好。 */ }
+    return openers.find(o => o.id === saved) || openers.find(o => o.kind === 'editor') || openers[0]
   }
-  /** 按 projectId（string）、opener（Opener）和可选 path（string）打开项目，无返回值，错误由通知展示。 */
-  const open = (projectId: string, opener: Opener, path?: string) => {
-    if (opener.kind === 'editor') localStorage.setItem(OPENER_KEY, opener.id)
-    openApi.open(projectId, opener.id, path).then(
-      () => notify(`已用 ${opener.name} 打开`),
-      (e) => notify(e.message, true),
-    )
+  /** 接收项目标识、应用、可选相对路径和本机绑定基线，返回 Promise<void>。同一窗口等待回执时禁止重复启动。 */
+  async function open(projectId: string, opener: Opener, path?: string, expectedDir?: string) {
+    if (sending.current) return
+    sending.current = true
+    setBusy(true)
+    try {
+      // 终端需要独立的服务端批准。取消后不能落入普通打开分支。
+      if (opener.kind === 'terminal') {
+        if (!await openApi.terminal(projectId, expectedDir, path)) return
+      } else await openApi.open(projectId, opener.id, path, expectedDir)
+      if (opener.kind === 'editor') {
+        try {
+          localStorage.setItem(OPENER_KEY, opener.id)
+        } catch { /* 本次已成功，不能因写入偏好失败而诱导重复启动。 */ }
+      }
+      notify('已用 ' + opener.name + ' 打开')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '启动结果未确认，请检查工作台所在设备。', true)
+    } finally {
+      sending.current = false
+      setBusy(false)
+    }
   }
-  return { openers, preferred, open }
+  return { openers, preferred, open, busy }
 }
 
-/** 根据 project（HubProject）返回打开按钮或空元素，没有可用方式时不显示。 */
+/** 根据 project（已核对路径的项目）返回显式打开按钮或空元素。提交只传当前绑定作为比较基线，路径变化由宿主拒绝。 */
 export function OpenButton({ project }: { project: HubProject }) {
-  const { openers, preferred, open } = useOpeners()
-  if (openers.length === 0) return null
-  const main = preferred()!
+  const { openers, preferred, open, busy } = useOpeners()
+  const main = preferred()
+  if (!main || !project.local_dir) return null
   const Icon = OPENER_ICON[main.kind]
+  /** 接收 opener（应用候选），无返回值。只从点击事件调用，宿主复核错误由打开操作提示。 */
+  function launch(opener: Opener) {
+    void open(project.id, opener, undefined, project.local_dir)
+  }
   return (
     <span className="inline-flex items-center">
-      <button type="button" className="ui-btn rounded-r-none" onClick={() => open(project.id, main)} title={`用 ${main.name} 打开项目目录`}>
+      <button type="button" className="ui-btn rounded-r-none" disabled={busy} onClick={() => launch(main)}
+        title={'在工作台所在设备用 ' + main.name + ' 打开 ' + project.local_dir}>
         <Icon className="h-3.5 w-3.5" />
-        {main.name}
+        {busy ? '正在打开…' : main.name}
       </button>
       <span className="-ml-px">
-        <RowMenu
-          label="用其它程序打开"
-          items={openers.map((o) => ({ label: o.name, icon: OPENER_ICON[o.kind], onClick: () => open(project.id, o) }))}
-        />
+        <RowMenu label="用其它程序打开"
+          items={openers.map(o => ({ label: o.name, icon: OPENER_ICON[o.kind], onClick: () => launch(o) }))} />
       </span>
     </span>
   )
@@ -63,10 +101,10 @@ export function OpenButton({ project }: { project: HubProject }) {
 // 版本计划与续办
 
 /**
- * 根据 project（HubProject）展示版本预览，onClose、onDone（无参回调）分别通知关闭和成功。
+ * 根据 project（HubProject）展示版本预览，initial（可选 ReleaseIntent）指定待核对的计划，onClose、onDone（无参回调）分别通知关闭和成功。
  * 返回对话框元素。失败保留版本、完整提交及已完成步骤，用户可显式重新核对。
  */
-export function ReleaseDialog({ project, onClose, onDone }: { project: HubProject; onClose: () => void; onDone: () => void }) {
+export function ReleaseDialog({ project, initial, onClose, onDone }: { project: HubProject; initial?: ReleaseIntent; onClose: () => void; onDone: () => void }) {
   const { notify } = useShell()
   const capability = useCapability(CAP.projectScripts)
   const [sha, setSha] = useState('')
@@ -74,6 +112,8 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
   const [err, setErr] = useState('')
   const [version, setVersion] = useState('')
   const [notes, setNotes] = useState('')
+  const [notesSHA, setNotesSHA] = useState('')
+  const [draftRevision, setDraftRevision] = useState(0)
   const [push, setPush] = useState(true)
   const [ghRelease, setGhRelease] = useState(false)
   const [draft, setDraft] = useState(false)
@@ -81,16 +121,40 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; steps: string[]; error?: string; url?: string } | null>(null)
 
+  /** 接收 saved（ReleaseIntent）和 preview（ReleasePlan），仅填入匹配的计划。返回是否载入成功，目标或选项失效时提示原因。 */
+  const loadSaved = (saved: ReleaseIntent, preview: ReleasePlan) => {
+    const problem = resumeProblem(saved, preview)
+    setErr(problem)
+    if (problem) return false
+    setVersion(saved.version)
+    setSha(saved.sha)
+    setNotes(saved.notes)
+    setNotesSHA(saved.sha)
+    setDraftRevision(value => value + 1)
+    setPush(saved.push)
+    setGhRelease(saved.create_release)
+    setDraft(saved.draft)
+    setPrerelease(saved.prerelease)
+    setResult(null)
+    return true
+  }
+
   // 首次读取默认值。组件卸载后丢弃迟到的响应，避免把旧项目内容带到新的发布请求。
   useEffect(() => {
     let active = true
     releaseApi.plan(project.id).then(
       (p) => {
         if (!active) return
+        // 恢复计划时若来源已失效，不能悄悄退回 HEAD 或默认推送选项。
+        if (initial) {
+          if (loadSaved(initial, p)) setPlan(p)
+          return
+        }
         setPlan(p)
         setVersion(p.suggested)
         setSha(p.head_sha || '')
         setNotes(p.changelog)
+        setNotesSHA(p.head_sha || '')
         setPush(!!p.remote && !p.push_error)
         // 自动工作流可能自行创建平台版本，默认避免同时启动两条发布路径。
         setGhRelease(!!p.can_release && p.tag_workflows.length === 0)
@@ -98,7 +162,7 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
       (e) => { if (active) setErr(e.message) },
     )
     return () => { active = false }
-  }, [project.id])
+  }, [project.id, initial])
 
   // 同步和重连只刷新候选，保留正在核对的提交、账号和说明。刷新失败时沿用原预览，提交时服务端会再次核验。
   useLiveEvent((event) => {
@@ -109,38 +173,28 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
     )
   })
 
-  /** 载入 saved（ReleaseIntent）只更新表单，无返回值。不同仓库的历史计划不可直接复用。 */
-  const loadSaved = (saved: ReleaseIntent) => {
-    if (!plan?.target || saved.target !== plan.target || busy) return
-    setVersion(saved.version)
-    setSha(saved.sha)
-    setNotes(saved.notes)
-    setPush(saved.push)
-    setGhRelease(saved.create_release)
-    setDraft(saved.draft)
-    setPrerelease(saved.prerelease)
-    setResult(null)
-  }
-
   const level = plan && (Object.entries(plan.suggestions).find(([, v]) => v === version)?.[0] as 'patch' | 'minor' | 'major' | undefined)
-  const validVersion = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/.test(version)
+  const validVersion = validReleaseVersion(version)
+  const candidate = nextPrerelease(version)
+  const staleNotes = !!notes.trim() && notesSHA !== sha
   const existing = plan?.tags.find((t) => t.name === version)
   const conflict = !!existing && existing.sha !== sha
+  const planConflict = plan?.history?.some(item => item.target === plan.target && item.version === version && item.sha !== sha)
   const validSHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)
   // 构建元数据也允许连字符，仅用加号之前的预发布段推断默认值。重载计划时保留用户已经确认的选项。
   const isPreview = prerelease ?? version.split('+')[0].includes('-')
   const canRelease = !!plan?.can_release
   const platformName = plan?.provider_label || '平台'
   const history = plan?.history?.filter((entry) => entry.target === plan.target) || []
-  const disabled = !capability.available || !plan?.source_key || !plan.head_sha || !plan.target || busy || !validVersion || !validSHA || conflict ||
+  const disabled = !capability.available || !plan?.source_key || !plan.head_sha || !plan.target || busy || staleNotes || !validVersion || !validSHA || conflict || planConflict ||
     (push && (!!plan.push_error || (ghRelease && !canRelease)))
 
-  /** 无参数，返回 Promise<void>。结果未知时保留既有步骤，只有服务端明确确认完成才通知成功。 */
-  const submit = async () => {
+  /** 接收 saveOnly（是否仅登记计划），返回 Promise<void>。保存和执行使用不同端点，超时或失败均保留输入，禁止自动重试。 */
+  const submit = async (saveOnly: boolean) => {
     if (disabled || !plan?.source_key || !plan.head_sha || !plan.target) return
     setBusy(true)
     try {
-      const r = await releaseApi.create(project.id, {
+      const input = {
         version,
         notes,
         push,
@@ -151,14 +205,24 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
         create_release: push && ghRelease,
         draft: push && ghRelease && draft && plan.provider !== 'gitlab',
         prerelease: push && ghRelease && isPreview && plan.provider !== 'gitlab',
-      })
+      }
+      // 独立保存请求即使发给旧服务端，也不能被解释成已确认执行。
+      if (saveOnly) {
+        await releaseApi.save(project.id, input)
+        notify('版本计划已保存，未创建标签或推送')
+        onDone()
+        onClose()
+        return
+      }
+      const r = await releaseApi.create(project.id, input)
       setResult({ ok: !!r.ok, steps: r.steps || [], error: r.error, url: r.release_url })
       if (r.ok) {
         notify(push && ghRelease ? (draft ? '已核实平台草稿' : `已发布 ${version}`) : `已核实标签 ${version}`)
         onDone()
       }
     } catch (e: any) {
-      setResult({ ok: false, steps: result?.steps || [], error: e.message })
+      if (saveOnly) setErr(e.message || '计划保存结果未知，请刷新核对')
+      else setResult({ ok: false, steps: result?.steps || [], error: e.message })
     } finally {
       setBusy(false)
     }
@@ -181,7 +245,8 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
               取消
             </button>
             {result && <button type="button" className="ui-btn" disabled={busy} onClick={() => setResult(null)}>返回编辑</button>}
-            <button type="button" className="ui-btn ui-btn-primary" disabled={disabled} onClick={submit}>
+            {!result && <button type="button" className="ui-btn" disabled={disabled} onClick={() => void submit(true)}>仅保存计划</button>}
+            <button type="button" className="ui-btn ui-btn-primary" disabled={disabled} onClick={() => void submit(false)}>
               {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <TagIcon className="h-3.5 w-3.5" />}
               {result || existing ? `核对并续办 ${version}` : push ? `创建并推送 ${version}` : `创建标签 ${version}`}
             </button>
@@ -216,7 +281,7 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
         <fieldset disabled={busy} className="min-w-0 space-y-4">
           {history.length > 0 && (
             <Field label="历史计划" hint="选择后只填入表单。请核对目标与说明后再确认。">
-              <select className="ui-input" value="" onChange={(e) => loadSaved(history[Number(e.target.value)])}>
+              <select className="ui-input" value="" onChange={(e) => loadSaved(history[Number(e.target.value)], plan)}>
                 <option disabled value="">选择已确认的计划…</option>
                 {history.map((entry, index) => (
                   <option key={index} value={index}>{entry.version} · {shortSha(entry.sha)} · {entry.create_release ? entry.draft ? '草稿' : 'Release' : entry.push ? '推送标签' : '本地标签'} · {entry.notes.slice(0, 36)}</option>
@@ -224,10 +289,18 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
               </select>
             </Field>
           )}
-          <Field label="完整提交 SHA" hint={sha !== plan.head_sha ? '目标与当前 HEAD 不同，自动生成的说明基于 HEAD，请核对变更范围。' : '默认使用打开窗口时的 HEAD。'}>
+          <Field label="完整提交 SHA" hint={sha !== plan.head_sha ? '目标与当前 HEAD 不同，请按目标提交核对说明。' : '默认使用打开窗口时的 HEAD。'}>
             <input className="ui-input font-mono" value={sha} onChange={(e) => setSha(e.target.value.trim().toLowerCase())} />
           </Field>
           {!validSHA && <Notice tone="warn">请输入 40 或 64 位完整提交 SHA。</Notice>}
+          {plan.range_warning && <Notice tone="warn">HEAD 的默认说明未生成。{plan.range_warning}。仍可填写说明或核对已有计划。</Notice>}
+          {validSHA && staleNotes && <Notice tone="warn">
+            现有说明来自另一提交。请重新生成，或核对后保留当前文字。
+            <button type="button" className="ui-btn ml-2" onClick={() => setNotesSHA(sha)}>已核对，保留说明</button>
+          </Notice>}
+          {validSHA && <ReleaseRange key={draftRevision + '/' + sha} project={project.id} plan={plan} sha={sha}
+            apply={text => { setNotes(text); setNotesSHA(sha) }} />}
+          {planConflict && <Notice tone="warn">该仓库的同名计划指向其他提交，请更换版本号。</Notice>}
           {plan.push_error && <Notice tone="warn">{plan.push_error}</Notice>}
           {(plan.dirty || plan.unpushed !== 0 || (plan.default_branch && plan.branch !== plan.default_branch)) && (
             <Notice tone="warn">
@@ -249,7 +322,7 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
           <div className="grid gap-4 sm:grid-cols-[1fr_auto]">
             <Field
               label="版本号"
-              hint={plan.last_tag ? `上一个标签 ${plan.last_tag}，之后有 ${plan.commits} 个提交` : `还没有标签，共 ${plan.commits} 个提交`}
+              hint={plan.range_warning ? '请选择版本或手动输入。' : sha !== plan.head_sha ? '下方升级建议以当前 HEAD 为基准，请核对目标版本。' : plan.last_tag ? `上一个标签 ${plan.last_tag}，之后有 ${plan.commits} 个提交` : `还没有标签，共 ${plan.commits} 个提交`}
             >
               <input className="ui-input font-mono" value={version} onChange={(e) => { setVersion(e.target.value.trim()); setPrerelease(null) }} />
             </Field>
@@ -266,16 +339,24 @@ export function ReleaseDialog({ project, onClose, onDone }: { project: HubProjec
             </Field>
           </div>
           {!validVersion && <div className="text-[12px] text-tone-error">格式应为 v1.2.3，可带 -beta.1 之类后缀</div>}
+          {candidate && <button type="button" className="ui-btn max-w-full break-all" onClick={() => {
+            setVersion(candidate)
+            setPrerelease(null)
+          }}>使用预发布版本 {candidate}</button>}
           {existing && <Notice tone={conflict ? 'error' : 'warn'}>{conflict
             ? `本地标签已指向 ${existing.sha}，不能移动到其他提交。`
             : '本地标签已指向该提交，续办将保留原标签及说明。'}</Notice>}
-          {level && level === plan.level && plan.commits > 0 && (
+          {sha === plan.head_sha && level && level === plan.level && plan.commits > 0 && (
             <div className="-mt-2 text-[12px] text-muted">
               按提交推荐：{plan.level === 'major' ? '有不兼容变更' : plan.level === 'minor' ? '有新功能' : '只有修复和其它改动'}
             </div>
           )}
           <Field label="更新说明" hint="从提交信息生成（识别 feat / fix / 新增 / 修复 等前缀），用于新标签和平台 Release">
-            <textarea className="ui-textarea h-56 font-mono text-[12px] leading-relaxed" value={notes} onChange={(e) => setNotes(e.target.value)} />
+            <textarea className="ui-textarea h-56 font-mono text-[12px] leading-relaxed" value={notes} onChange={(e) => {
+              // 手动修改不代表已核对另一提交的文字。清空重写或明确保留后再允许保存。
+              if (!notes.trim() || !e.target.value.trim()) setNotesSHA(sha)
+              setNotes(e.target.value)
+            }} />
           </Field>
           <div className="space-y-2 text-[13px]">
             <label className="flex items-center gap-2">

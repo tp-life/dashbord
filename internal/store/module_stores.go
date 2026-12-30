@@ -1,3 +1,4 @@
+// 旗舰仓储工厂提供宿主资源和基础服务。可选同步分区在工作台完成注册后由组合根单独连接。
 package store
 
 import (
@@ -12,7 +13,6 @@ import (
 	modbooks "dashbord/modules/books"
 	modcodelab "dashbord/modules/codelab"
 	modcollect "dashbord/modules/collect"
-	deploymodel "dashbord/modules/deploy/model"
 	deployrecords "dashbord/modules/deploy/records"
 	deploystore "dashbord/modules/deploy/store"
 	moddevtools "dashbord/modules/devtools"
@@ -30,22 +30,8 @@ import (
 	modwarnings "dashbord/modules/warnings"
 )
 
-// Module store factories bound to this flagship SQLite connection. Every instance gets the event
-// sink (SetPublisher), so cross-module cleanup travels as contract events (notes.purged,
-// notes.refs_changed, projects.deleted, deploy.host_deleted) that the referencing modules handle on
-// their own tables; cross-module reads go through the broker from each module's Register. What
-// stays here is host-owned data (git accounts, SSH keys, GitHub / panel settings, reading chats),
-// the sync wire-compatibility bridges (remote deployments inside "projects", note digests inside
-// "notes") and the deployrecords.Records composition.
-
-// repairLegacyModuleConfigs 无参数，在旧库引导完成后将连接和密钥交给各模块的升级入口。
-// 在开放访问前串行调用，各所有者独立提交可重入的修复事务。返回首个失败，下一次打开时重试。
-func (s *Store) repairLegacyModuleConfigs() error {
-	if err := modprojects.RepairLegacyConfig(s.db, s.cipher); err != nil {
-		return err
-	}
-	return deploystore.RepairLegacyConfig(s.db, s.cipher)
-}
+// 工厂为模块装配同一宿主的内核连接和事件发布器。引用方自行处理删除通知并维护自己的表。
+// 业务查询使用注册时取得的能力，宿主仅装配账号、密钥、设置和必要的兼容端口。
 
 // SetPublisher installs the event sink handed to every module store (normally the bus's Publish).
 // Stores created before the call publish through it as well.
@@ -113,26 +99,6 @@ func (s *Store) CollectStore() *modcollect.Store {
 	return modcollect.NewStore(s.mustWorkbenchStore("CollectStore"))
 }
 
-// deploymentReader 无参数，返回部署侧项目读取端口。装配总线后始终使用原总线，缺少提供方不回退。
-// 独立存储环境没有应用注册流程，只注册同一只读处理器。读取开关异常时拒绝访问，不绕过权限。
-func (s *Store) deploymentReader() deployrecords.ProjectReader {
-	s.pubMu.RLock()
-	b := s.moduleBroker
-	s.pubMu.RUnlock()
-	if b == nil {
-		// 独立宿主按设备设置判断功能开关。每次调用单独读取，避免切换功能后沿用旧的授权。
-		b = broker.New(func(id string) bool {
-			flags, err := s.GetLocalFeatures()
-			enabled, explicit := flags[id]
-			return err == nil && (!explicit || enabled)
-		}, nil)
-		if err := s.ProjectsStore().ProvideDeploymentReader(b); err != nil {
-			return deployrecords.ProjectReader{}
-		}
-	}
-	return deployrecords.NewProjectReader(b)
-}
-
 // SetModuleBroker 在装配模块前绑定宿主总线 b（*broker.Broker），无返回值及错误。
 // 读写指针由 pubMu 保护，调用能力时不持锁，避免与事件发布互锁。
 func (s *Store) SetModuleBroker(b *broker.Broker) {
@@ -143,20 +109,29 @@ func (s *Store) SetModuleBroker(b *broker.Broker) {
 
 // DeployStore 无参数，返回部署仓储。内核初始化失败保留原有行为，项目缺失延迟至读取时处理。
 func (s *Store) DeployStore() *deploystore.Store {
-	return s.deployStoreWithReader(s.deploymentReader())
+	ds, _ := s.deploymentPorts()
+	return ds
 }
 
-// deployStoreWithReader 按 reader（deployrecords.ProjectReader）装配部署仓储，返回仓储指针。
-// 只注入只读查询，不向部署传递项目仓储或写入权限。内核未初始化沿用宿主错误。
-func (s *Store) deployStoreWithReader(reader deployrecords.ProjectReader) *deploystore.Store {
-	return deploystore.NewStore(s.mustWorkbenchStore("DeployStore"), deploystore.Hooks{
-        ManagedKeyMu:&s.managedKeyMu,
-        ManagedKeyExists:s.managedKeyExists,
-        DeleteManagedKey:s.deleteManagedKey,
-		GetProject:        reader.GetProject,
-		ProjectSummary:    reader.Summary,
-		LocalSudoPassword: s.LocalServicesStore().LocalSudoPassword,
-		Publish:           s.publish,
+// deploymentPorts 无参数，返回同一宿主的部署仓储和项目只读客户端。内核未初始化沿用宿主错误。
+// 仅在锁内复制总线，读取和本机提权端口都绑定此快照。缺席时不自行构造其他模块的仓储或注册提供者。
+// 不在注册阶段改写已经创建的端口，避免同一数据库上的另一工作台接管调用者身份。
+func (s *Store) deploymentPorts() (*deploystore.Store, deployrecords.ProjectReader) {
+	s.pubMu.RLock()
+	b := s.moduleBroker
+	s.pubMu.RUnlock()
+	reader := deployrecords.NewProjectReader(b)
+	ds := deploystore.NewStore(s.mustWorkbenchStore("DeployStore"), deploystore.Hooks{
+		ManagedKeyMu:     &s.managedKeyMu,
+		ManagedKeyExists: s.managedKeyExists,
+		DeleteManagedKey: s.deleteManagedKey,
+		GetProject:       reader.GetProject,
+		ProjectSummary:   reader.Summary,
+		ProjectSummaries: reader.Summaries,
+		LocalSudo:        deployrecords.NewSudoSource(b),
+		Publish:          s.publish,
+		ConnectorEnabled: s.connectorEnabled,
+		// 接收 id（string，密钥标识），返回托管材料与可用标记，读取失败不向部署泄露宿主错误。
 		ManagedKey: func(id string) (deploystore.ManagedKey, bool) {
 			k, err := s.GetSSHKey(id)
 			if err != nil || k == nil {
@@ -165,6 +140,7 @@ func (s *Store) deployStoreWithReader(reader deployrecords.ProjectReader) *deplo
 			return deploystore.ManagedKey{Name: k.Name, PrivateKey: k.PrivateKey, Passphrase: k.Passphrase}, true
 		},
 	})
+	return ds, reader
 }
 
 type deployStoreEmbedded = deploystore.Store
@@ -177,7 +153,6 @@ type deployHostServices interface {
 	UpdateSSHKey(string, hostmodel.SSHKeyInput) (*hostmodel.SSHKey, error)
 	GetCloudflareConfig() (*hostmodel.CloudflareConfig, error)
 	SaveCloudflareConfig(hostmodel.CloudflareConfigInput) (*hostmodel.CloudflareConfig, error)
-	GetHostActionsSettings() (*deploymodel.HostActionsSettings, error)
 }
 
 // deployRecordsBridge 仅装配部署运行时所需服务和只读项目端口。
@@ -187,36 +162,6 @@ type deployRecordsBridge struct {
 	deployrecords.ProjectReader
 }
 
-// LocalHost synthesizes a transient Host descriptor representing the machine running this Dashbord
-// process. It is never persisted in the `hosts` table and never emitted to multi-device sync.
-func (s *Store) LocalHost() *deploymodel.Host {
-	var sudoPass string
-	if s != nil {
-		sudoPass = s.LocalServicesStore().LocalSudoPassword()
-	}
-	return deploymodel.LocalHost(sudoPass)
-}
-
-// GetHostActionsSettings returns host quick-action prefs along with current connector enabled states
-// and effective visibility (satisfies deploy/records.Records).
-func (s *Store) GetHostActionsSettings() (*deploymodel.HostActionsSettings, error) {
-	prefs, err := s.DeployStore().GetHostActionsPrefs()
-	if err != nil {
-		return nil, err
-	}
-	connStates := make(map[string]bool, 2)
-	for _, id := range []string{"tailscale", "proxyd"} {
-		if c, err := s.GetConnector(id); err == nil && c != nil {
-			connStates[id] = c.Enabled
-		}
-	}
-	return &deploymodel.HostActionsSettings{
-		Prefs:               prefs,
-		ConnectorStates:     connStates,
-		EffectiveExtensions: deploymodel.ResolveHostExtensionVisibility(prefs, connStates),
-	}, nil
-}
-
 // DeployRecordsBridge 仅向部署装配所需存储。穿透与本机服务通过各自的宿主能力协作。
 type DeployRecordsBridge = deployRecordsBridge
 
@@ -224,8 +169,7 @@ var _ deployrecords.Records = (*deployRecordsBridge)(nil)
 
 // DeployRecords 无参数，装配部署和主机运行端口，返回本次宿主的桥接对象，初始化错误由宿主报告。
 func (s *Store) DeployRecords() deployRecordsBridge {
-	reader := s.deploymentReader()
-	ds := s.deployStoreWithReader(reader)
+	ds, reader := s.deploymentPorts()
 	return deployRecordsBridge{
 		deployHostServices:  s,
 		deployStoreEmbedded: ds,
@@ -289,7 +233,7 @@ func (s *Store) NotesStore() *modnotes.Store {
 	return ns
 }
 
-// ---------- ProjectsStore: host-owned credentials and the deployment sync bridge ----------
+// 项目仓储只在这里装配宿主自有的凭据及设置。
 
 type flagshipGitAccountBridge struct{ st *Store }
 
@@ -372,7 +316,7 @@ func (b flagshipGitAccountBridge) DeleteGitAccount(id string) error {
 }
 
 // ProjectsStoreHooks 无参数，返回项目仓储的宿主端口，内核未就绪时沿用宿主错误。
-// 绑定项目同步分区和部署模块的版本化记录协议，不读取项目或部署私表，不在宿主转换业务载荷。
+// 从工厂创建项目仓储不代表部署已安装。只有工作台完成注册时才可装配实际存在的历史分区。
 func (s *Store) ProjectsStoreHooks() modprojects.StoreHooks {
 	return modprojects.StoreHooks{
 		// 接收 ctx（查询上下文）和 summaries（是否读取列表摘要），返回项目分区完整索引或查询错误。
@@ -380,6 +324,7 @@ func (s *Store) ProjectsStoreHooks() modprojects.StoreHooks {
 			return s.openSyncConflictIndex(ctx, SyncModProjects, summaries)
 		},
 		GitAccounts: flagshipGitAccountBridge{st: s},
+		// 接收 id（托管密钥标识），返回授权操作需要的密钥材料或读取错误，不读取磁盘私钥。
 		GetSSHKey: func(id string) (*modprojects.SSHKeyMaterial, error) {
 			k, err := s.GetSSHKey(id)
 			if err != nil {
@@ -389,7 +334,7 @@ func (s *Store) ProjectsStoreHooks() modprojects.StoreHooks {
 				ID: k.ID, Name: k.Name, PrivateKey: k.PrivateKey, Passphrase: k.Passphrase,
 			}, nil
 		},
-		DeploymentSync: deploystore.NewDeploymentSyncV1(s.mustWorkbenchStore("ProjectsStoreHooks")),
+		// 无参读取本机仓库刷新周期。设置不可读时返回项目默认分钟数，不向外传递错误。
 		RepoRefreshMinutes: func() int {
 			if ps, err := s.GetPanelSettings(false); err == nil {
 				return ps.RepoRefreshMinutes

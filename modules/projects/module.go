@@ -59,12 +59,15 @@ type PathDetector func(path string) (LocalDetectInfo, error)
 type Module struct {
 	// 仅在注册阶段写入，之后只读。项目待办异常不应阻塞整个工作台启动。
 	// DraftOwner 由宿主从已鉴权请求中解析稳定的库内用户标识。未提供时只允许普通在线表单。
-	DraftOwner func(*http.Request) string
-	syncPaused bool
-	st         *Store
-	Events     *events.Bus
-	AI         LLMStreamer
-	aiReviews  aiReviews
+	DraftOwner     func(*http.Request) string
+	syncPaused     bool
+	st             *Store
+	Events         *events.Bus
+	AI             LLMStreamer
+	aiReviews      aiReviews
+	handoffExports aiReviews       // 交接文件确认独立于模型请求，停止或退出后旧预览不能直接导出。
+	replays        actionApprovals // 普通命令从历史重新预览后签发独立批准。
+	terminals      actionApprovals // 终端使用独立的一次性授权，项目命令批准和模型授权均不可复用。
 	// Broker reaches sibling modules (notes for the linked note tree); nil leaves them out.
 	Broker     *broker.Broker
 	Detect     Detector
@@ -74,15 +77,24 @@ type Module struct {
 	// Loc is the time zone all-day tasks and milestones are laid out in.
 	Loc *time.Location
 
-	gh            *githubClient
-	ci            ciCache
-	readme        readmeCache
-	runs          scriptRuns
-	clones        cloneManager
-	testTransport http.RoundTripper
+	gh               *githubClient
+	ci               ciCache
+	localCIApprovals actionApprovals // 本机脚本的单次批准不可用于远端 CI。
+	ciApprovals      actionApprovals // 远端运行确认独立于本机命令、发布及模型批准，进程退出即失效。
+	readme           readmeCache
+	runs             scriptRuns
+	workflows        workflowEngine       // 设备内编排授权、活动作业和取消入口。
+	profilePermits   profilePermits       // 运行配置只在执行设备申请短期批准。
+	environments     environmentApprovals // 本机虚拟环境创建许可，不进入数据库或同步。
+	reviews          reviewLedger         // 短时确认与回执只在当前进程有效，不保存凭据或正文。
+	repoBatches      repoBatchLedger      // 本机分组操作的单次批准和执行回执，重启后失效。
+	clones           cloneManager
+	testTransport    http.RoundTripper
 
 	opMu sync.Mutex
-	busy map[string]string // project id -> running remote op
+	busy map[string]string // 项目标识与正在运行的操作。
+	// 同一个仓库可以由多个项目绑定。Git 写入额外按真实公共目录互斥，不持久化本机路径。
+	workspaceBusy map[string]chan struct{}
 
 	stopMu sync.Mutex
 	stop   chan struct{}
@@ -90,6 +102,10 @@ type Module struct {
 	// refreshCh carries a new repo status check interval (panel settings, minutes; 0 = off) to the
 	// running refresh loop.
 	refreshCh chan int
+	// 合并短时间内的多次计划变更，关闭和重启期间丢失的信号由启动核对补齐。
+	scheduleWake chan struct{}
+	checks       checkQueue
+	commitPages  commitSegments // 仅缓存本机提交号的只读顺序，无用户偏好。
 }
 
 func New(wb *wbstore.Store) *Module {
@@ -98,15 +114,16 @@ func New(wb *wbstore.Store) *Module {
 
 func NewWithStore(st *Store) *Module {
 	return &Module{
-		st:        st,
-		busy:      map[string]string{},
-		Loc:       time.Local,
-		gh:        newGitHubClient(newGitHubAuth(st)),
-		ci:        ciCache{by: map[string]*ciState{}},
-		readme:    readmeCache{by: map[string]*readmeCacheEntry{}},
-		runs:      scriptRuns{byID: map[string]*ScriptRun{}, list: map[string][]*ScriptRun{}},
-		clones:    cloneManager{byID: map[string]*CloneTask{}},
-		refreshCh: make(chan int, 1),
+		st:           st,
+		busy:         map[string]string{},
+		Loc:          time.Local,
+		gh:           newGitHubClient(newGitHubAuth(st)),
+		ci:           ciCache{by: map[string]*ciState{}},
+		readme:       readmeCache{by: map[string]*readmeCacheEntry{}},
+		runs:         scriptRuns{byID: map[string]*ScriptRun{}, list: map[string][]*ScriptRun{}},
+		clones:       cloneManager{byID: map[string]*CloneTask{}},
+		refreshCh:    make(chan int, 1),
+		scheduleWake: make(chan struct{}, 1),
 	}
 }
 
@@ -144,6 +161,16 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/projects-hub/deployment/v1", m.handleDeploymentCreate)
 	r.Put("/projects-hub/deployment/v1/{id}", m.handleDeploymentUpdate)
 	r.Get("/projects-hub", m.handleList)
+	r.Get("/projects-hub/list-page", m.handleProjectPage)
+	r.Get("/projects-hub/{id}/detail", m.handleProjectDetail)
+	r.Get("/projects-hub/list-activity", m.handleListActivity)
+	r.Get("/projects-hub/list-releases", m.handleListReleases)
+	r.Get("/projects-hub/display-options", m.handleDisplay)
+	r.Post("/projects-hub/display-options", m.handleSaveDisplay)
+	r.Get("/projects-hub/shortcuts", m.handleShortcuts)
+	r.Post("/projects-hub/shortcuts", m.handleSaveShortcuts)
+	r.Get("/projects-hub/list-views", m.handleListViews)
+	r.Post("/projects-hub/list-views", m.handleSaveListView)
 	r.Get("/projects-hub/groups", m.handleGroups)
 	r.Post("/projects-hub/groups", m.handleGroupChange)
 	r.Get("/projects-hub/groups/{groupID}/cleanup", m.handleCleanupPreview)
@@ -160,14 +187,35 @@ func (m *Module) Mount(r chi.Router) {
 	r.Post("/projects-hub/import", m.handleImport)
 	r.Post("/projects-hub/import-local", m.handleImportLocal)
 	r.Post("/projects-hub/refresh", m.handleRefreshAll)
+	r.Post("/projects-hub/refresh/stream", m.handleCheckStream)
 	// 旧服务端不认识预览字段，会把没有 ids 的拉取视为全量执行。新旧协议必须分路由。
 	r.Post("/projects-hub/batch", rejectLegacyBatch)
 	r.Post("/projects-hub/batch/v2", m.handleBatch)
+	r.Post("/projects-hub/batch/pull", m.handlePullBatch)
+	r.Post("/projects-hub/{id}/batch/preview", m.handleRepoBatchPreview)
+	r.Post("/projects-hub/{id}/batch/apply", m.handleRepoBatchApply)
+	r.Post("/projects-hub/{id}/batch/result", m.handleRepoBatchResult)
 	r.Put("/projects-hub/{id}/meta", m.handleMeta)
+	r.Post("/projects-hub/{id}/stage", m.handleStage)
 	r.Get("/projects-hub/{id}/note-tree", m.handleNoteTree)
+	r.Post("/projects-hub/{id}/activity/query", m.handleProjectActivity)
+	r.Post("/projects-hub/{id}/activity/linked-tasks", m.handleDevelopmentTasks)
+	// 控制台运行单独执行宿主的项目脚本能力检查，不允许借普通检索读取。
+	r.Post("/projects-hub/{id}/activity/scripts", m.handleScriptActivity)
+	r.Post("/projects-hub/{id}/reports/preview", m.handleProjectReport)
+	r.Post("/projects-hub/{id}/reports/risks", m.handleReportRisks)
+	// 两类设备资源分别由宿主授权，普通报告预览和保存前重读都不能顺带探测它们。
+	r.Get("/projects-hub/{id}/reports/active", m.handleArchiveActive)
+	r.Get("/projects-hub/{id}/reports/services", m.handleArchiveServices)
+	r.Post("/projects-hub/{id}/reports/ci", m.handleReportCI)
+	r.Get("/projects-hub/{id}/knowledge", m.handleKnowledge)
+	r.Post("/projects-hub/{id}/knowledge", m.handleKnowledge)
+	r.Post("/projects-hub/{id}/knowledge/create", m.handleKnowledgeCreate)
 	r.Post("/projects-hub/{id}/refresh", m.handleRefresh)
 	r.Get("/projects-hub/{id}/git/status", m.handleStatus)
 	r.Get("/projects-hub/{id}/git/log", m.handleLog)
+	r.Get("/projects-hub/{id}/git/source", m.handleSource)
+	r.Post("/projects-hub/{id}/git/compare/view", m.handleCompare)
 	r.Get("/projects-hub/{id}/git/commits/{sha}", m.handleCommit)
 	r.Get("/projects-hub/{id}/git/diff", m.handleWorkDiff)
 	r.Get("/projects-hub/{id}/git/refs", m.handleRefs)
@@ -184,7 +232,7 @@ func (m *Module) Mount(r chi.Router) {
 	m.mountReadme(r)
 }
 
-// Start runs the background status refresher until Stop/Close. Idempotent and safe to restart.
+// Start 无参数，无返回值。幂等启动后台检查和持续集成轮询，关闭后可重启，单轮失败由各自循环处理。
 func (m *Module) Start() {
 	m.stopMu.Lock()
 	if m.stop != nil {
@@ -195,57 +243,33 @@ func (m *Module) Start() {
 	runCtx, runCancel := context.WithCancel(context.Background())
 	m.stop, m.done = stop, done
 	m.stopMu.Unlock()
+	// 无参监听协程在模块关闭时撤销所有后台订阅，无返回值或错误。
 	go func() {
 		<-stop
 		runCancel()
 	}()
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
+	// 无参协程随模块停止取消日程请求，无返回值，临时错误在下一次核对时重试。
+	go func() {
+		defer wg.Done()
+		m.reconcileSchedule(runCtx)
+	}()
+	// 无参收尾协程等待所有循环完全退出后确认关闭，无返回值或错误。
 	go func() {
 		wg.Wait()
 		runCancel()
 		close(done)
 	}()
+	// 无参持续集成协程自行处理轮询错误，退出时归还等待计数，无返回值。
 	go func() {
 		defer wg.Done()
 		m.ciLoop(stop)
 	}()
+	// 无参后台协程在关闭后归还等待计数，无返回值，仓库异常不会终止模块。
 	go func() {
 		defer wg.Done()
-		select {
-		case <-stop:
-			return
-		case <-time.After(5 * time.Second):
-		}
-		m.RefreshAll(runCtx)
-		minutes := DefaultRepoRefreshMinutes
-		if m.st.hooks.RepoRefreshMinutes != nil {
-			minutes = m.st.hooks.RepoRefreshMinutes()
-		}
-		var t *time.Ticker
-		var tick <-chan time.Time
-		reset := func(min int) {
-			if t != nil {
-				t.Stop()
-				t, tick = nil, nil
-			}
-			if min > 0 {
-				t = time.NewTicker(time.Duration(min) * time.Minute)
-				tick = t.C
-			}
-		}
-		reset(minutes)
-		defer func() { reset(0) }()
-		for {
-			select {
-			case <-stop:
-				return
-			case min := <-m.refreshCh:
-				reset(min)
-			case <-tick:
-				m.RefreshAll(runCtx)
-			}
-		}
+		m.checkLoop(runCtx)
 	}()
 }
 
@@ -266,8 +290,11 @@ func (m *Module) SetRepoRefreshMinutes(minutes int) {
 	}
 }
 
-// Stop halts background repo refresh and CI polling; Start may be called again later.
+// Stop 无参数或返回值，取消在途模型调用并等待轮询退出。重复调用安全，重新启动不复用旧请求。
 func (m *Module) Stop() {
+	if m.st != nil {
+		m.st.aiRuns.cancel("")
+	}
 	m.stopMu.Lock()
 	stop, done := m.stop, m.done
 	m.stop, m.done = nil, nil
@@ -278,7 +305,9 @@ func (m *Module) Stop() {
 	}
 }
 
+// Close 无参数，关闭工作流调度与本机进程后返回空错误，等待超时保留本机检查点。
 func (m *Module) Close() error {
+	m.closeWorkflows()
 	m.stopAllScripts()
 	m.stopAllClones()
 	m.Stop()
@@ -287,14 +316,28 @@ func (m *Module) Close() error {
 
 // ---------------------------------------------------------------- refresh
 
-// Refresh reads the repository status of p and stores the snapshot.
+// Refresh 接收 ctx（调用上下文）、p（操作后的项目），返回新快照，探测失败写入 Error。
+// 提交、构建等写操作必须重新读取工作区，不能复用操作之前排队的检查。
 func (m *Module) Refresh(ctx context.Context, p *Project) *GitSnapshot {
 	dir := expandHome(p.LocalDir)
-	var snap GitSnapshot
+	status, _ := probeRepository(ctx, p, dir)
+	snap := status.GitSnapshot
+	if ctx.Err() == nil && snap.IsRepo {
+		m.syncRemote(ctx, p, dir)
+	}
+	m.store(ctx, p, &snap, dir)
+	return &snap
+}
+
+// probeRepository 接收 ctx（读取上下文）、p（项目资料）、dir（展开后的路径），返回状态、工作区文件和路径访问失败标记。
+// 本地普通目录和单文件部署都允许没有 Git。错误只写入本机快照，调用方决定是否提交。
+func probeRepository(ctx context.Context, p *Project, dir string) (Status, bool) {
+	pathFailed := false
+	snap := Status{Files: []FileChange{}}
 	switch {
 	case dir == "":
 		if strings.TrimSpace(p.RepoRemote) != "" || strings.TrimSpace(p.GithubRepo) != "" {
-			// Remote-reference project (not yet cloned locally): normal state, not an error.
+			// 仅关联远端的项目无需先克隆。
 			snap.IsRepo = false
 			snap.Branch = p.DefaultBranch
 		} else {
@@ -303,92 +346,85 @@ func (m *Module) Refresh(ctx context.Context, p *Project) *GitSnapshot {
 	default:
 		fi, err := os.Stat(dir)
 		if err != nil {
+			pathFailed = true
 			snap.Error = "本地路径不存在：" + dir
 		} else if !fi.IsDir() {
-			// Single-file local deploy project (e.g. compiled binary): normal state without Git.
+			// 单文件部署无需工作树。
 			snap.IsRepo = false
 		} else if st, err := gitStatus(ctx, dir); err != nil {
 			if errors.Is(err, errNotRepo) {
-				// Plain local directory (e.g. compiled dist folder): normal state without Git.
+				// 普通目录同样可以作为部署来源。
 				snap.IsRepo = false
 			} else {
 				snap.Error = err.Error()
 			}
 		} else {
-			snap = st.GitSnapshot
-			m.syncRemote(ctx, p, dir)
+			snap = *st
 		}
 	}
 	snap.CheckedAt = time.Now().UTC()
-	m.store(ctx, p, &snap, dir)
-	return &snap
+	return snap, pathFailed
 }
 
-// store saves a new snapshot: keeps DirtySince across dirty snapshots and links commits that
-// arrived since the previous one to tasks.
-func (m *Module) store(ctx context.Context, p *Project, snap *GitSnapshot, dir string) {
-	prevHead := ""
-	if p.Git != nil {
-		prevHead = p.Git.HeadSHA
+// retainBaseline 接收 prev（原快照，可空）与 snap（新快照），返回旧提交标识，无错误。
+// 连续脏状态沿用首次出现时间，读取失败保留提交基线，避免下一次检查漏掉新增提交。
+func retainBaseline(prev, snap *GitSnapshot) string {
+	head := ""
+	if prev != nil {
+		head = prev.HeadSHA
 	}
 	if snap.Dirty() {
 		snap.DirtySince = snap.CheckedAt
-		if p.Git != nil && p.Git.Dirty() && !p.Git.DirtySince.IsZero() {
-			snap.DirtySince = p.Git.DirtySince
+		if prev.Dirty() && !prev.DirtySince.IsZero() {
+			snap.DirtySince = prev.DirtySince
 		}
 	}
+	if snap.Error != "" {
+		snap.HeadSHA = head
+	}
+	return head
+}
+
+// store 接收 ctx（操作上下文）、p（项目）、snap（快照）、dir（本机目录）。无返回值，取消不写错误快照，缓存失败不阻断详情。
+func (m *Module) store(ctx context.Context, p *Project, snap *GitSnapshot, dir string) {
+	if ctx.Err() != nil {
+		return
+	}
+	prevHead := retainBaseline(p.Git, snap)
 	if snap.Error == "" {
 		m.linkCommits(ctx, p, prevHead, snap.HeadSHA, dir)
-	} else if prevHead != "" {
-		snap.HeadSHA = prevHead // keep the baseline while the repository is unreadable
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	_ = m.st.SetProjectGit(p.ID, snap)
 	p.Git = snap
 }
 
-// RefreshAll refreshes every non-archived project that has a local directory.
-func (m *Module) RefreshAll(ctx context.Context) {
-	list, err := m.st.ListProjects()
-	if err != nil {
-		return
-	}
-	sem := make(chan struct{}, refreshPar)
-	var wg sync.WaitGroup
-	for i := range list {
-		p := &list[i]
-		if p.Archived || strings.TrimSpace(p.LocalDir) == "" {
-			continue
-		}
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			m.Refresh(ctx, p)
-		}()
-	}
-	wg.Wait()
-}
-
-// syncRemote updates the stored remote / GitHub repository from git config. A GitHub repository
-// entered by hand is kept while no remote points at GitHub.
-func (m *Module) syncRemote(ctx context.Context, p *Project, dir string) *RepoInfo {
-	info, err := gitRepoInfo(ctx, dir)
-	if err != nil {
-		return nil
-	}
+// remoteChanges 接收 p（原资料）和 info（已清理凭据的仓库信息），返回有变化的元数据，无错误。
+// 缺少 GitHub 远端时保留手工关联，只有项目尚未选择分支时才采用检测值。
+func remoteChanges(p *Project, info *RepoInfo) ProjectMeta {
 	meta := ProjectMeta{}
-	changed := false
 	if info.Remote != p.RepoRemote {
-		meta.RepoRemote, changed = &info.Remote, true
+		meta.RepoRemote = &info.Remote
 	}
 	if info.GithubRepo != "" && info.GithubRepo != p.GithubRepo {
-		meta.GithubRepo, changed = &info.GithubRepo, true
+		meta.GithubRepo = &info.GithubRepo
 	}
 	if p.DefaultBranch == "" && info.DefaultBranch != "" {
-		meta.DefaultBranch, changed = &info.DefaultBranch, true
+		meta.DefaultBranch = &info.DefaultBranch
 	}
-	if changed {
+	return meta
+}
+
+// syncRemote 接收 ctx（操作上下文）、p（项目）、dir（本机目录）。读取失败或取消返回 nil，资料写入失败保留原值。
+func (m *Module) syncRemote(ctx context.Context, p *Project, dir string) *RepoInfo {
+	info, err := gitRepoInfo(ctx, dir)
+	if err != nil || ctx.Err() != nil {
+		return nil
+	}
+	meta := remoteChanges(p, info)
+	if meta.RepoRemote != nil || meta.GithubRepo != nil || meta.DefaultBranch != nil {
 		if np, err := m.st.UpdateProjectMeta(p.ID, meta); err == nil {
 			np.Git = p.Git
 			*p = *np
@@ -946,6 +982,7 @@ func (m *Module) handleMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
+// handleRefresh 接收 w（HTTP 响应）和 r（项目请求），无返回值。复用同一绑定的检查，失败或版本失效时提示重试。
 func (m *Module) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
@@ -962,67 +999,72 @@ func (m *Module) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("项目没有设置本地目录"))
 		return
 	}
-	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
-		m.syncRemote(r.Context(), p, dir)
+	targets, err := m.st.checkTargets(r.Context(), p.ID, 0)
+	if err != nil {
+		storeErr(w, err)
+		return
 	}
-	m.Refresh(r.Context(), p)
+	if len(targets) != 1 || targets[0].dir != p.LocalDir {
+		writeErr(w, http.StatusConflict, errors.New("项目目录已变化，请重新检查"))
+		return
+	}
+	var result checkResult
+	// 接收单仓终态，保存到请求局部变量，无回调错误。
+	err = m.runChecks(r.Context(), targets, singleCheck, nil, func(v checkResult) error { result = v; return nil })
+	if err != nil {
+		return
+	}
+	if result.State == "stale" {
+		writeErr(w, http.StatusConflict, errors.New("项目已变化，请重新检查"))
+		return
+	}
+	if result.State == "failed" && (result.status == nil || result.status.Error == "") {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("仓库检查超时或状态未能保存"))
+		return
+	}
+	p, err = m.st.GetProject(p.ID)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	// 详情页显式请求文件列表时复用同一次 Git 读取。项目再次改绑后不得把旧目录的文件归给新项目。
+	if r.URL.Query().Get("include_status") == "1" {
+		if p.LocalDir != targets[0].dir || p.Git == nil || result.CheckedAt == nil || !p.Git.CheckedAt.Equal(*result.CheckedAt) {
+			writeErr(w, http.StatusConflict, errors.New("工作区已变化，请重新检查"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"project": p, "status": result.status})
+		return
+	}
 	writeJSON(w, http.StatusOK, p)
 }
 
+// handleRefreshAll 接收 w（HTTP 响应）和 r（兼容请求），无返回值。旧客户端仍获取完整目录，取消时不再读取列表。
 func (m *Module) handleRefreshAll(w http.ResponseWriter, r *http.Request) {
 	m.RefreshAll(r.Context())
-	m.handleList(w, r)
+	if r.Context().Err() == nil {
+		m.handleList(w, r)
+	}
 }
 
-func (m *Module) handleStatus(w http.ResponseWriter, r *http.Request) {
+// handleLog 接收 w（响应）和 r（历史查询），无返回值。分页协议由客户端显式选择，保留原数组及正文接口。
+func (m *Module) handleLog(w http.ResponseWriter, r *http.Request) {
 	p, dir, ok := m.project(w, r)
 	if !ok {
 		return
 	}
-	fi, err := os.Stat(dir)
-	if err != nil {
-		m.Refresh(r.Context(), p)
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("本地路径不存在：%s", dir))
-		return
-	}
-	if !fi.IsDir() {
-		snap := GitSnapshot{IsRepo: false, CheckedAt: time.Now().UTC()}
-		m.store(r.Context(), p, &snap, dir)
-		writeJSON(w, http.StatusOK, &Status{GitSnapshot: snap, Files: []FileChange{}})
-		return
-	}
-	st, err := gitStatus(r.Context(), dir)
-	if err != nil {
-		if errors.Is(err, errNotRepo) {
-			snap := GitSnapshot{IsRepo: false, CheckedAt: time.Now().UTC()}
-			m.store(r.Context(), p, &snap, dir)
-			writeJSON(w, http.StatusOK, &Status{GitSnapshot: snap, Files: []FileChange{}})
-			return
-		}
-		m.Refresh(r.Context(), p)
-		gitHTTPErr(w, err)
-		return
-	}
-	// Keep the cached snapshot in step with what the user is looking at.
-	snap := st.GitSnapshot
-	m.store(r.Context(), p, &snap, dir)
-	st.GitSnapshot = snap
-	writeJSON(w, http.StatusOK, st)
-}
-
-func (m *Module) handleLog(w http.ResponseWriter, r *http.Request) {
-	_, dir, ok := m.project(w, r)
-	if !ok {
-		return
-	}
 	q := r.URL.Query()
+	if q.Get("page") == "1" {
+		m.handleCommitPage(w, r, p, dir)
+		return
+	}
 	skip, _ := strconv.Atoi(q.Get("skip"))
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	ref := q.Get("ref")
 	if q.Get("all") == "1" {
 		ref = "--all"
 	}
-	commits, err := gitLogFiltered(r.Context(), dir, ref, skip, limit, q.Get("q"), q.Get("author"), q.Get("path"))
+	commits, err := gitLogFiltered(context.WithValue(r.Context(), isolatedGitRead{}, true), dir, ref, skip, limit, q.Get("q"), q.Get("author"), q.Get("path"))
 	if err != nil {
 		gitHTTPErr(w, err)
 		return
@@ -1030,12 +1072,13 @@ func (m *Module) handleLog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, commits)
 }
 
+// handleCommit 接收 w（响应）与 r（只读请求），无返回值。读取完整提交与差异，失败返回 Git 诊断，请求取消时结束辅助进程。
 func (m *Module) handleCommit(w http.ResponseWriter, r *http.Request) {
 	_, dir, ok := m.project(w, r)
 	if !ok {
 		return
 	}
-	d, err := gitShow(r.Context(), dir, chi.URLParam(r, "sha"))
+	d, err := gitShow(context.WithValue(r.Context(), isolatedGitRead{}, true), dir, chi.URLParam(r, "sha"))
 	if err != nil {
 		gitHTTPErr(w, err)
 		return
@@ -1056,12 +1099,13 @@ func (m *Module) handleWorkDiff(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+// handleRefs 接收 w（响应）与 r（只读请求），无返回值。读取分支与标签，失败返回 Git 诊断，请求取消时结束辅助进程。
 func (m *Module) handleRefs(w http.ResponseWriter, r *http.Request) {
 	_, dir, ok := m.project(w, r)
 	if !ok {
 		return
 	}
-	refs, err := gitRefs(r.Context(), dir)
+	refs, err := gitRefs(context.WithValue(r.Context(), isolatedGitRead{}, true), dir)
 	if err != nil {
 		gitHTTPErr(w, err)
 		return
@@ -1084,12 +1128,18 @@ func (m *Module) handleRemoteOp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	release, ok := m.acquireProjectOp(w, p, op)
+	release, ok := m.acquireGitOperation(w, r, p, op)
 	if !ok {
 		return
 	}
 	defer release()
-
+	// 旧端推送没有请求体，保持按次自愿启用。带检查的请求只能发送已经核对的单一目标。
+	var push struct {
+		LocalCI string `json:"local_ci,omitempty"`
+	}
+	if op == "push" && r.ContentLength != 0 && !decode(w, r, &push) {
+		return
+	}
 	task := events.Task{
 		ID: uuid.NewString(), Kind: "git", Module: "projects", Title: p.Name + " · " + label,
 		Status: "running", Link: &events.Link{Module: "projects", Tab: p.ID}, StartedAt: time.Now().UTC(),
@@ -1100,7 +1150,9 @@ func (m *Module) handleRemoteOp(w http.ResponseWriter, r *http.Request) {
 	var execCfg *gitExecConfig
 	var out string
 	var err error
-	if p.GitAccountID != "" {
+	if push.LocalCI != "" {
+		out, err = m.pushWithLocalCI(opCtx, p, push.LocalCI)
+	} else if p.GitAccountID != "" {
 		viaProxy := false
 		if p.GitAccountID != BuiltinGitHubAccountID {
 			if acct, aerr := m.st.GetGitAccount(p.GitAccountID); aerr == nil {
@@ -1112,7 +1164,7 @@ func (m *Module) handleRemoteOp(w http.ResponseWriter, r *http.Request) {
 			defer execCfg.cleanup()
 		}
 	}
-	if err == nil {
+	if push.LocalCI == "" && err == nil {
 		out, err = gitRemoteOpWithExec(opCtx, dir, op, execCfg)
 	}
 	fin := time.Now().UTC()

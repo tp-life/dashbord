@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/tp-life/workbench/crypto"
 	wbstore "github.com/tp-life/workbench/store"
 
+	"dashbord/modules/hostkit/dbguard"
 	"dashbord/modules/hostkit/sealjson"
 	"dashbord/modules/localsvc/contract"
 )
@@ -22,14 +24,13 @@ import (
 // ErrNotFound is returned when a requested local service does not exist.
 var ErrNotFound = errors.New("not found")
 
-// Store is the local services module's data access over the host kernel store.
-//
-// Multi-device sync (AGENTS.md 1.1-3 — explicitly excluded): local_services and the "local"
-// settings row describe processes, units and a sudo password of this machine only.
+// Store 持有本机服务仓储。进程登记和设备提权设置仅属于当前机器，不参加同步和按模块备份。
 type Store struct {
-	wb     *wbstore.Store
-	db     *sql.DB
-	cipher *crypto.Cipher
+	// 仅用于协调同一设备库的设置更新，不记录密钥或设置内容。
+	settingsLocation dbguard.Location
+	wb               *wbstore.Store
+	db               *sql.DB
+	cipher           *crypto.Cipher
 }
 
 // NewStore binds the local services store to the host kernel's *wbstore.Store.
@@ -365,6 +366,8 @@ const DefaultLocalSampleSeconds = 5
 // localSettingsKey is the encrypted app_settings row holding the local module settings.
 const localSettingsKey = "local"
 
+// loadLocalSettings 无参数，返回当前设备的私有设置及读取、解密或解析错误。
+// 单键读取无需事务，只在本模块内部使用，外部只能查询是否已配置。
 func (s *Store) loadLocalSettings() (localSettingsPayload, error) {
 	var p localSettingsPayload
 	plain, ok, err := s.wb.GetSealedSetting(localSettingsKey)
@@ -382,6 +385,7 @@ func (s *Store) loadLocalSettings() (localSettingsPayload, error) {
 	return p, nil
 }
 
+// GetLocalSettings 无参数，返回可公开的设置快照或底层读取错误，不提供认证内容。
 func (s *Store) GetLocalSettings() (*LocalSettings, error) {
 	p, err := s.loadLocalSettings()
 	if err != nil {
@@ -390,16 +394,31 @@ func (s *Store) GetLocalSettings() (*LocalSettings, error) {
 	return &LocalSettings{HasSudoPassword: p.SudoPassword != "", SampleSeconds: p.SampleSeconds}, nil
 }
 
-// LocalSudoPassword returns the decrypted local sudo password ("" when not configured).
-func (s *Store) LocalSudoPassword() string {
-	p, err := s.loadLocalSettings()
-	if err != nil {
-		return ""
-	}
-	return p.SudoPassword
-}
+// settingsMu 串行化本进程低频的设备设置修改。宿主能为同一数据库构造多个仓储，
+// 按实例加锁会让并发采样配置覆盖刚清空的口令。进程间由设备设置专属文件锁协调，两层锁都不覆盖命令执行。
+var settingsMu sync.Mutex
 
+// SaveLocalSettings 接收 in（本机设置变更），返回不含明文的设置或读取、封装与写入错误。
+// 单键更新由内核事务提交，读改写在本模块的写锁内完成。清空优先于替换，禁止写入会影响标准输入分隔的字符。
 func (s *Store) SaveLocalSettings(in LocalSettingsInput) (*LocalSettings, error) {
+	if !in.ClearSudoPassword && strings.ContainsAny(in.SudoPassword, "\r\n\x00") {
+		return nil, errors.New("本机提权密码不能包含换行或空字符")
+	}
+	file, err := s.settingsLocation.Resolve(context.Background(), s.db, "local-settings")
+	if err != nil {
+		return nil, err
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	// 读取旧值前占用本机设置，跨进程争用时保留用户输入并要求重新读取，不能自动重试旧表单。
+	release, err := file.Try(true)
+	if errors.Is(err, dbguard.ErrBusy) {
+		return nil, errors.New("本机服务设置正在更新，请刷新后再提交")
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	p, err := s.loadLocalSettings()
 	if err != nil {
 		return nil, err
@@ -408,6 +427,10 @@ func (s *Store) SaveLocalSettings(in LocalSettingsInput) (*LocalSettings, error)
 		p.SudoPassword = ""
 	} else if in.SudoPassword != "" {
 		p.SudoPassword = in.SudoPassword
+	}
+	// 未配置设备密钥的独立宿主仍能清空历史密码，但禁止把非空密码交给会按明文保存的内核。
+	if p.SudoPassword != "" && s.cipher == nil {
+		return nil, errors.New("缺少本机加密密钥，无法保存提权密码")
 	}
 	if in.SampleSeconds != nil {
 		v := *in.SampleSeconds
@@ -423,7 +446,7 @@ func (s *Store) SaveLocalSettings(in LocalSettingsInput) (*LocalSettings, error)
 	if err != nil {
 		return nil, err
 	}
-	// Local only (sudo password of this machine): never recorded for sync.
+	// 设备口令使用本机密钥封装，不产生同步出站记录，也不作为模块快照的一部分。
 	if err := s.wb.SyncPutSealedSetting(localSettingsKey, string(raw)); err != nil {
 		return nil, err
 	}

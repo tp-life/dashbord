@@ -1,7 +1,7 @@
 /** 项目批量操作的纯函数回归，使用合成目标，无需宿主、网络及真实用户配置。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { batchTarget, canPull, sameTargets, visibleSelection } from '../src/batchTargets.ts'
+import { batchCounts, batchOutcome, retryPulls, batchTarget, canPull, previewStillCurrent, sameTargets, visibleSelection } from '../src/batchTargets.ts'
 
 /** 无参数。返回独立的模拟项目对象，可安全改动版本及工作区状态，不抛异常。 */
 function project() {
@@ -49,4 +49,35 @@ test('排除归档、未绑定、脏工作区、分叉和状态不明的项目',
   ]) {
     assert.equal(canPull({ ...a, git: { ...a.git, ...change } }), false)
   }
+})
+
+/** 无参数及返回值。预览期间隐藏、离开、改版、切换分支或出现本机改动仍能执行时断言失败。 */
+test('确认时仍需核对当前可见目标及分支状态', () => {
+  const a = project()
+  const archive = [batchTarget('archive', a)]
+  const pull = [batchTarget('pull_behind', a)]
+  assert.equal(previewStillCurrent('archive', archive, [a]), true)
+  assert.equal(previewStillCurrent('archive', archive, []), false)
+  assert.equal(previewStillCurrent('archive', archive, [{ ...a, updated_at: 'v2' }]), false)
+  assert.equal(previewStillCurrent('pull_behind', pull, [a]), true)
+  for (const delta of [{ branch: 'new' }, { head_sha: 'new' }, { changed: 1 }, { behind: 3 }]) {
+    assert.equal(previewStillCurrent('pull_behind', pull, [{ ...a, git: { ...a.git, ...delta } }]), false)
+  }
+})
+
+/** 无参数和返回值。跳过、待登记、旧协议模糊失败与已完成目标被误纳入重试时断言失败。 */
+test('批次仅重试同版本、相同工作区基线且仍可见的明确失败项', () => {
+  const outcomes = ['success', 'skipped', 'pending_sync', 'unconfirmed', 'failed', 'failed']
+  const projects = outcomes.map((_, i) => ({ ...project(), id: String(i) }))
+  const entries = projects.map((p, i) => ({ target: batchTarget('pull_behind', p), name: p.id, outcome: outcomes[i] }))
+  const report = { action: 'pull_behind', entries }
+  assert.equal(batchCounts(entries).counts.failed, 2)
+  assert.equal(batchOutcome({ ok: false }), 'unconfirmed')
+  assert.equal(batchOutcome({ ok: true, outcome: 'failed' }), 'unconfirmed')
+  assert.equal(batchOutcome({ ok: false, outcome: 'pending_sync' }), 'pending_sync')
+  assert.deepEqual(retryPulls(report, projects.slice(0, 5)), [projects[4]])
+  projects[4].git.branch = 'other'
+  projects[5].updated_at = 'v2'
+  assert.deepEqual(retryPulls(report, projects), [])
+  assert.deepEqual(retryPulls({ ...report, action: 'archive' }, projects), [])
 })

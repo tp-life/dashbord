@@ -1,18 +1,13 @@
-import { type ComponentType, useCallback, useEffect, useMemo, useState } from 'react'
+import { type ComponentType, type ReactNode, useCallback, useContext, useRef, useEffect, useMemo, useState } from 'react'
 import { Activity, AlertTriangle, Cable, Copy, FolderOpen, History, Laptop, Monitor, Search, Server, Shield, Star, Terminal, AtSign, Globe, Globe2, KeyRound, LayoutDashboard, Link2, Loader2, LogIn, LogOut, Network, Power, RefreshCw, Route, ShieldCheck, Users, X, Zap } from 'lucide-react'
 import { api, formatBytes, formatTime } from './runtime'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, StatGrid, StatTile, StatusDot, Tag } from './runtime'
 import { ShellLayout, SidebarNav, type NavItem } from './runtime'
-import { useRegisterCommands, useRegisterSearch, useShell, type CommandItem, type CommandSearch } from './runtime'
-import { Snippet } from '../proxyd/remote/ui'
-import { openDeployHost, useLiveEvent } from './runtime'
-import type { Host } from '../../types'
+import { useRegisterCommands, useShell, type CommandItem } from './runtime'
+import { useLiveEvent } from './runtime'
+import { NetworkMachinesV1, useMachineChoices } from './machines'
+import { CopyText } from './CopyText'
 import { ConnectorStateBanner, ServiceLinkCard, useConnectorSpec, useModuleTab } from '../connectorKit'
-import { useFrp } from '@workbench-modules/frp/FrpPages'
-import { FrpServersTab } from '@workbench-modules/frp/FrpServers'
-import { FrpClientsTab } from '@workbench-modules/frp/FrpClients'
-import { FrpTunnelsTab, publicAddr } from '@workbench-modules/frp/FrpTunnels'
-import { CopyText } from '@workbench-modules/frp/ConnectGuide'
 import { HeadscalePanel } from './HeadscalePanel'
 import { startPolling } from './runtime'
 
@@ -117,6 +112,7 @@ interface DeviceView {
   display_name: string
   alias?: string
   favorite: boolean
+  available_actions: string[]
 }
 interface RemotePort {
   version: 1
@@ -126,38 +122,46 @@ interface RemotePort {
   open: (detail: { deviceId: string; purpose: 'terminal' | 'desktop' | 'files' }) => void
 }
 
-/** 按 active（是否前台）、remote（可选远程能力）显示组网页。缺失能力时保留其他组网功能。 */
-export function TailscaleModule({ active, remote }: { active: boolean; remote?: RemotePort }) {
+/** 仅消费可挂载内容及计数，不向组网页传递服务端、客户端或隧道记录。 */
+type TunnelTabs = { version: 1 } & Record<'frp-servers' | 'frp-clients' | 'frp-tunnels', { count?: number; content: ReactNode }>
+
+/** 接收 active（boolean，前台状态）、remote（可选远程端口）和 tunnels（可选隧道标签）。返回组网页，缺席时回到概览。 */
+export function TailscaleModule({ active, remote, tunnels }: { active: boolean; remote?: RemotePort; tunnels?: TunnelTabs }) {
   const { notify, confirm, connectors, openConnectors } = useShell()
   const tsConn = connectors.find((c) => c.id === 'tailscale')
   const tsEnabled = Boolean(tsConn?.enabled)
   const bannerShown = tsEnabled && tsConn?.state !== 'ok'
-  const [tab, setTab] = useModuleTab<Tab>('network', TABS, tsEnabled ? 'overview' : 'frp-tunnels', active)
+  const [tab, setTab] = useModuleTab<Tab>('network', TABS, tsEnabled || !tunnels ? 'overview' : 'frp-tunnels', active)
   const [st, setSt] = useState<Status | null>(null)
   const [derpNames, setDerpNames] = useState<Record<number, string>>({})
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState('')
   const [raDevices, setRaDevices] = useState<DeviceView[]>([])
   const { services } = useConnectorSpec('tailscale')
-  const frp = useFrp(active)
+  const deviceRead = useRef(0)
 
+  /** 无参数、无返回值。撤权先清空旧动作，只有最新一轮查询可以恢复入口，读取失败保留空列表。 */
   const loadRaDevices = useCallback(() => {
-    if (!remote) return setRaDevices([])
-    remote.list()
-      .then((r) => setRaDevices(r.devices || []))
-      .catch(() => setRaDevices([]))
-  }, [remote])
+    const request = ++deviceRead.current
+    setRaDevices([])
+    if (!remote || !active) return
+    void remote.list().then((r) => {
+      if (request === deviceRead.current) setRaDevices(r.devices || [])
+    }).catch(() => {
+      if (request === deviceRead.current) setRaDevices([])
+    })
+  }, [remote, active])
 
   useEffect(() => {
-    if (!active) return
     loadRaDevices()
-  }, [active, st?.peers.length, loadRaDevices])
+    return () => { deviceRead.current += 1 }
+  }, [st?.peers.length, loadRaDevices])
 
   useLiveEvent(
     useCallback(
       (msg) => {
         if (!active) return
-        if (msg.type === 'remote-access.changed' || msg.type === 'tailscale.changed') {
+        if (msg.type === 'remote-access.changed' || msg.type === 'tailscale.changed' || msg.type === 'reset') {
           loadRaDevices()
         }
       },
@@ -165,12 +169,14 @@ export function TailscaleModule({ active, remote }: { active: boolean; remote?: 
     ),
   )
 
+  /** 接收 deviceId（string，设备稳定标识）和 purpose（动作枚举），无返回值。缺少当前授权时不切换工作区。 */
   const openRemoteAction = useCallback(
     (deviceId: string, purpose: 'terminal' | 'desktop' | 'files') => {
+      if (!remote || !raDevices.some((d) => d.id === deviceId && d.available_actions.includes(purpose))) return
       setTab(purpose === 'desktop' ? 'desktop' : 'terminal')
       remote?.open({ deviceId, purpose })
     },
-    [setTab, remote],
+    [setTab, remote, raDevices],
   )
 
   const refresh = useCallback(async () => {
@@ -227,6 +233,7 @@ export function TailscaleModule({ active, remote }: { active: boolean; remote?: 
     [notify, refresh],
   )
 
+  const hasTunnels = Boolean(tunnels)
   const commands = useMemo<CommandItem[]>(
     () => [
       ...(tsEnabled
@@ -237,60 +244,23 @@ export function TailscaleModule({ active, remote }: { active: boolean; remote?: 
           ]
         : []),
       ...(remote ? [
-      { id: 'net-ra-terminal', category: '远程访问', title: '打开快速终端工作区', icon: Terminal, module: 'network', run: () => setTab('terminal') },
-      { id: 'net-ra-desktop', category: '远程访问', title: '打开远程桌面工作区', icon: Monitor, module: 'network', run: () => setTab('desktop') },
-      { id: 'net-ra-history', category: '远程访问', title: '查看远程访问记录与安全设置', icon: History, module: 'network', run: () => setTab('history') },
+        { id: 'net-ra-terminal', category: '远程访问', title: '打开快速终端工作区', icon: Terminal, module: 'network', run: () => setTab('terminal') },
+        { id: 'net-ra-desktop', category: '远程访问', title: '打开远程桌面工作区', icon: Monitor, module: 'network', run: () => setTab('desktop') },
+        { id: 'net-ra-history', category: '远程访问', title: '查看远程访问记录与安全设置', icon: History, module: 'network', run: () => setTab('history') },
       ] : []),
-      { id: 'net-frp-tunnels', category: 'FRP 内网穿透', title: '查看 FRP 隧道', icon: Cable, module: 'network', run: () => setTab('frp-tunnels') },
-      { id: 'net-frp-servers', category: 'FRP 内网穿透', title: '管理 FRP 服务端', icon: Server, module: 'network', run: () => setTab('frp-servers') },
+      ...(hasTunnels ? [
+        { id: 'net-frp-tunnels', category: 'FRP 内网穿透', title: '查看 FRP 隧道', icon: Cable, module: 'network', run: () => setTab('frp-tunnels') },
+        { id: 'net-frp-servers', category: 'FRP 内网穿透', title: '管理 FRP 服务端', icon: Server, module: 'network', run: () => setTab('frp-servers') },
+      ] : []),
       { id: 'net-hs-cp', category: 'Headscale', title: '打开 Headscale 控制面', icon: Shield, module: 'network', run: () => setTab('headscale') },
     ],
-    [run, setTab, tsEnabled, remote],
+    [run, setTab, tsEnabled, remote, hasTunnels],
   )
   useRegisterCommands('network', commands)
 
-  const searchFn = useCallback<CommandSearch>(
-    async (q) => {
-      const term = q.trim().toLowerCase()
-      if (!term) return []
-      const items: CommandItem[] = []
-      // 远程访问设备直达动作已由 globalSearch.ts 统一提供（支持冷启动与去重），此处仅补充 FRP 隧道搜索。
-      const ov = frp.ov
-      if (ov) {
-        const srvById = new Map(ov.servers.map((s) => [s.id, s]))
-        const cliById = new Map(ov.clients.map((c) => [c.id, c]))
-        for (const p of ov.proxies) {
-          const c = cliById.get(p.client_id)
-          const srv = c ? srvById.get(c.server_id) : undefined
-          const addr = publicAddr(p, srv)
-          const hay = `${p.name} ${p.type} ${addr} ${p.local_port} ${p.remote_port} ${p.subdomain}`.toLowerCase()
-          if (!hay.includes(term)) continue
-          items.push({
-            id: `frp-proxy-${p.id}`,
-            category: 'FRP 隧道',
-            title: `${p.name} (${p.type.toUpperCase()})`,
-            sub: addr || `${p.local_ip}:${p.local_port}`,
-            icon: Cable,
-            module: 'network',
-            run: () => {
-              if (addr) {
-                navigator.clipboard?.writeText(addr).then(() => notify(`已复制隧道地址 ${addr}`)).catch(() => {})
-              }
-              setTab('frp-tunnels')
-            },
-          })
-          if (items.length >= 8) break
-        }
-      }
-      return items
-    },
-    [frp.ov, notify, setTab],
-  )
-  useRegisterSearch('network', searchFn)
-
   useEffect(() => {
-    if (active && !remote && isRaTab(tab)) setTab('overview')
-  }, [active, remote, tab, setTab])
+    if (active && ((!remote && isRaTab(tab)) || (!hasTunnels && isFrpTab(tab)))) setTab('overview')
+  }, [active, remote, hasTunnels, tab, setTab])
 
   const nav: NavItem<Tab>[] = [
     { id: 'overview', label: '概览与诊断', icon: LayoutDashboard, section: 'Tailscale' },
@@ -300,9 +270,9 @@ export function TailscaleModule({ active, remote }: { active: boolean; remote?: 
     { id: 'desktop', label: '远程桌面', icon: Monitor, section: '远程访问' },
     { id: 'history', label: '连接记录与安全', icon: History, section: '远程访问' },
     { id: 'headscale', label: '控制面管理', icon: Shield, section: 'Headscale' },
-    { id: 'frp-servers', label: '服务端', icon: Server, badge: frp.ov?.servers.length || undefined, section: 'FRP 内网穿透' },
-    { id: 'frp-clients', label: '客户端', icon: Laptop, badge: frp.ov?.clients.length || undefined, section: 'FRP 内网穿透' },
-    { id: 'frp-tunnels', label: '隧道', icon: Cable, badge: frp.ov?.proxies.filter((p) => p.enabled).length || undefined, section: 'FRP 内网穿透' },
+    { id: 'frp-servers', label: '服务端', icon: Server, badge: tunnels?.['frp-servers'].count || undefined, section: 'FRP 内网穿透' },
+    { id: 'frp-clients', label: '客户端', icon: Laptop, badge: tunnels?.['frp-clients'].count || undefined, section: 'FRP 内网穿透' },
+    { id: 'frp-tunnels', label: '隧道', icon: Cable, badge: tunnels?.['frp-tunnels'].count || undefined, section: 'FRP 内网穿透' },
   ]
   const tsTab = isTsTab(tab)
   const running = st?.backend_state === 'Running'
@@ -310,7 +280,7 @@ export function TailscaleModule({ active, remote }: { active: boolean; remote?: 
   return (
     <ShellLayout
       bleed={active && !!remote && (tab === 'terminal' || tab === 'desktop')}
-      nav={active && <SidebarNav items={nav.filter((item) => remote || !isRaTab(item.id))} active={tab} onSelect={setTab} />}
+      nav={active && <SidebarNav items={nav.filter((item) => (remote || !isRaTab(item.id)) && (tunnels || !isFrpTab(item.id)))} active={tab} onSelect={setTab} />}
       actions={
         active && tsTab &&
         tsEnabled &&
@@ -342,24 +312,22 @@ export function TailscaleModule({ active, remote }: { active: boolean; remote?: 
     >
       {remote && <remote.Workspace active={active} tab={tab} />}
       {active && <>
-      {tab === 'frp-servers' && <FrpServersTab data={frp} active={active} />}
-      {tab === 'frp-clients' && <FrpClientsTab data={frp} active={active} />}
-      {tab === 'frp-tunnels' && <FrpTunnelsTab data={frp} active={active} />}
+      {(tab === 'frp-servers' || tab === 'frp-clients' || tab === 'frp-tunnels') && tunnels?.[tab].content}
       {tab === 'headscale' && <HeadscalePanel active={active && tab === 'headscale'} />}
       {tsTab && !tsEnabled && (
         <Page>
           <EmptyState
             icon={Network}
             title="Tailscale 连接器未启用"
-            description="你可以只使用 FRP 内网穿透（左侧菜单直接切换，不受影响）；如需管理本机或远程机器上的 Tailscale / Tailnet，请先在外部工具中启用 Tailscale 连接器。"
+            description="如需管理本机或远程机器上的 Tailscale / Tailnet，请先在外部工具中启用 Tailscale 连接器。"
             action={
               <div className="flex flex-wrap justify-center gap-2">
                 <button type="button" onClick={() => openConnectors?.('tailscale')} className="ui-btn ui-btn-primary">
                   去启用 Tailscale
                 </button>
-                <button type="button" onClick={() => setTab('frp-tunnels')} className="ui-btn">
+                {tunnels && <button type="button" onClick={() => setTab('frp-tunnels')} className="ui-btn">
                   <Cable className="h-3.5 w-3.5" /> 使用 FRP 隧道
-                </button>
+                </button>}
               </div>
             }
           />
@@ -777,7 +745,10 @@ function PeersTab({
   onRemoteAction: (deviceId: string, purpose: 'terminal' | 'desktop' | 'files') => void
   onReloadRaDevices: () => void
 }) {
-  const { openTerminal, notify } = useShell()
+  const { notify } = useShell()
+  const machines = useContext(NetworkMachinesV1)
+  const terminalRequest = useRef<AbortController | null>(null)
+  useEffect(() => () => terminalRequest.current?.abort(), [machines])
   const raByNodeId = useMemo(() => new Map(raDevices.map((d) => [d.identity.target_key, d])), [raDevices])
   const togglePeerFavorite = async (raDev: DeviceView) => {
     try {
@@ -793,23 +764,27 @@ function PeersTab({
   const [batchPing, setBatchPing] = useState<Record<string, BatchPingResult>>({})
   const [batchBusy, setBatchBusy] = useState(false)
 
+  /** 接收 id（string，机器弱引用），返回 Promise<void>。切换目标或撤下端口时取消旧请求，失效由本页提示。 */
   const terminal = async (id: string) => {
+    if (!machines) return
+    terminalRequest.current?.abort()
+    const controller = new AbortController()
+    terminalRequest.current = controller
     try {
-      const h = (await api<Host[]>('/api/hosts')).find((x) => x.id === id)
-      if (h) openTerminal(h)
-      else notify('找不到关联的机器', true)
-    } catch (e: any) {
-      notify(e.message, true)
+      await machines.terminal(id, controller.signal)
+    } catch (error) {
+      if (!controller.signal.aborted) notify(error instanceof Error ? error.message : '机器不可用', true)
     }
   }
+  /** 接收 p（Peer，节点），无返回值。只将预填内容交给机器创建页，用户确认前不写入。 */
   const adopt = (p: Peer) =>
-    openDeployHost({
+    machines?.open({
       kind: 'create',
       input: {
         name: p.host_name,
         host: p.ips.find((ip) => !ip.includes(':')) || p.ips[0] || p.dns_name.replace(/\.$/, ''),
         username: /mac|darwin|ios/i.test(p.os) ? '' : 'root',
-        // Tailscale runs on a managed host, not necessarily on this machine: reach nodes through it.
+        // 远程组网需要经当前控制机器跳转，仅提供稳定标识。
         jump_host_id: st.remote ? st.target_host_id || '' : '',
       },
     })
@@ -939,15 +914,15 @@ function PeersTab({
               <div className="flex flex-wrap items-center gap-1.5">
                 {raDev && (
                   <>
-                    <button type="button" onClick={() => onRemoteAction(raDev.id, 'terminal')} className="ui-btn ui-btn-primary h-7 px-2.5 text-xs">
+                    {raDev.available_actions.includes('terminal') && <button type="button" onClick={() => onRemoteAction(raDev.id, 'terminal')} className="ui-btn ui-btn-primary h-7 px-2.5 text-xs">
                       <Terminal className="h-3.5 w-3.5" /> 终端
-                    </button>
-                    <button type="button" onClick={() => onRemoteAction(raDev.id, 'desktop')} className="ui-btn h-7 px-2.5 text-xs">
+                    </button>}
+                    {raDev.available_actions.includes('desktop') && <button type="button" onClick={() => onRemoteAction(raDev.id, 'desktop')} className="ui-btn h-7 px-2.5 text-xs">
                       <Monitor className="h-3.5 w-3.5" /> 桌面
-                    </button>
-                    <button type="button" onClick={() => onRemoteAction(raDev.id, 'files')} className="ui-btn h-7 px-2.5 text-xs">
+                    </button>}
+                    {raDev.available_actions.includes('files') && <button type="button" onClick={() => onRemoteAction(raDev.id, 'files')} className="ui-btn h-7 px-2.5 text-xs">
                       <FolderOpen className="h-3.5 w-3.5" /> 文件
-                    </button>
+                    </button>}
                     <button
                       type="button"
                       onClick={() => void togglePeerFavorite(raDev)}
@@ -978,10 +953,10 @@ function PeersTab({
                 >
                   Ping
                 </button>
-                {p.deploy_host_id ? (
+                {!machines ? null : p.deploy_host_id ? (
                   <button
                     type="button"
-                    onClick={() => openDeployHost({ kind: 'show', query: p.deploy_host_name || '' })}
+                    onClick={() => machines?.open({ kind: 'show', query: p.deploy_host_name || '', hostId: p.deploy_host_id })}
                     className="ui-btn ui-btn-ghost h-7 px-2 text-xs"
                   >
                     查看机器
@@ -1097,52 +1072,52 @@ function PeersTab({
                 </td>
                 <td>
                   <div className="flex justify-end gap-1">
-                    {raByNodeId.get(p.id) && (
+                    {raDev && (
                       <>
-                        <button
+                        {raDev.available_actions.includes('terminal') && <button
                           type="button"
-                          onClick={() => onRemoteAction(raByNodeId.get(p.id)!.id, 'terminal')}
+                          onClick={() => onRemoteAction(raDev.id, 'terminal')}
                           className="ui-icon-btn h-7 w-7 text-tone-ok"
                           title="快速终端（支持未纳管节点直接连接）"
                           aria-label="快速终端"
                         >
                           <Terminal className="h-3.5 w-3.5" />
-                        </button>
-                        <button
+                        </button>}
+                        {raDev.available_actions.includes('desktop') && <button
                           type="button"
-                          onClick={() => onRemoteAction(raByNodeId.get(p.id)!.id, 'desktop')}
+                          onClick={() => onRemoteAction(raDev.id, 'desktop')}
                           className="ui-icon-btn h-7 w-7 text-sky-500"
                           title="远程桌面（RDP / VNC）"
                           aria-label="远程桌面"
                         >
                           <Monitor className="h-3.5 w-3.5" />
-                        </button>
-                        <button
+                        </button>}
+                        {raDev.available_actions.includes('files') && <button
                           type="button"
-                          onClick={() => onRemoteAction(raByNodeId.get(p.id)!.id, 'files')}
+                          onClick={() => onRemoteAction(raDev.id, 'files')}
                           className="ui-icon-btn h-7 w-7 text-amber-500"
                           title="SFTP 文件传输"
                           aria-label="SFTP 文件"
                         >
                           <FolderOpen className="h-3.5 w-3.5" />
-                        </button>
+                        </button>}
                         <button
                           type="button"
-                          onClick={() => void togglePeerFavorite(raByNodeId.get(p.id)!)}
-                          className={`ui-icon-btn h-7 w-7 ${raByNodeId.get(p.id)!.favorite ? 'text-amber-500' : 'text-muted'}`}
-                          title={raByNodeId.get(p.id)!.favorite ? '取消收藏' : '收藏到首页与设备面板'}
+                          onClick={() => void togglePeerFavorite(raDev)}
+                          className={`ui-icon-btn h-7 w-7 ${raDev.favorite ? 'text-amber-500' : 'text-muted'}`}
+                          title={raDev.favorite ? '取消收藏' : '收藏到首页与设备面板'}
                           aria-label="收藏设备"
                         >
-                          <Star className={`h-3.5 w-3.5 ${raByNodeId.get(p.id)!.favorite ? 'fill-current' : ''}`} />
+                          <Star className={`h-3.5 w-3.5 ${raDev.favorite ? 'fill-current' : ''}`} />
                         </button>
                       </>
                     )}
-                    {p.deploy_host_id ? (
+                    {!machines ? null : p.deploy_host_id ? (
                       <>
                         <button type="button" onClick={() => terminal(p.deploy_host_id!)} className="ui-btn ui-btn-ghost h-7 whitespace-nowrap px-2 text-[12px]" title="旧版部署主机 Web 终端">
                           旧终端
                         </button>
-                        <button type="button" onClick={() => openDeployHost({ kind: 'show', query: p.deploy_host_name || '' })} className="ui-btn ui-btn-ghost h-7 whitespace-nowrap px-2 text-[12px]" title="在 项目 · 机器 中查看">
+                        <button type="button" onClick={() => machines?.open({ kind: 'show', query: p.deploy_host_name || '', hostId: p.deploy_host_id })} className="ui-btn ui-btn-ghost h-7 whitespace-nowrap px-2 text-[12px]" title="在 项目 · 机器 中查看">
                           机器
                         </button>
                       </>
@@ -1194,16 +1169,10 @@ function PeersTab({
 /** Pending interactive login: the link, and for Headscale the register command to run on the server. */
 function PendingLogin({ st }: { st: Status }) {
   const { notify, confirm } = useShell()
-  const [hosts, setHosts] = useState<{ id: string; name: string; host: string }[]>([])
+  const hosts = useMachineChoices(Boolean(st.register_key))
   const [target, setTarget] = useState(st.headscale_host || '')
   useEffect(() => setTarget(st.headscale_host || ''), [st.headscale_host])
   const [approving, setApproving] = useState(false)
-  useEffect(() => {
-    if (!st.register_key) return
-    api<{ id: string; name: string; host: string }[]>('/api/hosts')
-      .then((h) => setHosts(h || []))
-      .catch(() => setHosts([]))
-  }, [st.register_key])
   const saved = st.headscale_user || ''
   const [user, setUser] = useState(saved || st.login_name || '')
   useEffect(() => setUser(saved || st.login_name || ''), [saved, st.login_name])
@@ -1296,7 +1265,13 @@ function PendingLogin({ st }: { st: Status }) {
               {approving ? '批准中…' : '直接批准'}
             </button>
           </div>
-          <Snippet label="或在 Headscale 服务器上手动执行（批准后此页自动刷新为已连接）" text={command} copyMsg="已复制注册命令" />
+          <div className="space-y-2">
+            <div className="flex flex-wrap justify-between gap-2">
+              <span>或在 Headscale 服务器上手动执行，批准后此页自动刷新</span>
+              <CopyText text={command} label="复制注册命令" />
+            </div>
+            <pre className="overflow-x-auto rounded bg-surface p-2 font-mono text-xs">{command}</pre>
+          </div>
           <div className="text-[12px] text-muted">
             不确定用户名可先执行 <code className="font-mono">headscale users list</code>；用户不存在时用 <code className="font-mono">headscale users create &lt;用户名&gt;</code> 创建
           </div>

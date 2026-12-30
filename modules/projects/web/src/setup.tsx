@@ -61,7 +61,10 @@ export function setupProjects(ctx: WorkbenchModuleContext): CleanupFn {
       const { openers } = await openApi.openers()
       const o = (openers || []).find((x) => (opener ? x.id === opener : x.kind === kind))
       if (!o) return { opened: false }
-      await openApi.open(project_id, o.id, path)
+      // 公开能力只传递目标，调用者不能代用户确认终端授权。
+      if (o.kind === 'terminal') {
+        if (!await openApi.terminal(project_id, undefined, path)) return { opened: false }
+      } else await openApi.open(project_id, o.id, path)
       return { opened: true, opener_name: o.name }
     }),
     provide('projects.mark_deployable.v1', async ({ project_id }) => {

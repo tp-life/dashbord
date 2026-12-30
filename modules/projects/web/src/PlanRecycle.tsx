@@ -91,10 +91,10 @@ function RecycleDialog({ projectId, onChanged, onClose }: { projectId: string; o
       footer={<button type="button" className="ui-btn" disabled={!!saving} onClick={onClose}>关闭</button>}>
       <div className="max-h-[55vh] space-y-3 overflow-y-auto" aria-busy={loading || !!saving}>
         {error && <Notice tone="error">{error} <button type="button" className="ui-btn" onClick={() => void load()}>刷新</button></Notice>}
-        {!items.length && !loading && !error && <p className="py-6 text-center text-sm text-muted">当前项目没有已回收的任务或里程碑</p>}
+        {!items.length && !loading && !error && <p className="py-6 text-center text-sm text-muted">当前项目没有已回收的需求、任务或里程碑</p>}
         {items.map(item => (
           <RecycleRow key={item.kind + '/' + item.id + '/' + item.lifecycle.batch} project={projectId} kind={item.kind} id={item.id}
-            batch={item.lifecycle.batch} title={(item.kind === 'task' ? '任务 #' + item.number : '里程碑') + ' · ' + item.title}
+            batch={item.lifecycle.batch} title={(item.kind === 'iteration' ? '迭代' : item.kind === 'requirement' ? '需求' : item.kind === 'task' ? '任务 #' + item.number : '里程碑') + ' · ' + item.title}
             onCleanup={confirmation => void submit(item, confirmation)}
             at={item.lifecycle.recycled_at} expires={item.lifecycle.expires_at} disabled={loading || !!saving}>
             <button type="button" className="ui-btn shrink-0" aria-label={'恢复' + item.title} disabled={loading || !!saving} onClick={() => void submit(item)}>

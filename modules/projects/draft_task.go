@@ -10,19 +10,28 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/modules/projects/domain/board"
 	"github.com/google/uuid"
 )
 
 // draftTaskInput 只接收任务表单的可编辑字段。关联通过项目内稳定标识核对，不允许携带运行态或回收字段。
 type draftTaskInput struct {
-	Title         string     `json:"title"`
-	Description   string     `json:"description"`
-	Status        string     `json:"status"`
-	Priority      int        `json:"priority"`
-	MilestoneID   string     `json:"milestone_id"`
-	DueAt         *time.Time `json:"due_at"`
-	AllDay        bool       `json:"all_day"`
-	RemindMinutes int        `json:"remind_minutes"`
+	// 缺省沿用旧归属，显式空串解除，避免旧表单覆盖另一端分配。
+	EndReason         string                `json:"end_reason,omitempty"`
+	IterationChoice   *string               `json:"iteration_id,omitempty"`
+	DevelopmentEdit   []string              `json:"development_edit"`
+	DependencyEdit    *board.DependencyEdit `json:"dependency_edit,omitempty"`
+	Work              *board.Work           `json:"work,omitempty"`
+	ConfirmUnfinished []board.Pending       `json:"confirm_unfinished,omitempty"`
+	TaskType          board.TaskType        `json:"task_type"`
+	Title             string                `json:"title"`
+	Description       string                `json:"description"`
+	Status            string                `json:"status"`
+	Priority          int                   `json:"priority"`
+	MilestoneID       string                `json:"milestone_id"`
+	DueAt             *time.Time            `json:"due_at"`
+	AllDay            bool                  `json:"all_day"`
+	RemindMinutes     int                   `json:"remind_minutes"`
 }
 
 // taskDraftRequest 的新建意图以操作号和项目共同确定任务标识。编辑必须同时提供旧任务标识和首次读取的版本。
@@ -94,7 +103,7 @@ func (s *Store) saveTaskDraft(req taskDraftRequest) (*Task, bool, error) {
 	if resolveErr != nil {
 		return nil, false, resolveErr
 	}
-	t := Task{ProjectID: req.Project, Title: in.Title, Description: in.Description, Status: in.Status, Priority: in.Priority,
+	t := Task{DevelopmentEdit: in.DevelopmentEdit, EndReason: in.EndReason, IterationChoice: in.IterationChoice, DependencyEdit: in.DependencyEdit, Work: in.Work, ConfirmUnfinished: in.ConfirmUnfinished, ProjectID: req.Project, TaskType: in.TaskType, Title: in.Title, Description: in.Description, Status: in.Status, Priority: in.Priority,
 		MilestoneID: milestone, DueAt: in.DueAt, AllDay: in.AllDay, RemindMinutes: in.RemindMinutes}
 	var saved *Task
 	var changed bool
@@ -107,6 +116,10 @@ func (s *Store) saveTaskDraft(req taskDraftRequest) (*Task, bool, error) {
 			return nil, false, readErr
 		}
 		if prior.ProjectID != req.Project {
+			return nil, false, errTaskConflict
+		}
+		// 离线期间他端可能已取消。完成与取消共享兼容状态，不能误把不同决定识别成上次成功的提交。
+		if prior.Status == TaskDone && t.Status == TaskDone && prior.EndReason != t.EndReason {
 			return nil, false, errTaskConflict
 		}
 		if err = s.validateTask(&t, prior); err != nil {
@@ -134,5 +147,5 @@ func (s *Store) saveTaskDraft(req taskDraftRequest) (*Task, bool, error) {
 // sameTaskInput 接收 a、b（两个已规范化的任务），返回可编辑内容是否完全相同，无错误。
 // 不以本机编号、时间戳或关联提交判断用户输入，两次相同意图可安全复用已经生成的回执。
 func sameTaskInput(a, b Task) bool {
-	return a.ProjectID == b.ProjectID && a.Title == b.Title && a.Description == b.Description && a.Status == b.Status && a.Priority == b.Priority && a.MilestoneID == b.MilestoneID && sameTime(a.DueAt, b.DueAt) && a.AllDay == b.AllDay && a.RemindMinutes == b.RemindMinutes
+	return a.details().Same(b.details()) && a.ProjectID == b.ProjectID && a.Title == b.Title && a.Description == b.Description && a.TaskType == b.TaskType && a.Status == b.Status && a.EndReason == b.EndReason && a.Priority == b.Priority && a.MilestoneID == b.MilestoneID && sameTime(a.DueAt, b.DueAt) && a.AllDay == b.AllDay && a.RemindMinutes == b.RemindMinutes
 }

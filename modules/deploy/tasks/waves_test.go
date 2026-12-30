@@ -1,0 +1,83 @@
+// 调度样本只注入内存执行结果，无需连接主机或等待实际观察时间。
+package tasks
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"dashbord/modules/deploy/domain/delivery"
+)
+
+// TestWaveStopsAfterFirstFault 接收 t（*testing.T），无返回值。任一首批异常都必须等同批结束并阻止下一批。
+func TestWaveStopsAfterFirstFault(t *testing.T) {
+	plan, err := delivery.PlanWaves([]string{"a", "b", "c"}, "rolling", delivery.Rollout{MaxUnavailable: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fault := range []string{"failed", "unverified"} {
+		states := map[string]string{}
+		var mu sync.Mutex
+		// 记录 id、状态和提示（string），无返回值。回调可由同批多个协程同时调用，必须保护共享映射。
+		report := func(id, state, _ string) { mu.Lock(); defer mu.Unlock(); states[id] = state }
+		// 接收实例标识，返回首台异常和同批正常结果。后续实例一旦被调度即失败。
+		run := func(id string) waveResult {
+			if id == "a" {
+				return waveResult{status: fault}
+			}
+			if id == "c" {
+				t.Error("异常后继续发布")
+			}
+			return waveResult{status: "success"}
+		}
+		status, _ := runWaves(t.Context(), plan, run, report, nil)
+		if status != "error" || states["a"] != fault || states["b"] != "success" || states["c"] != "skipped" {
+			t.Fatalf("批次状态错误 %s %v", status, states)
+		}
+	}
+}
+
+// TestCanaryCancellation 接收 t（*testing.T），无返回值。观察中取消后只标首发实例待核实。
+func TestCanaryCancellation(t *testing.T) {
+	plan, err := delivery.PlanWaves([]string{"a", "b"}, "canary", delivery.Rollout{CanaryID: "b", ObserveSeconds: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	states := map[string]string{}
+	// 首批固定一个成员，回调按先后顺序写入状态，批次间等待保证无需额外加锁。
+	report := func(id, state, _ string) { states[id] = state }
+	// 接收首发标识并模拟观察中断，返回待核实状态，不执行真实交付。
+	run := func(id string) waveResult {
+		if id != "b" {
+			t.Error("首发目标错误")
+		}
+		cancel()
+		return waveResult{status: "unverified"}
+	}
+	status, _ := runWaves(ctx, plan, run, report, nil)
+	if status != "cancelled" || states["b"] != "unverified" || states["a"] != "skipped" {
+		t.Fatalf("取消结果错误 %s %v", status, states)
+	}
+}
+
+// TestStopOnChangedRun 接收 t（*testing.T，测试上下文），无返回值。首次复核失败后保留首批结果，禁止后续执行与重复核对。
+func TestStopOnChangedRun(t *testing.T) {
+	plan, err := delivery.PlanWaves([]string{"a", "b", "c"}, "serial", delivery.Rollout{MaxUnavailable: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	states := map[string]string{}
+	// 无参数，模拟检查证据已经失效。核对只在两批之间调用，记录不会与单实例状态并发写入。
+	recheck := func() error { checks++; return delivery.ErrRunEvidence }
+	// id 为被调度实例，返回模拟成功。若第二或第三批被执行，最终状态断言失败。
+	run := func(id string) waveResult { return waveResult{"success", id} }
+	// 接收实例、状态与说明字符串，无返回值。每批一台，上一批的报告全部结束后才能启动下一批。
+	report := func(id, state, _ string) { states[id] = state }
+	status, _ := runWaves(t.Context(), plan, run, report, recheck)
+	if status != "error" || checks != 1 || states["a"] != "success" || states["b"] != "skipped" || states["c"] != "skipped" {
+		t.Fatal(status, checks, states)
+	}
+}

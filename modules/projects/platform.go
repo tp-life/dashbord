@@ -50,25 +50,43 @@ func providerLabel(p string) string {
 	}
 }
 
-// PlatformCapabilities is returned to the UI so Release / Collab / CI adapt gracefully per platform.
+// PlatformCapabilities 声明平台适配器提供的入口，账号实际权限和请求状态需要另行核对。
 type PlatformCapabilities struct {
-	Provider      string `json:"provider"`
-	ProviderLabel string `json:"provider_label"`
-	RepoPath      string `json:"repo_path"`
-	WebURL        string `json:"web_url"`
-	Authed        bool   `json:"authed"`
-	AccountName   string `json:"account_name,omitempty"`
-	Releases      bool   `json:"releases"`
-	PullRequests  bool   `json:"pull_requests"`
-	Issues        bool   `json:"issues"`
-	CI            bool   `json:"ci"`
-	CIDispatch    bool   `json:"ci_dispatch"`
-	CIWorkflowGen bool   `json:"ci_workflow_gen"`
+	ReviewChecks     bool     `json:"review_checks,omitempty"`
+	ReviewProtection bool     `json:"review_protection,omitempty"`
+	ReviewSource     string   `json:"review_source,omitempty"`
+	ReviewCreate     bool     `json:"review_create,omitempty"`
+	ReviewDraft      bool     `json:"review_draft,omitempty"`
+	ReviewActions    []string `json:"review_actions,omitempty"`
+	Provider         string   `json:"provider"`
+	ProviderLabel    string   `json:"provider_label"`
+	RepoPath         string   `json:"repo_path"`
+	WebURL           string   `json:"web_url"`
+	Authed           bool     `json:"authed"`
+	AccountName      string   `json:"account_name,omitempty"`
+	Releases         bool     `json:"releases"`
+	PullRequests     bool     `json:"pull_requests"`
+	Issues           bool     `json:"issues"`
+	CI               bool     `json:"ci"`
+	CIDispatch       bool     `json:"ci_dispatch"`
+	CIWorkflowGen    bool     `json:"ci_workflow_gen"`
 }
 
+// Capabilities 依据 rr（平台配置）返回可用适配器入口，无额外参数或错误。实际写权限仍由平台逐次裁决。
 func (rr ResolvedRemote) Capabilities() PlatformCapabilities {
 	hasRepo := rr.Provider != "" && rr.RepoPath != ""
+	var actions []string
+	if hasRepo && rr.Authed {
+		switch rr.Provider {
+		case GitProviderGitHub, GitProviderGitLab, GitProviderGitea:
+			actions = []string{"comment", "inline", "approve", "merge", "close"}
+		}
+	}
 	return PlatformCapabilities{
+		ReviewActions: actions,
+		ReviewChecks:  len(actions) > 0, ReviewProtection: len(actions) > 0,
+		ReviewCreate:  len(actions) > 0,
+		ReviewDraft:   len(actions) > 0 && supportsReviewDraft(rr.Provider),
 		Provider:      rr.Provider,
 		ProviderLabel: providerLabel(rr.Provider),
 		RepoPath:      rr.RepoPath,
@@ -325,6 +343,12 @@ func (m *Module) platformAPIRequest(ctx context.Context, rr ResolvedRemote, meth
 // platformRequest 接受 ctx（context.Context）、rr（ResolvedRemote）、method、fullURL（string）、body（any）和 fixed（bool）。
 // 返回响应字节、状态码和请求错误。发布时固定账号和目标，避免重定向、凭据切换导致重复外发或核对错误的草稿。
 func (m *Module) platformRequest(ctx context.Context, rr ResolvedRemote, method, fullURL string, body any, fixed bool) ([]byte, int, error) {
+	return m.platformRequestHeaders(ctx, rr, method, fullURL, body, fixed, nil)
+}
+
+// platformRequestHeaders 接收 ctx（时限）、rr（凭据）、method 和 fullURL（请求目标）、body（负载）、fixed（固定身份）和 headers（可选响应头接收器）。
+// 返回响应字节、状态码及请求错误。分页核对只在服务端读取总数，响应头不传回客户端。
+func (m *Module) platformRequestHeaders(ctx context.Context, rr ResolvedRemote, method, fullURL string, body any, fixed bool, headers *http.Header) ([]byte, int, error) {
 	hc, err := m.providerHTTPClient(ctx, rr.ViaProxy)
 	if err != nil {
 		return nil, 0, err
@@ -379,6 +403,9 @@ func (m *Module) platformRequest(ctx context.Context, rr ResolvedRemote, method,
 		}
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		hdr := resp.Header.Clone()
+		if headers != nil {
+			*headers = hdr
+		}
 		status := resp.StatusCode
 		_ = resp.Body.Close()
 
@@ -429,6 +456,7 @@ func (m *Module) githubAPIBase(rr ResolvedRemote) string {
 
 // RemotePR 统一三个平台的合并请求，在列表中固定提交与所属仓库。
 type RemotePR struct {
+	ObjectID     int64     `json:"object_id,string,omitempty"`
 	HeadSHA      string    `json:"head_sha"`
 	SourceKey    string    `json:"source_key"`
 	Number       int       `json:"number"`
@@ -478,6 +506,7 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 			return nil, err
 		}
 		var raw []struct {
+			ObjectID  int64                     `json:"id"`
 			Number    int                       `json:"number"`
 			Title     string                    `json:"title"`
 			State     string                    `json:"state"`
@@ -500,7 +529,8 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 				st = "merged"
 			}
 			out = append(out, RemotePR{
-				Number: r.Number, Title: r.Title, State: st, Draft: r.Draft,
+				ObjectID: r.ObjectID,
+				Number:   r.Number, Title: r.Title, State: st, Draft: r.Draft,
 				HeadSHA: r.Head.SHA, SourceBranch: r.Head.Ref, TargetBranch: r.Base.Ref,
 				Author: r.User.Login, Comments: r.Comments, WebURL: collabWebURL(r.HTMLURL), UpdatedAt: r.UpdatedAt,
 			})
@@ -520,6 +550,7 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 			return nil, err
 		}
 		var raw []struct {
+			ObjectID     int64                     `json:"id"`
 			SHA          string                    `json:"sha"`
 			IID          int                       `json:"iid"`
 			Title        string                    `json:"title"`
@@ -542,7 +573,8 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 				st = "open"
 			}
 			out = append(out, RemotePR{
-				Number: r.IID, Title: r.Title, State: st, Draft: r.Draft,
+				ObjectID: r.ObjectID,
+				Number:   r.IID, Title: r.Title, State: st, Draft: r.Draft,
 				HeadSHA: r.SHA, SourceBranch: r.SourceBranch, TargetBranch: r.TargetBranch,
 				Author: r.Author.Username, Comments: r.UserNotes, WebURL: collabWebURL(r.WebURL), UpdatedAt: r.UpdatedAt,
 			})
@@ -556,6 +588,7 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 			return nil, err
 		}
 		var raw []struct {
+			ObjectID  int64                     `json:"id"`
 			Number    int                       `json:"number"`
 			Title     string                    `json:"title"`
 			State     string                    `json:"state"`
@@ -578,7 +611,8 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 				st = "merged"
 			}
 			out = append(out, RemotePR{
-				Number: r.Number, Title: r.Title, State: st, Draft: r.Draft,
+				ObjectID: r.ObjectID,
+				Number:   r.Number, Title: r.Title, State: st, Draft: r.Draft,
 				HeadSHA: r.Head.SHA, SourceBranch: r.Head.Ref, TargetBranch: r.Base.Ref,
 				Author: r.User.Login, Comments: r.Comments, WebURL: collabWebURL(r.HTMLURL), UpdatedAt: r.UpdatedAt,
 			})
@@ -586,28 +620,6 @@ func (m *Module) listPlatformPRs(ctx context.Context, rr ResolvedRemote, state s
 		return out, nil
 	}
 	return nil, errors.New("未识别到支持的远端平台")
-}
-
-func (m *Module) closePlatformPR(ctx context.Context, rr ResolvedRemote, num int) error {
-	switch rr.Provider {
-	case GitProviderGitHub:
-		rp, err := ghRepoPath(rr.RepoPath)
-		if err != nil {
-			return err
-		}
-		u := fmt.Sprintf("%s%s/pulls/%d", m.githubAPIBase(rr), rp, num)
-		_, _, err = m.platformAPIRequest(ctx, rr, http.MethodPatch, u, map[string]any{"state": "closed"})
-		return err
-	case GitProviderGitLab:
-		u := fmt.Sprintf("%s/api/v4/projects/%s/merge_requests/%d", rr.BaseURL, url.PathEscape(rr.RepoPath), num)
-		_, _, err := m.platformAPIRequest(ctx, rr, http.MethodPut, u, map[string]any{"state_event": "close"})
-		return err
-	case GitProviderGitea:
-		u := fmt.Sprintf("%s/api/v1/repos/%s/pulls/%d", rr.BaseURL, rr.RepoPath, num)
-		_, _, err := m.platformAPIRequest(ctx, rr, http.MethodPatch, u, map[string]any{"state": "closed"})
-		return err
-	}
-	return errors.New("未识别到支持的远端平台")
 }
 
 // listPlatformIssues 根据 ctx（context.Context）、rr（ResolvedRemote）与 state（string）读取远端议题。
@@ -767,6 +779,7 @@ func (m *Module) closePlatformIssue(ctx context.Context, rr ResolvedRemote, num 
 
 // ---------------------------------------------------------------- GitLab & Gitea CI adapters
 
+// normalizeGitLabStatus 接收 GitLab 状态字符串并返回统一阶段和结果。未知状态不提供取消或通过证据，无异常。
 func normalizeGitLabStatus(s string) (status, conclusion string) {
 	switch strings.ToLower(s) {
 	case "success":
@@ -779,21 +792,27 @@ func normalizeGitLabStatus(s string) (status, conclusion string) {
 		return "completed", "skipped"
 	case "running":
 		return "in_progress", ""
-	default:
+	case "pending", "created", "preparing", "scheduled", "waiting_for_resource":
 		return "queued", ""
+	default:
+		return "unknown", ""
 	}
 }
 
-func (m *Module) gitlabRuns(ctx context.Context, rr ResolvedRemote, branch string, page int) ([]WorkflowRun, error) {
+// gitlabRuns 接收上下文、平台绑定、可选分支、完整提交和页码，返回运行页或读取错误。列表不具备精确开始时间时留空。
+func (m *Module) gitlabRuns(ctx context.Context, rr ResolvedRemote, branch, sha string, page int) ([]WorkflowRun, error) {
 	if page <= 0 {
 		page = 1
 	}
 	q := url.Values{"per_page": {"20"}, "page": {strconv.Itoa(page)}}
+	if sha != "" {
+		q.Set("sha", sha)
+	}
 	if branch != "" {
 		q.Set("ref", branch)
 	}
 	u := fmt.Sprintf("%s/api/v4/projects/%s/pipelines?%s", rr.BaseURL, url.PathEscape(rr.RepoPath), q.Encode())
-	data, _, err := m.platformAPIRequest(ctx, rr, http.MethodGet, u, nil)
+	data, err := m.ciRequest(ctx, rr, http.MethodGet, u)
 	if err != nil {
 		return nil, err
 	}
@@ -808,8 +827,8 @@ func (m *Module) gitlabRuns(ctx context.Context, rr ResolvedRemote, branch strin
 		CreatedAt time.Time `json:"created_at"`
 		UpdatedAt time.Time `json:"updated_at"`
 	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, err
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		return nil, errors.New("平台未提供有效的流水线清单")
 	}
 	out := make([]WorkflowRun, 0, len(raw))
 	for _, r := range raw {
@@ -836,13 +855,19 @@ func (m *Module) gitlabRuns(ctx context.Context, rr ResolvedRemote, branch strin
 	return out, nil
 }
 
+// gitlabJobs 接收上下文、平台绑定和流水线编号，返回作业及平台保管的归档元数据。读取失败返回错误，缺少归档时不生成下载入口。
 func (m *Module) gitlabJobs(ctx context.Context, rr ResolvedRemote, pipelineID int64) ([]Job, error) {
 	u := fmt.Sprintf("%s/api/v4/projects/%s/pipelines/%d/jobs?per_page=100", rr.BaseURL, url.PathEscape(rr.RepoPath), pipelineID)
-	data, _, err := m.platformAPIRequest(ctx, rr, http.MethodGet, u, nil)
+	data, err := m.ciRequest(ctx, rr, http.MethodGet, u)
 	if err != nil {
 		return nil, err
 	}
 	var raw []struct {
+		Artifact struct {
+			Name string `json:"filename"`
+			Size int64  `json:"size"`
+		} `json:"artifacts_file"`
+		Expires    *time.Time `json:"artifacts_expire_at"`
 		ID         int64      `json:"id"`
 		Name       string     `json:"name"`
 		Stage      string     `json:"stage"`
@@ -851,8 +876,9 @@ func (m *Module) gitlabJobs(ctx context.Context, rr ResolvedRemote, pipelineID i
 		StartedAt  *time.Time `json:"started_at"`
 		FinishedAt *time.Time `json:"finished_at"`
 	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, err
+	// 上游返回空值表示无法核实作业，不能把异常响应展示为零份归档。
+	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+		return nil, errors.New("平台未提供有效的作业清单")
 	}
 	out := make([]Job, 0, len(raw))
 	for _, r := range raw {
@@ -861,40 +887,49 @@ func (m *Module) gitlabJobs(ctx context.Context, rr ResolvedRemote, pipelineID i
 		if r.Stage != "" {
 			name = r.Stage + " / " + r.Name
 		}
+		var artifacts []ciArtifact
+		if r.Artifact.Name != "" {
+			artifacts = []ciArtifact{{Name: r.Artifact.Name, Bytes: r.Artifact.Size, Job: name, Expires: r.Expires, Expired: r.Expires != nil && !time.Now().Before(*r.Expires)}}
+		}
 		out = append(out, Job{
+			Artifacts:   artifacts,
+			Steps:       []JobStep{},
 			ID:          r.ID,
 			Name:        name,
 			Status:      st,
 			Conclusion:  conc,
 			StartedAt:   r.StartedAt,
 			CompletedAt: r.FinishedAt,
-			HTMLURL:     r.WebURL,
+			HTMLURL:     ciWebLink(rr, r.WebURL),
 		})
 	}
 	return out, nil
 }
 
+// gitlabJobLog 接收请求上下文、固定授权账号和作业号，返回限量脱敏的日志、截断标记或安全错误。
+// 日志可能远大于 JSON 响应。直接从响应流限量读取，禁止将私有令牌转给重定向地址。
 func (m *Module) gitlabJobLog(ctx context.Context, rr ResolvedRemote, jobID int64) (string, bool, error) {
 	u := fmt.Sprintf("%s/api/v4/projects/%s/jobs/%d/trace", rr.BaseURL, url.PathEscape(rr.RepoPath), jobID)
-	data, _, err := m.platformAPIRequest(ctx, rr, http.MethodGet, u, nil)
+	client, err := m.providerHTTPClient(ctx, rr.ViaProxy)
 	if err != nil {
-		return "", false, err
+		return "", false, errors.New("无法准备平台连接")
 	}
-	const maxLogBytes = 2 << 20
-	if len(data) > maxLogBytes {
-		return string(data[len(data)-maxLogBytes:]), true, nil
+	// 接收跳转请求和历史，返回原始响应供下方拒绝。不得携带私有凭据跟随跳转。
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil || rr.Token == "" {
+		return "", false, errors.New("平台账号或地址不可用")
 	}
-	return string(data), false, nil
-}
-
-func (m *Module) gitlabPipelineAction(ctx context.Context, rr ResolvedRemote, pipelineID int64, action string) error {
-	ep := "retry"
-	if action == "cancel" {
-		ep = "cancel"
+	req.Header.Set("PRIVATE-TOKEN", rr.Token)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", false, errors.New("平台日志暂不可达")
 	}
-	u := fmt.Sprintf("%s/api/v4/projects/%s/pipelines/%d/%s", rr.BaseURL, url.PathEscape(rr.RepoPath), pipelineID, ep)
-	_, _, err := m.platformAPIRequest(ctx, rr, http.MethodPost, u, nil)
-	return err
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false, errors.New("无法读取作业日志，请核对平台权限及保留期限")
+	}
+	return readCILog(resp.Body)
 }
 
 func (m *Module) gitlabTriggerPipeline(ctx context.Context, rr ResolvedRemote, ref string) error {
@@ -980,15 +1015,21 @@ func localGitLabWorkflow(dir string) []LocalWorkflow {
 func (m *Module) mountPlatform(r chi.Router) {
 	r.Get("/projects-hub/{id}/remote/capabilities", m.handleRemoteCapabilities)
 	r.Get("/projects-hub/{id}/collab/prs", m.handleCollabPRs)
+	r.Get("/projects-hub/{id}/collab/branches", m.handleReviewBranches)
+	r.Post("/projects-hub/{id}/collab/proposals/{step}", m.handleReviewAction)
 	r.Post("/projects-hub/{id}/collab/prs/{number}/checkout", rejectLegacyCollab)
 	r.Post("/projects-hub/{id}/collab/prs/{number}/checkout/v2", m.handleCollabCheckoutPR)
-	r.Post("/projects-hub/{id}/collab/prs/{number}/close", m.handleCollabClosePR)
+	r.Post("/projects-hub/{id}/collab/prs/{number}/close", rejectLegacyCollab)
+	r.Post("/projects-hub/{id}/collab/prs/{number}/review/{step}", m.handleReviewAction)
 	r.Get("/projects-hub/{id}/collab/issues", m.handleCollabIssues)
 	r.Post("/projects-hub/{id}/collab/issues/{number}/close", m.handleCollabCloseIssue)
 	r.Post("/projects-hub/{id}/collab/issues/{number}/import-task", rejectLegacyCollab)
 	r.Post("/projects-hub/{id}/collab/issues/{number}/import-task/v2", m.handleCollabImportIssue)
+	r.Post("/projects-hub/{id}/collab/issues/{number}/exchange", m.handleIssueExchange)
 }
 
+// handleRemoteCapabilities 接收 w（响应流）、r（项目请求），返回平台能力和来源摘要，无返回值。
+// 项目不可见时报告读取错误。项目换绑后旧表单不能自动继承另一仓库的建单权限。
 func (m *Module) handleRemoteCapabilities(w http.ResponseWriter, r *http.Request) {
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
@@ -999,7 +1040,17 @@ func (m *Module) handleRemoteCapabilities(w http.ResponseWriter, r *http.Request
 		m.syncRemote(r.Context(), p, dir)
 	}
 	rr := m.resolveProjectRemote(r.Context(), p)
-	writeJSON(w, http.StatusOK, rr.Capabilities())
+	caps := rr.Capabilities()
+	if caps.PullRequests {
+		caps.ReviewSource = repository.ReviewSource(p.ID, rr.Provider, rr.BaseURL, rr.RepoPath, p.RepoRemote)
+		caps.WebURL = collabWebURL(rr.WebURL)
+	}
+	if p.Archived {
+		caps.ReviewActions = nil
+		caps.ReviewCreate = false
+		caps.ReviewDraft = false
+	}
+	writeJSON(w, http.StatusOK, caps)
 }
 
 // handleCollabPRs 从 r（*http.Request）解析项目并向 w（http.ResponseWriter）返回列表及来源。
@@ -1027,30 +1078,16 @@ func (m *Module) handleCollabPRs(w http.ResponseWriter, r *http.Request) {
 	for i := range prs {
 		prs[i].SourceKey = key
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"provider": rr.Provider, "provider_label": providerLabel(rr.Provider), "prs": prs})
-}
-
-func (m *Module) handleCollabClosePR(w http.ResponseWriter, r *http.Request) {
-	p, err := m.st.GetProject(chi.URLParam(r, "id"))
-	if err != nil {
-		storeErr(w, err)
-		return
+	reply := map[string]any{"provider": rr.Provider, "provider_label": providerLabel(rr.Provider), "prs": prs}
+	if r.URL.Query().Get("task_refs") == "1" {
+		// 从评审行提取页面与原始平台对象编号，展示编号可能在不同仓库重复。
+		eligible, objects := taskCandidates(rr, prs, func(pr RemotePR) (string, int64) {
+			return pr.WebURL, pr.ObjectID
+		})
+		reply["prs"] = eligible
+		reply["task_keys"] = m.taskPlatformKeys(r.Context(), p.ID, rr, "review", objects)
 	}
-	num, err := strconv.Atoi(chi.URLParam(r, "number"))
-	if err != nil || num <= 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("无效的 PR/MR 编号"))
-		return
-	}
-	rr := m.resolveProjectRemote(r.Context(), p)
-	if !rr.Authed {
-		writeErr(w, http.StatusUnauthorized, fmt.Errorf("未配置 %s 访问凭据", providerLabel(rr.Provider)))
-		return
-	}
-	if err := m.closePlatformPR(r.Context(), rr, num); err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, reply)
 }
 
 // handleCollabIssues 解析 r（*http.Request），向 w（http.ResponseWriter）返回议题及已绑定状态。

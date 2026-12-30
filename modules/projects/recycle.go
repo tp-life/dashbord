@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"dashbord/modules/hostkit/syncledger"
+	"dashbord/modules/projects/domain/board"
 	"dashbord/modules/projects/domain/lifecycle"
 	"github.com/google/uuid"
 )
@@ -25,6 +26,10 @@ func recycleTable(kind string) (string, error) {
 		return "projects_items", nil
 	case "task":
 		return "projects_tasks", nil
+	case "iteration":
+		return "projects_iterations", nil
+	case "requirement":
+		return "projects_requirements", nil
 	case "milestone":
 		return "projects_milestones", nil
 	default:
@@ -120,6 +125,20 @@ func (s *Store) changeRecycle(ctx context.Context, kind, id string, expected rem
 	if n != 1 {
 		return errRemovalConflict
 	}
+	// 记录与回收批次同事务提交。回收中的历史不会出现在日常检索，恢复可见性后才能查看。
+	switch kind {
+	case "task":
+		var iteration string
+		if err = tx.QueryRowContext(ctx, "SELECT coalesce(iteration_id,'') FROM projects_tasks WHERE id=?", id).Scan(&iteration); err != nil {
+			return err
+		}
+		err = recordPlanChange(tx, expected.project, id, "", iteration, iteration, now, board.RecycleChange(batch != ""))
+	case "milestone":
+		err = recordPlanChange(tx, expected.project, "", id, "", "", now, board.RecycleChange(batch != ""))
+	}
+	if err != nil {
+		return err
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -188,7 +207,7 @@ func (s *Store) recoverRecycles() error {
 	s.removalMu.Lock()
 	defer s.removalMu.Unlock()
 	var pending []recycleReceipt
-	for _, kind := range []string{"group", "project", "milestone", "task"} {
+	for _, kind := range []string{"group", "project", "iteration", "requirement", "milestone", "task"} {
 		table, err := recycleTable(kind)
 		if err != nil {
 			return err
@@ -252,7 +271,11 @@ func (s *Store) recycledPlan(ctx context.Context, project string, after recycleC
  SELECT 'task' kind,id,title,number,updated_at,lifecycle_json,recycled_at FROM projects_tasks WHERE project_id=? AND recycled_at IS NOT NULL AND project_id IN (SELECT id FROM projects_live_items)
  UNION ALL
  SELECT 'milestone' kind,id,title,0,updated_at,lifecycle_json,recycled_at FROM projects_milestones WHERE project_id=? AND recycled_at IS NOT NULL AND project_id IN (SELECT id FROM projects_live_items)
- ) WHERE ?='' OR (recycled_at,kind,id)<(?,?,?) ORDER BY recycled_at DESC,kind DESC,id DESC LIMIT 51`, project, project, after.at, after.at, after.kind, after.id)
+ UNION ALL
+ SELECT 'iteration' kind,id,title,0,updated_at,lifecycle_json,recycled_at FROM projects_iterations WHERE project_id=? AND recycled_at IS NOT NULL AND project_id IN (SELECT id FROM projects_live_items)
+ UNION ALL
+ SELECT 'requirement' kind,id,title,0,updated_at,lifecycle_json,recycled_at FROM projects_requirements WHERE project_id=? AND recycled_at IS NOT NULL AND project_id IN (SELECT id FROM projects_live_items)
+ ) WHERE ?='' OR (recycled_at,kind,id)<(?,?,?) ORDER BY recycled_at DESC,kind DESC,id DESC LIMIT 51`, project, project, project, project, after.at, after.at, after.kind, after.id)
 	if err != nil {
 		return nil, err
 	}

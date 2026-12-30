@@ -1,3 +1,4 @@
+// 使用普通子进程模拟免密时的输入流，不触发真实系统认证。
 package cmdkit
 
 import (
@@ -7,17 +8,16 @@ import (
 	"testing"
 )
 
+// TestBuildSudoKeepsPasswordOffCommandStdin 接收 t（*testing.T），无返回值。口令进入目标程序或业务正文被改写时失败。
 func TestBuildSudoKeepsPasswordOffCommandStdin(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root: sudo is not used")
 	}
-	r := newExecRunner(func() string { return "pw" })
-	name, args, stdin, pw := r.build(Cmd{Name: "cat", Sudo: true}, false)
+	name, args, stdin, pw := buildCommand(Cmd{Name: "cat", Sudo: true}, "pw")
 	if name != "sudo" || stdin != "pw\n" || pw != "pw" {
 		t.Fatalf("got %s %v stdin=%q pw=%q", name, args, stdin, pw)
 	}
-	// Emulate sudo skipping the prompt (NOPASSWD / cached credentials): run what follows "--"
-	// with the password still on stdin. The command must not see it.
+	// 模拟认证缓存命中时系统跳过密码行，直接启动后续命令。目标程序仍须读到文件结束。
 	i := 0
 	for i < len(args) && args[i] != "--" {
 		i++
@@ -32,15 +32,11 @@ func TestBuildSudoKeepsPasswordOffCommandStdin(t *testing.T) {
 		t.Fatalf("password leaked into the command's stdin: %q", out)
 	}
 
-	// Commands with their own input still receive it after the password line when sudo needs a password.
-	_, args, stdin, _ = r.build(Cmd{Name: "tee", Args: []string{"/x"}, Stdin: "data", Sudo: true}, false)
-	if stdin != "pw\ndata" || args[len(args)-2] != "tee" {
-		t.Fatalf("got %v stdin=%q", args, stdin)
-	}
-
-	// When sudo is already passwordless (NOPASSWD / cached), never prepend the password to stdin.
-	_, args, stdin, pw = r.build(Cmd{Name: "tee", Args: []string{"/x"}, Stdin: "data", Sudo: true}, true)
-	if stdin != "data" || pw != "" || args[0] != "-n" {
-		t.Fatalf("passwordless sudo should use -n without password on stdin: args=%v stdin=%q pw=%q", args, stdin, pw)
+	// 业务正文与认证使用不同进程。无论之前是否需要验证密码，目标程序只能得到业务输入。
+	for _, password := range []string{"pw", ""} {
+		_, args, stdin, pw = buildCommand(Cmd{Name: "tee", Args: []string{"/x"}, Stdin: "data", Sudo: true}, password)
+		if stdin != "data" || pw != "" || args[0] != "-n" || args[len(args)-2] != "tee" {
+			t.Fatal("目标命令的输入包含认证内容或参数被改变")
+		}
 	}
 }

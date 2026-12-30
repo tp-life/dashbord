@@ -1,3 +1,7 @@
+/** 发布控制台只负责选择参数与显示当前任务，提交和断线核对由部署模块统一处理。 */
+import { environmentLabel, needsEnvironmentReview } from '../environments'
+import { ArchiveRunField } from './ArchiveRunField'
+import { useDeploySubmission } from '../deploySubmission'
 import { updateProjectConfig } from '../projectConfig'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -20,12 +24,13 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { api, formatBytes, formatTime, wsUrl } from '../runtime'
+import { api, formatBytes, formatTime, isLocalHost } from '../runtime'
 import { useEscape } from '../runtime'
+import { ConfigurationHistory } from './ConfigurationHistory'
 import { FolderPickerModal } from './FolderPickerModal'
 import { IgnorePatternsEditor } from './IgnorePatternsEditor'
 import { normalizeSharedPaths, SharedDiffModal, SharedPathsEditor } from './SharedDirsEditor'
-import type { Artifact, DeployLogEntry, Deployment, DeployTask, Project, SharedPathRule, SharedPathStatusItem } from '../runtime'
+import type { Artifact, Deployment, DeployTask, Project, SharedPathRule, SharedPathStatusItem } from '../runtime'
 import { ModalShell } from '../runtime'
 
 interface Props {
@@ -39,6 +44,7 @@ interface Props {
   onFinished: () => void
 }
 
+/** 接收 Props（目标、可用任务和刷新回调），返回发布弹窗或空节点。提交失败、失联由弹窗内提示。 */
 export function DeployModal({
   deployment,
   project,
@@ -51,6 +57,7 @@ export function DeployModal({
 }: Props) {
   const [tab, setTab] = useState<'build' | 'artifact' | 'config' | 'rollback'>('build')
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
+  const [ciRun, setCIRun] = useState('')
   const [selectedArtifactId, setSelectedArtifactId] = useState('')
   const [remoteVersions, setRemoteVersions] = useState<string[]>([])
   const [loadingRemote, setLoadingRemote] = useState(false)
@@ -74,11 +81,22 @@ export function DeployModal({
   const [overrideConfigs, setOverrideConfigs] = useState<string[]>([])
   const [bannerDiffPath, setBannerDiffPath] = useState<string | null>(null)
 
-  const [activeTaskId, setActiveTaskId] = useState('')
-  const [running, setRunning] = useState(false)
-  const [resultState, setResultState] = useState<'idle' | 'success' | 'error' | 'cancelled'>('idle')
-  const [logs, setLogs] = useState<DeployLogEntry[]>([])
-  const wsRef = useRef<WebSocket | null>(null)
+  // 仅使用本次复制的写入回执推进表单版本，不能自动接受其他设备修改的草稿。
+  const [copied, setCopied] = useState<{ id: string; base: string; version: string }>()
+  const [copying, setCopying] = useState(false)
+  const { submit, follow, activeTaskId, running, blocked: submissionBlocked, notice, logs, resultState } = useDeploySubmission(deployment?.id, {
+    accepted: onTasksChange,
+    /** 接收 task（DeployTask，终态），无返回值和错误。确认成功后清空一次性的覆盖选择，重新查询共享路径。 */
+    finished(task) {
+      if (task.status === 'success' && deployment) {
+        setOverrideConfigs([])
+        void fetchSharedStatus(deployment.id)
+      }
+      onTasksChange()
+      onFinished()
+    },
+  }, Boolean(deployment && tab === 'artifact' && !isLocalHost(deployment.host_id) && !needsEnvironmentReview(deployment) && selectedArtifactId && ciRun && !overrideConfigs.length))
+  const blocked = submissionBlocked || copying
   const endRef = useRef<HTMLDivElement | null>(null)
 
   useEscape(
@@ -117,12 +135,18 @@ export function DeployModal({
     setSharedOpen(false)
     setSharedHint('')
     setTab(deployment.process_mode === 'legacy' ? 'config' : 'build')
-    api<Artifact[]>(`/api/projects/${deployment.project_id}/artifacts`)
+    // 切换实例或项目时丢弃旧归档及运行号。迟到的列表不能为另一处发布自动选包。
+    const request = new AbortController()
+    setCIRun('')
+    setArtifacts([])
+    setSelectedArtifactId('')
+    api<Artifact[]>(`/api/projects/${deployment.project_id}/artifacts`, { signal: request.signal })
       .then((list) => {
+        if (request.signal.aborted) return
         setArtifacts(list)
         if (list.length > 0) setSelectedArtifactId(list[0].id)
       })
-      .catch(() => setArtifacts([]))
+      .catch(() => { if (!request.signal.aborted) setArtifacts([]) })
 
     if (deployment.process_mode !== 'legacy') {
       fetchSharedStatus(deployment.id)
@@ -132,70 +156,16 @@ export function DeployModal({
       (t) => t.status === 'running' && (t.deployment_id === deployment.id || t.deployment_ids?.includes(deployment.id)),
     )
     if (existing) {
-      setActiveTaskId(existing.id)
-      setRunning(true)
-      setResultState('idle')
+      follow(existing.id)
     } else {
-      setActiveTaskId('')
-      setLogs([])
-      setResultState('idle')
-      setRunning(false)
-      if (autoStart && deployment.process_mode !== 'legacy') {
+      // 快捷发布与创建后发布共用入口。未分配或高风险实例仅打开控制台，等待用户明确提交。
+      if (autoStart && !needsEnvironmentReview(deployment) && deployment.process_mode !== 'legacy') {
         startTask({ mode: 'deploy', build_now: true, skip_build: !hasBuildCmd, incremental: true, action: 'deploy' })
       }
     }
+    return () => request.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deployment?.id, autoStart])
-
-  useEffect(() => {
-    wsRef.current?.close()
-    wsRef.current = null
-    if (!activeTaskId) return
-
-    let cancelled = false
-    const ws = new WebSocket(wsUrl(`/api/deploy-tasks/${activeTaskId}/ws`))
-    wsRef.current = ws
-
-    ws.onmessage = (ev) => {
-      if (cancelled) return
-      try {
-        const msg = JSON.parse(ev.data)
-        if (msg.type === 'snapshot' && msg.task) {
-          setLogs(msg.task.logs || [])
-          setRunning(msg.task.status === 'running')
-          if (msg.task.status === 'success') setResultState('success')
-          else if (msg.task.status === 'error') setResultState('error')
-          else if (msg.task.status === 'cancelled') setResultState('cancelled')
-        } else if (msg.type === 'log' && msg.entry) {
-          setLogs((prev) => [...prev, msg.entry])
-        } else if (msg.type === 'done') {
-          if (msg.message) {
-            setLogs((prev) => [...prev, { timestamp: new Date().toTimeString().slice(0, 8), stage: 'done', message: msg.message }])
-          }
-          setRunning(false)
-          setResultState('success')
-          setOverrideConfigs([])
-          if (deployment) fetchSharedStatus(deployment.id)
-          onTasksChange()
-          onFinished()
-        } else if (msg.type === 'error' || msg.type === 'cancelled') {
-          if (msg.message) {
-            setLogs((prev) => [...prev, { timestamp: new Date().toTimeString().slice(0, 8), stage: 'error', message: msg.message }])
-          }
-          setRunning(false)
-          setResultState(msg.type === 'cancelled' ? 'cancelled' : 'error')
-          onTasksChange()
-          onFinished()
-        }
-      } catch {
-        // ignore
-      }
-    }
-    return () => {
-      cancelled = true
-      ws.close()
-    }
-  }, [activeTaskId, deployment, fetchSharedStatus, onFinished, onTasksChange])
 
   useEffect(() => {
     if (!deployment || tab !== 'rollback') return
@@ -220,32 +190,32 @@ export function DeployModal({
 
   if (!deployment) return null
 
+  const draftVersion = copied && copied.id === deployment.id && copied.base === deployment.updated_at
+    ? copied.version : deployment.updated_at
+
+  /** 接收 version（string，草稿写入回执），无返回值。清除旧覆盖选项并刷新列表，不启动发布。 */
+  function savedDraft(version: string) {
+    if (!deployment) return
+    setCopied({ id: deployment.id, base: deployment.updated_at, version })
+    setOverrideConfigs([])
+    onFinished()
+  }
+
   const toggleOverrideConfig = (relPath: string) => {
     setOverrideConfigs((prev) => (prev.includes(relPath) ? prev.filter((p) => p !== relPath) : [...prev, relPath]))
   }
 
+  /** 接收 payload（Record，发布、同步或回滚参数），返回 Promise<void>。版本冲突时只显示错误，不重新提交。 */
   const startTask = async (payload: Record<string, any>) => {
-    setLogs([])
-    setRunning(true)
-    setResultState('idle')
-    try {
-      const created = await api<DeployTask>('/api/deploy-tasks', {
-        method: 'POST',
-        body: JSON.stringify({
-          kind: 'single',
-          deployment_id: deployment.id,
-          ...payload,
-        }),
-      })
-      onTasksChange()
-      setActiveTaskId(created.id)
-    } catch (e: any) {
-      setLogs([{ timestamp: new Date().toTimeString().slice(0, 8), stage: 'error', message: e.message }])
-      setRunning(false)
-      setResultState('error')
-    }
+    await submit({
+      kind: 'single',
+      ...payload,
+      deployment_id: deployment.id,
+      expected_versions: { [deployment.id]: draftVersion },
+    })
   }
 
+  /** 无参数，返回 Promise<void>。只中止已知正在运行的任务，请求失败时仍以后台状态为准。 */
   const cancelRunning = async () => {
     if (!activeTaskId) return
     await api(`/api/deploy-tasks/${activeTaskId}/cancel`, { method: 'POST' }).catch(() => {})
@@ -303,12 +273,13 @@ export function DeployModal({
               部署控制台 · {deployment.project_name} → {deployment.host_name}
               {deployment.instance_name ? ` (${deployment.instance_name})` : ''}
             </span>
+            <span className="max-w-[40%] break-all text-xs text-tone-warn">{environmentLabel(deployment)}</span>
             <span className="hidden shrink-0 rounded bg-surface-strong px-2 py-0.5 font-mono text-xs text-muted sm:inline-block">
               {deployment.remote_dir}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {running && (
+            {running && activeTaskId && (
               <>
                 <button
                   type="button"
@@ -337,12 +308,13 @@ export function DeployModal({
           </div>
         </div>
 
+        {notice}
         {/* Mode Tabs */}
         <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-hairline-soft bg-surface px-5 pt-2.5">
           {[
             { id: 'build', label: '本地直接部署（免压缩）', icon: Play, hidden: deployment.process_mode === 'legacy' },
             { id: 'artifact', label: `从本地产物库部署 (${artifacts.length})`, icon: Archive, hidden: deployment.process_mode === 'legacy' },
-            { id: 'config', label: '仅同步配置 / Caddy / 重启', icon: Settings2, hidden: false },
+            { id: 'config', label: '配置与历史', icon: Settings2, hidden: false },
             { id: 'rollback', label: '秒级回滚', icon: History, hidden: deployment.process_mode === 'legacy' },
           ]
             .filter((t) => !t.hidden)
@@ -352,7 +324,7 @@ export function DeployModal({
               return (
                 <button
                   key={t.id}
-                  disabled={running}
+                  disabled={blocked}
                   onClick={() => setTab(t.id as any)}
                   className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2 text-xs font-medium transition ${
                     active
@@ -369,7 +341,11 @@ export function DeployModal({
 
         {/* Action Panel */}
         <div className="shrink-0 max-h-[52vh] overflow-y-auto border-b border-hairline-soft bg-canvas px-5 py-4">
-          {tab !== 'rollback' && <ConfigPreview key={deployment.id} id={deployment.id} />}
+          {tab === 'config' && (
+            <ConfigurationHistory key={deployment.id} id={deployment.id} expected={draftVersion}
+              blocked={blocked} busy={setCopying} saved={savedDraft} />
+          )}
+          {tab !== 'rollback' && <ConfigPreview key={draftVersion + deployment.id} id={deployment.id} />}
           {tab === 'build' && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -379,7 +355,7 @@ export function DeployModal({
                       <input
                         type="checkbox"
                         checked={skipBuild || Boolean(overridePath.trim())}
-                        disabled={Boolean(overridePath.trim()) || running}
+                        disabled={Boolean(overridePath.trim()) || blocked}
                         onChange={(e) => setSkipBuild(e.target.checked)}
                       />
                       跳过本地构建命令（直接上传本地文件）
@@ -396,7 +372,7 @@ export function DeployModal({
                     <input
                       type="checkbox"
                       checked={incremental}
-                      disabled={running}
+                      disabled={blocked}
                       onChange={(e) => setIncremental(e.target.checked)}
                     />
                     增量极速同步（仅传输变更文件）
@@ -405,7 +381,7 @@ export function DeployModal({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={running}
+                    disabled={blocked}
                     onClick={() => setSharedOpen((v) => !v)}
                     title="管理首次初始化文件/目录与受保护配置文件（如 uploads、data、config.yaml）"
                     className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[12px] transition disabled:opacity-40 ${
@@ -425,7 +401,7 @@ export function DeployModal({
                   {project && (
                     <button
                       type="button"
-                      disabled={running}
+                      disabled={blocked}
                       onClick={() => setIgnoreOpen((v) => !v)}
                       className="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-1 text-[12px] text-body hover:border-hairline-strong hover:text-ink disabled:opacity-40"
                     >
@@ -456,7 +432,7 @@ export function DeployModal({
                           <label className="flex cursor-pointer items-center gap-2 text-ink">
                             <input
                               type="checkbox"
-                              disabled={running}
+                              disabled={blocked}
                               checked={checked}
                               onChange={() => toggleOverrideConfig(cfg.path)}
                             />
@@ -490,7 +466,7 @@ export function DeployModal({
                     localDir={project?.local_dir || ''}
                     deploymentId={deployment.id}
                     onChange={updateDeploymentSharedPaths}
-                    disabled={running || savingShared}
+                    disabled={blocked || savingShared}
                     compact
                     onPickerOpenChange={setSharedSubModalOpen}
                     onNotify={(msg) => setSharedHint(msg)}
@@ -510,7 +486,7 @@ export function DeployModal({
                     value={ignorePatterns}
                     onChange={updateProjectIgnores}
                     localDir={project.local_dir || ''}
-                    disabled={running || savingIgnores}
+                    disabled={blocked || savingIgnores}
                     compact
                     onPickerOpenChange={setIgnorePickerOpen}
                     onNotify={(msg) => setIgnoreHint(msg)}
@@ -552,7 +528,7 @@ export function DeployModal({
                   />
                 </div>
                 <button
-                  disabled={running}
+                  disabled={blocked}
                   onClick={() =>
                     startTask({
                       mode: 'deploy',
@@ -570,11 +546,11 @@ export function DeployModal({
                   {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
                   {!hasBuildCmd || skipBuild || overridePath.trim()
                     ? incremental
-                      ? '增量极速同步并部署'
-                      : '全量上传并部署'
+                      ? '预览增量部署'
+                      : '预览全量部署'
                     : incremental
-                    ? '构建并增量部署'
-                    : '构建并全量上传部署'}
+                    ? '预览构建与增量部署'
+                    : '预览构建与全量部署'}
                 </button>
               </div>
             </div>
@@ -602,11 +578,11 @@ export function DeployModal({
                           <input
                             type="radio"
                             checked={selectedArtifactId === a.id}
-                            onChange={() => setSelectedArtifactId(a.id)}
+                            onChange={() => { setSelectedArtifactId(a.id); setCIRun('') }}
                           />
                           <div>
                             <div className="flex items-center gap-2 font-mono font-medium text-ink">
-                              <span>{a.version}</span>
+                              <span>{a.version} · {a.sha256?.slice(0, 12) || "缺少摘要"}</span>
                               {a.pinned && (
                                 <span className="inline-flex items-center gap-0.5 rounded bg-tone-warn-soft px-1.5 py-0.5 text-[11px] text-tone-warn">
                                   <Pin className="h-2.5 w-2.5" /> 稳定版
@@ -623,14 +599,17 @@ export function DeployModal({
                       </label>
                     ))}
                   </div>
+                  <ArchiveRunField value={ciRun} change={setCIRun} disabled={blocked}
+                    commit={artifacts.find(item => item.id === selectedArtifactId)?.git_commit} />
                   <div className="flex justify-end">
                     <button
-                      disabled={running || !selectedArtifactId}
+                      disabled={blocked || !selectedArtifactId}
                       onClick={() =>
                         startTask({
                           mode: 'deploy',
                           build_now: false,
                           artifact_id: selectedArtifactId,
+                          ci_run: ciRun || undefined,
                           incremental,
                           override_configs: overrideConfigs,
                           action: 'deploy',
@@ -639,7 +618,7 @@ export function DeployModal({
                       className="ui-btn ui-btn-primary"
                     >
                       {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />}
-                      直接分发此版本到目标机
+                      预览归档发布
                     </button>
                   </div>
                 </>
@@ -653,12 +632,12 @@ export function DeployModal({
                 不重新构建也不重新上传代码，仅将本实例的环境变量（<code className="text-body">shared/.env</code>）、独立配置文件、托管进程 / systemd / Docker 及 Caddy 配置同步生效并重启服务。
               </p>
               <button
-                disabled={running}
+                disabled={blocked}
                 onClick={() => startTask({ mode: 'deploy', action: 'config_sync' })}
                 className="ui-btn ui-btn-primary"
               >
                 {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Settings2 className="h-4 w-4" />}
-                同步配置并生效
+                预览配置发布
               </button>
             </div>
           )}
@@ -687,12 +666,12 @@ export function DeployModal({
                           )}
                         </div>
                         <button
-                          disabled={running || isCurrent}
+                          disabled={blocked || isCurrent}
                           onClick={() => startTask({ mode: 'rollback', target_version: ver })}
                           className="flex items-center gap-1 rounded-md border border-hairline bg-tone-warn-soft px-2.5 py-1 text-xs text-tone-warn hover:opacity-90/25 disabled:opacity-40"
                         >
                           <RotateCcw className="h-3 w-3" />
-                          秒级回滚到此版
+                          预览回滚到此版
                         </button>
                       </div>
                     )

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"dashbord/modules/projects/domain/repository"
@@ -70,15 +71,44 @@ var stableConfig = []string{
 	"-c", "diff.external=",
 }
 
-// runGit runs git in dir and returns stdout.
+// runGit 接收 ctx（请求上下文）、dir（工作树）和 args（服务端构造的参数），返回标准输出或 Git 诊断。
 func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return runGitEnv(ctx, dir, nil, args...)
+}
+
+// isolatedGitRead 仅标记可随订阅或页面取消的只读调用。不能把立即终止进程组的策略用于提交、变基等写入。
+type isolatedGitRead struct{}
+
+// isolateCheckProcess 接收 cmd（尚未启动的只读 Git 命令），无返回值。
+// 取消处理由 os/exec 在命令启动后调用，进程组已退出视为完成，其他系统错误交给 Wait 处理。
+func isolateCheckProcess(cmd *exec.Cmd) {
+	// 只结束 Git 主进程会让仍在扫描的辅助进程持有输出管道，导致最后一个订阅者无法释放并发槽。
+	// 分组只覆盖本次命令。逃离组的进程仍可能保持管道，额外限制退出后的输出等待时间。
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 500 * time.Millisecond
+	// 无参取消函数只作用于本命令独立的进程组。不存在的组表示命令已在取消前结束。
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+}
+
+// runGitEnv 接收 ctx（限时请求）、dir（工作树）、extra（仅服务端提供的环境覆盖）和 args（固定参数）。
+// 返回命令输出或已清理的诊断。缺少外层截止时间时使用读取上限，避免无人值守的编辑器或钩子持续占用执行权。
+func runGitEnv(ctx context.Context, dir string, extra []string, args ...string) ([]byte, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, readTimeout)
 		defer cancel()
 	}
 	cmd := exec.CommandContext(ctx, "git", append(append([]string{"-C", dir}, stableConfig...), args...)...)
-	cmd.Env = gitEnv()
+	if queued, _ := ctx.Value(isolatedGitRead{}).(bool); queued {
+		isolateCheckProcess(cmd)
+	}
+	cmd.Env = append(gitEnv(), extra...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -469,13 +499,14 @@ func truncUTF8(s string, n int) string {
 	return s[:n]
 }
 
-// gitWorkDiff returns the working-tree diff of one path (staged: index vs HEAD).
+// gitWorkDiff 接收 ctx（上下文）、dir（工作树）、path（单文件路径）、staged（比较索引与提交还是工作区与索引）。
+// 返回仅供展示的差异或 Git 错误。禁用路径展开，确保显示文件与后续按行选择完全对应。
 func gitWorkDiff(ctx context.Context, dir, path string, staged bool) (*FileDiff, error) {
 	clean, err := repoPath(dir, path)
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"diff", "--no-ext-diff", "-M", "--src-prefix=a/", "--dst-prefix=b/"}
+	args := []string{"--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/"}
 	if staged {
 		args = append(args, "--cached")
 	}
@@ -483,15 +514,31 @@ func gitWorkDiff(ctx context.Context, dir, path string, staged bool) (*FileDiff,
 	if err != nil {
 		return nil, err
 	}
+	// 未合并文件通常使用双列组合差异。统一差异解析器只认识单列，不能把冲突误报成空文件。
+	if !staged && (bytes.HasPrefix(out, []byte("diff --cc ")) || bytes.HasPrefix(out, []byte("diff --combined ")) || bytes.HasPrefix(out, []byte("* Unmerged path "))) {
+		return &FileDiff{Path: clean, Status: "U", Patch: truncUTF8(string(out), maxFileDiff), Truncated: len(out) > maxFileDiff, Binary: bytes.Contains(out, []byte("Binary files "))}, nil
+	}
 	if files := splitPatch(string(out)); len(files) > 0 {
 		return &files[0], nil
 	}
 	if staged {
 		return &FileDiff{Path: clean, Status: "M"}, nil
 	}
-	// Untracked file: show it as an addition.
-	full := filepath.Join(dir, clean)
-	info, err := os.Lstat(full)
+	// 空差异也可能是未改动或已忽略的文件。仅为 Git 确认的单个未跟踪文件生成新增预览，
+	// 不允许将此入口当作读取仓库私有配置、忽略项或工作树外任意路径的通道。
+	unknown, err := runGit(ctx, dir, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", clean)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(unknown, []byte(clean+"\x00")) {
+		return &FileDiff{Path: clean, Status: "M"}, nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(clean)
 	if err != nil {
 		return &FileDiff{Path: clean, Status: "M"}, nil
 	}
@@ -499,7 +546,15 @@ func gitWorkDiff(ctx context.Context, dir, path string, staged bool) (*FileDiff,
 	if !info.Mode().IsRegular() {
 		return fd, nil
 	}
-	raw, err := readHead(full, maxFileDiff+1)
+	file, err := root.Open(clean)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if actual, err := file.Stat(); err != nil || !os.SameFile(info, actual) {
+		return nil, errPartialChanged
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxFileDiff+1))
 	if err != nil {
 		return nil, err
 	}
@@ -521,6 +576,8 @@ func gitWorkDiff(ctx context.Context, dir, path string, staged bool) (*FileDiff,
 	return fd, nil
 }
 
+// readHead 接收 path（本机路径）与 n（最大字节数），返回有界内容或打开、读取错误。
+// 调用者负责检查路径归属，工作树文件预览须使用绑定目录的文件句柄。
 func readHead(path string, n int) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -767,6 +824,12 @@ func gitRemoteOpWithExec(ctx context.Context, dir, op string, execCfg *gitExecCo
 	default:
 		return "", fmt.Errorf("不支持的操作：%s", op)
 	}
+	return runRemoteArgs(ctx, dir, op, execCfg, args)
+}
+
+// runRemoteArgs 以 ctx（限时上下文）、dir（工作树）、op（错误标签）、execCfg（认证环境）及 args（服务端核实的固定参数）执行 Git。
+// 返回清理后的输出及超时或执行错误。单仓与批次共用凭据清理，批次只抓取已经确认的上游。
+func runRemoteArgs(ctx context.Context, dir, op string, execCfg *gitExecConfig, args []string) (string, error) {
 	fullArgs := []string{}
 	if execCfg != nil && len(execCfg.globalFlags) > 0 {
 		fullArgs = append(fullArgs, execCfg.globalFlags...)
@@ -790,7 +853,8 @@ func gitRemoteOpWithExec(ctx context.Context, dir, op string, execCfg *gitExecCo
 	}
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
-			return text, fmt.Errorf("git %s 超时", op)
+			// 子命令的独立超时不一定取消外层请求，保留原因让批量回执禁止重试未知结果。
+			return text, fmt.Errorf("git %s 超时：%w", op, ctx.Err())
 		}
 		if text == "" {
 			text = err.Error()

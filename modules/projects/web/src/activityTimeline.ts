@@ -1,0 +1,73 @@
+/** 项目时间线的纯内存归并。每个来源单独核权和分页，页面历史仅保留定位信息，不包含标题。 */
+export const labels = {
+  task: '任务', plan: '本机计划变更', requirement: '需求', note: '笔记', commit: '任务提交',
+  issue: '议题关联', review: '评审关联', development: '研发关联', run: '本机工作流', script: '脚本与本地 CI', receipt: '本机发布回执', release: '发布计划',
+}
+export type Source = keyof typeof labels
+type Entry = { id: string; project?: string; name?: string; task?: string; milestone?: string; title: string; at?: string }
+export type Selection = { source: Source; item: Entry }
+export type Page = { items: Entry[]; next?: string; after?: string[] }
+export type Pages = Partial<Record<Source, Page | null>>
+/** 空字符串从来源首页读取。未登记的来源已经读完或由用户明确跳过，不保留它的任何旧结果。 */
+export type Positions = Partial<Record<Source, string>>
+
+/** 接收 at（带时区的时间字符串），返回秒内纳秒数。无小数补零，避免按毫秒排序时覆盖更精确的先后关系。 */
+function fraction(at: string) {
+  return Number((/\.(\d{1,9})/.exec(at)?.[1] || '').padEnd(9, '0'))
+}
+
+/** 接收 first、second（可选的时间字符串），返回时间升序比较值，无异常。无时间的提示始终排在记录之后。 */
+export function compareActivityTime(first?: string, second?: string) {
+  if (!first || !second) return first ? -1 : second ? 1 : 0
+  return Date.parse(first) - Date.parse(second) || fraction(first) - fraction(second)
+}
+
+/** 接收 sources（有序来源）和 pages（本次读取结果），返回去重后的事件和稳定键。
+ * 同一来源时间相等时保留服务端顺序，防止前端重排后游标跳过同刻事件。缺时间的计划仅在关键字检索排在末尾。
+ */
+export function orderedActivity(sources: Source[], pages: Pages): [string, Selection][] {
+  const unique = new Map<string, Selection>()
+  for (const source of sources) {
+    for (const item of pages[source]?.items || []) {
+      const key = JSON.stringify([source, item.project, item.id])
+      if (!unique.has(key)) unique.set(key, { source, item })
+    }
+  }
+  return Array.from(unique.entries()).sort(([, a], [, b]) => {
+    const first = a.item.at
+    const second = b.item.at
+    if (!first || !second) return first ? -1 : second ? 1 : 0
+    return compareActivityTime(second, first)
+  })
+}
+
+/** 接收 sources（活动来源）、positions（本页起点）及 pages（各来源的返回值），返回可显示的二十项、下一组位置和缺失状态。
+ * 来源失败时允许浏览成功结果，翻页前需明确放弃失败来源。无行级位置的旧服务无法证明局部进度，停止统一翻页。
+ */
+export function timelinePage(sources: Source[], positions: Positions, pages: Pages) {
+  const active = sources.filter(source => positions[source] !== undefined)
+  const waiting = active.some(source => pages[source] === undefined)
+  const failed = active.filter(source => pages[source] === null)
+  const rows = orderedActivity(active, pages).slice(0, 20)
+  const next: Positions = {}
+  let unsupported = false
+  for (const source of active) {
+    const page = pages[source]
+    if (!page) continue
+    // 只按该来源在服务端原页中的连续前缀前进。相同事件的重复行不能占用显示配额，也不能把下一条挤出游标。
+    const shown = new Set(rows.filter(([, entry]) => entry.source === source).map(([key]) => key))
+    const remaining = page.items.findIndex(item => !shown.has(JSON.stringify([source, item.project, item.id])))
+    const used = remaining < 0 ? page.items.length : remaining
+    // 未入选的来源不能前移。一次恰好消费完整页时优先使用普通下一页位置，避免重读已结束的来源。
+    if (used === page.items.length) {
+      if (page.next) next[source] = page.next
+    } else if (!used) {
+      next[source] = positions[source]
+    } else {
+      const cursor = page.after?.[used - 1]
+      if (cursor) next[source] = cursor
+      else unsupported = true
+    }
+  }
+  return { active, rows, waiting, failed, unsupported, next: !waiting && !unsupported && Object.keys(next).length ? next : undefined }
+}

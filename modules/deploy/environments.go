@@ -1,0 +1,101 @@
+// 部署环境接口只管理归属与风险，不创建发布任务。授权、主机与执行参数仍由对应的部署入口核对。
+package deploy
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"dashbord/modules/deploy/domain/delivery"
+	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/events"
+)
+
+// environmentChanged 无参数，无返回值。仅通知已打开的部署视图刷新，不发送名称、路径、凭据或执行指令。
+func (s *Server) environmentChanged() {
+	if s.Events != nil {
+		s.Events.Publish(events.Event{Type: "deploy.environments.changed", Source: "deploy", Summary: "部署环境已更新"})
+	}
+}
+
+// handleEnvironments 接收 w（响应）和 r（带项目标识的查询或编辑请求），无返回值。项目缺席、回收或名称过期时停止写入。
+// 项目身份只经宿主装配的公开能力解析，部署仓储不持有跨模块事务。
+func (s *Server) handleEnvironments(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	project := chi.URLParam(r, "id")
+	p, err := s.Store.GetProject(project)
+	if err != nil || p == nil || p.ID != project || p.Recycled {
+		writeErr(w, 409, errors.New("项目不可用，请刷新项目绑定"))
+		return
+	}
+	if r.Method == http.MethodGet {
+		list, err := s.Store.ListEnvironments(project)
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, list)
+		return
+	}
+	var in struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Risk     string `json:"risk"`
+		Previous string `json:"previous"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in) != nil {
+		writeErr(w, 400, errors.New("环境输入无效"))
+		return
+	}
+	saved, err := s.Store.SaveEnvironment(r.Context(), delivery.Environment{ProjectID: project, ID: in.ID, Name: in.Name, Risk: in.Risk}, in.Previous)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	s.environmentChanged()
+	writeJSON(w, 200, saved)
+}
+
+// handleAssignEnvironment 接收 w（响应）、r（实例标识、页面版本与完整目标），无返回值。空对象须显式提供空标识才能解除分配。
+// 仓储锁内再次核对项目、主机、时间和目标风险。本机权限与现有实例编辑一致，恢复或同步不会调用此入口。
+func (s *Server) handleAssignEnvironment(w http.ResponseWriter, r *http.Request) {
+	// 先取得恢复窗口许可，避免请求在核对权限和写入之间跨过整个恢复过程。
+	finish := s.beginInstanceChange(w)
+	if finish == nil {
+		return
+	}
+	defer finish()
+	var in struct {
+		UpdatedAt   time.Time             `json:"updated_at"`
+		Project     string                `json:"project_id"`
+		Host        string                `json:"host_id"`
+		Previous    string                `json:"previous"`
+		Environment *delivery.Environment `json:"environment"`
+		Clear       bool                  `json:"clear"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in) != nil || in.Environment == nil || in.Clear != (in.Environment.ID == "") {
+		writeErr(w, 400, errors.New("请确认要分配或解除的环境"))
+		return
+	}
+	d, err := s.Store.GetDeployment(chi.URLParam(r, "id"))
+	if err != nil || d == nil || d.ProjectID != in.Project || d.HostID != in.Host || !d.UpdatedAt.Equal(in.UpdatedAt) || d.EnvironmentID != in.Previous {
+		writeErr(w, 409, errors.New("实例已变化，请刷新后重新选择"))
+		return
+	}
+	p, err := s.Store.GetProject(d.ProjectID)
+	if err != nil || p == nil || p.ID != d.ProjectID || p.Recycled {
+		writeErr(w, 409, errors.New("项目不可用，请刷新项目绑定"))
+		return
+	}
+	if !s.checkLocalHostAllowed(w, d.HostID) {
+		return
+	}
+	saved, err := s.Store.AssignEnvironment(r.Context(), *d, *in.Environment)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	s.environmentChanged()
+	writeJSON(w, 200, saved)
+}

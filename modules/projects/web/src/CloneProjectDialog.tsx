@@ -1,3 +1,4 @@
+/** 从已有关联启动本机克隆，表单固定原项目版本，执行和登记分别在宿主核对。 */
 import { useEffect, useState } from 'react'
 import { chooseDirectory } from './runtime'
 import { FolderOpen, GitBranch, Loader2 } from 'lucide-react'
@@ -18,11 +19,16 @@ import { CloneProgressView } from './CloneProgressView'
 const CLONE_ROOT_KEY = 'dashbord.projects.cloneRoot'
 const LAST_SCAN_ROOT_KEY = 'dashbord.projects.scanRoot'
 
+/** 无参数，返回上次选取的本机目录或默认建议。浏览器禁用存储时仍可手工选择。 */
 function defaultCloneRoot(): string {
-  return localStorage.getItem(CLONE_ROOT_KEY) || localStorage.getItem(LAST_SCAN_ROOT_KEY) || '~/Work'
+  try {
+    return localStorage.getItem(CLONE_ROOT_KEY) || localStorage.getItem(LAST_SCAN_ROOT_KEY) || '~/Work'
+  } catch {
+    return '~/Work'
+  }
 }
 
-/** One-click clone dialog for remote-reference projects or projects whose local folder is missing. */
+/** 接收项目快照、克隆意图及关闭、完成、进入部署回调，返回克隆弹窗。失败显示可核对的任务结果。 */
 export function CloneProjectDialog({
   project,
   intent = 'clone',
@@ -38,6 +44,7 @@ export function CloneProjectDialog({
 }) {
   const isDeployIntent = intent === 'deploy'
   const initialUrl = project.repo_remote || (project.github_repo ? `https://github.com/${project.github_repo}.git` : '')
+  const [expectedVersion] = useState(project.updated_at)
   const [repoUrl, setRepoUrl] = useState(initialUrl)
   const [targetRoot, setTargetRoot] = useState(defaultCloneRoot)
   const [dirName, setDirName] = useState(() => parseGitUrlMeta(initialUrl).name || project.slug || project.name)
@@ -70,13 +77,19 @@ export function CloneProjectDialog({
 
   const meta = parseGitUrlMeta(repoUrl)
 
+  /** 无参数，返回克隆任务或失败时的空值。重试仍使用原始版本，禁止旧窗口关联新的仓库。 */
   const startClone = async (): Promise<CloneTask | null> => {
     setSubmitting(true)
     setError('')
     try {
-      localStorage.setItem(CLONE_ROOT_KEY, targetRoot)
+      try {
+        localStorage.setItem(CLONE_ROOT_KEY, targetRoot)
+      } catch {
+        // 目录只是本机建议值，持久化被拒绝不影响用户明确提交的请求。
+      }
       const created = await remoteApi.cloneProject(project.id, {
         target_root: targetRoot.trim(),
+        expected_updated_at: expectedVersion,
         dir_name: dirName.trim() || undefined,
         repo_url: repoUrl.trim(),
         branch: branch.trim() || undefined,
@@ -95,6 +108,7 @@ export function CloneProjectDialog({
     }
   }
 
+  /** 接收 t（CloneTask，结束的克隆任务），返回 Promise<void>。未读到成功结果时不进入部署配置。 */
   const handleTaskDone = async (t: CloneTask) => {
     setTask(t)
     if (t.status === 'success') {
@@ -102,8 +116,8 @@ export function CloneProjectDialog({
       try {
         resolved = await projectsApi.refresh(project.id)
       } catch {
-        const list = await projectsApi.list().catch(() => [])
-        resolved = list.find((x) => x.id === project.id)
+        // 克隆后的核对只读取本项目，避免另一项目的损坏配置阻断部署入口。
+        resolved = await projectsApi.detail(project.id).catch(() => undefined)
       }
       if (resolved) {
         onCloned(resolved)

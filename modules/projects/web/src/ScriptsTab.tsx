@@ -1,15 +1,16 @@
 /** 项目命令浏览、启动、输出与草稿编辑。 */
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Copy, Download, Eye, EyeOff, KeyRound, Loader2, MonitorPlay, Pencil, Pin, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { Eye, EyeOff, KeyRound, Loader2, MonitorPlay, Pencil, Pin, Play, Plus, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
 import { CAP, useCapability } from './runtime'
+import { TaskFlows } from './TaskFlows'
+import { RunProfiles } from './RunProfiles'
+import { EnvironmentCheck } from './EnvironmentCheck'
 import { useProjectScripts } from './useProjectScripts'
-import { copyText, COPY_FAILED } from './runtime'
 import { Dialog } from './runtime'
 import { Card, EmptyState, Notice, Tag } from './runtime'
 import { StateIcon } from './CITab'
-import { AIDiagnosePanel, AIDiagnoseTrigger, useAIDiagnose } from './AIDiagnoseBox'
-import { fmtDuration, relTime, scriptsApi, stripAnsi, type CustomScript, type HubProject, type Script, type ScriptRun } from './api'
+import { relTime, scriptsApi, type CustomScript, type HubProject, type Script, type ScriptRun } from './api'
 
 const SOURCE_LABEL: Record<string, string> = {
   make: 'Makefile',
@@ -28,6 +29,7 @@ const runState = (s: ScriptRun['status']) => (s === 'error' ? 'failure' : s)
 type ScriptsProps = {
   project: HubProject
   focusRun?: string | null
+  onRun: (id: string) => void
   /** 传入名称、命令和子目录，由宿主打开本机服务编辑器，无返回值。 */
   onRunLocal?: (script: { name: string; command: string; dir: string }) => void
 }
@@ -38,7 +40,7 @@ export function ScriptsTab(props: ScriptsProps) {
 }
 
 /** 根据项目、运行标识和本机服务入口渲染命令及运行记录。请求失败在页面提示，保留打开的草稿。 */
-function ProjectCommands({ project, focusRun, onRunLocal }: ScriptsProps) {
+function ProjectCommands({ project, focusRun, onRun, onRunLocal }: ScriptsProps) {
   const { notify } = useShell()
   // 命令实际在宿主上执行，入口由宿主能力开关控制。
   const scriptCap = useCapability(CAP.projectScripts)
@@ -59,7 +61,7 @@ function ProjectCommands({ project, focusRun, onRunLocal }: ScriptsProps) {
 
   const lastRun = useMemo(() => {
     const out: Record<string, ScriptRun> = {}
-    for (const r of runs) if (!out[r.script_id]) out[r.script_id] = r
+    for (const r of runs) if (!r.worktree && !out[r.script_id]) out[r.script_id] = r
     return out
   }, [runs])
 
@@ -82,7 +84,7 @@ function ProjectCommands({ project, focusRun, onRunLocal }: ScriptsProps) {
     setStarting(s.id)
     try {
       const r = await scriptsApi.run(project.id, s, data?.custom_version)
-      setSelected(r.id)
+      onRun(r.id)
     } catch (e: any) {
       notify(e.message, true)
     } finally {
@@ -103,6 +105,7 @@ function ProjectCommands({ project, focusRun, onRunLocal }: ScriptsProps) {
         description={project.local_dir ? '从 Makefile、package.json、justfile、go.mod、Cargo.toml 识别' : '可编辑同步的自定义命令。绑定本机目录后才能识别文件和运行。'}
         actions={
           <>
+            {scriptCap.available && project.local_dir && <EnvironmentCheck key={project.local_dir} project={project} />}
             <button type="button" className="ui-btn ui-btn-ghost h-8 px-2" onClick={load} title="重新识别">
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
@@ -112,6 +115,9 @@ function ProjectCommands({ project, focusRun, onRunLocal }: ScriptsProps) {
           </>
         }
       >
+        {data.profiles && <RunProfiles key={project.id + ':' + project.local_dir} project={project} groups={data.profiles}
+          enabled={scriptCap.available} onRunLocal={onRunLocal} onSelect={onRun} reload={load} />}
+        <TaskFlows key={project.id + ":" + project.local_dir} project={project.id} enabled={scriptCap.available} select={onRun} />
         {data.custom_warning && <Notice tone="error">{data.custom_warning}。已暂停相关命令，请打开「自定义」修改。</Notice>}
         {groups.length === 0 ? (
           <div className="p-5">
@@ -135,7 +141,7 @@ function ProjectCommands({ project, focusRun, onRunLocal }: ScriptsProps) {
                 const running = last?.status === 'running'
                 return (
                   <div key={s.id} className={`group flex items-center gap-2 px-4 py-2 ${last && selected === last.id ? 'bg-surface' : ''}`}>
-                    <button type="button" className="min-w-0 flex-1 text-left" onClick={() => last && setSelected(last.id)} disabled={!last} title={s.command}>
+                    <button type="button" className="min-w-0 flex-1 text-left" onClick={() => last && onRun(last.id)} disabled={!last} title={s.command}>
                       <span className="flex items-center gap-2">
                         {last ? <StateIcon state={runState(last.status)} className="h-3.5 w-3.5" /> : <span className="w-3.5" />}
                         <span className="truncate text-[13px] text-ink">{s.name}</span>
@@ -188,23 +194,20 @@ function ProjectCommands({ project, focusRun, onRunLocal }: ScriptsProps) {
               <button
                 key={r.id}
                 type="button"
-                onClick={() => setSelected(r.id)}
+                onClick={() => onRun(r.id)}
                 className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[12px] ${selected === r.id ? 'border-tone-info bg-tone-info-soft/40 text-ink' : 'border-hairline text-muted hover:bg-surface'}`}
               >
                 <StateIcon state={runState(r.status)} className="h-3 w-3" />
                 {r.name}
+                {r.worktree && <span className="max-w-40 truncate" title={r.worktree}>{r.worktree.split('/').pop()}{r.port ? ' · ' + r.port : ''}</span>}
                 <span className="text-muted-soft">{relTime(r.started_at)}</span>
               </button>
             ))}
           </div>
         )}
-        {selected && runs.some((r) => r.id === selected) ? (
-          <RunOutput key={selected} projectId={project.id} runId={selected} onStop={stop} onFinished={load} />
-        ) : (
-          <div className="rounded-md border border-dashed border-hairline p-8 text-center text-[13px] text-muted">
-            运行一个命令后在这里查看输出。运行记录只保存在内存里（每个项目最近 10 次），重启 Dashbord 后清空。
-          </div>
-        )}
+        <div className="rounded-md border border-dashed border-hairline p-4 text-[13px] text-muted">
+          {runs.length ? '选择一条记录，在底部控制台查看输出和问题。切换项目页签不会关闭任务。' : '运行后可在底部控制台查看输出、定位文件和重新运行。'}
+        </div>
       </div>
 
       {editing && (
@@ -218,119 +221,6 @@ function ProjectCommands({ project, focusRun, onRunLocal }: ScriptsProps) {
             load()
           }}
         />
-      )}
-    </div>
-  )
-}
-
-function RunOutput({ projectId, runId, onStop, onFinished }: { projectId: string; runId: string; onStop: (id: string) => void; onFinished: () => void }) {
-  const { notify } = useShell()
-  const diag = useAIDiagnose()
-  const [run, setRun] = useState<ScriptRun | null>(null)
-  const [text, setText] = useState('')
-  const [trunc, setTrunc] = useState(false)
-  const [err, setErr] = useState('')
-  const offset = useRef(0)
-  const box = useRef<HTMLDivElement | null>(null)
-  const stick = useRef(true)
-
-  useEffect(() => {
-    let alive = true
-    let timer: ReturnType<typeof setTimeout>
-    const tick = async () => {
-      try {
-        const r = await scriptsApi.output(runId, offset.current)
-        if (!alive) return
-        if (r.truncated) setTrunc(true)
-        if (r.output) setText((t) => (t + stripAnsi(r.output)).slice(-400_000))
-        offset.current = r.next
-        setRun((prev) => {
-          if (prev?.status === 'running' && r.run.status !== 'running') onFinished()
-          return r.run
-        })
-        if (r.run.status === 'running') timer = setTimeout(tick, 700)
-      } catch (e: any) {
-        if (alive) setErr(e.message)
-      }
-    }
-    tick()
-    return () => {
-      alive = false
-      clearTimeout(timer)
-    }
-  }, [runId, onFinished])
-
-  useEffect(() => {
-    if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight
-  }, [text])
-
-  if (err) return <Notice tone="error">{err}</Notice>
-  if (!run) return <div className="text-[13px] text-muted">读取输出…</div>
-  return (
-    <div className="overflow-hidden rounded-md border border-hairline">
-      <div className="flex items-center gap-2 border-b border-hairline bg-surface px-3 py-2 text-[12.5px]">
-        <StateIcon state={runState(run.status)} className="h-3.5 w-3.5" />
-        <span className="font-medium text-ink">{run.name}</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted">
-          {run.dir !== '.' && `${run.dir}/ · `}
-          {run.command}
-        </span>
-        <span className="font-mono text-[11.5px] text-muted">{fmtDuration(run.started_at, run.finished_at)}</span>
-        {run.status === 'error' && (
-          <AIDiagnoseTrigger
-            projectId={projectId}
-            payload={{ source: 'script', run_id: run.id }}
-            onStart={(u, b) => void diag.start(u, b)}
-            busy={diag.busy}
-          />
-        )}
-        <button
-          type="button"
-          className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]"
-          title="复制输出"
-          disabled={!text}
-          onClick={() => void copyText(text).then((ok) => notify(ok ? '已复制输出' : COPY_FAILED, !ok))}
-        >
-          <Copy className="h-3 w-3" />
-        </button>
-        <button
-          type="button"
-          className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]"
-          title="下载日志"
-          disabled={!text}
-          onClick={() => {
-            const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
-            const url = URL.createObjectURL(blob)
-            const a = document.createElement('a')
-            a.href = url
-            a.download = `${run.name.replace(/[^\w.-]+/g, '_')}.log`
-            a.click()
-            URL.revokeObjectURL(url)
-          }}
-        >
-          <Download className="h-3 w-3" />
-        </button>
-        {run.status === 'running' && (
-          <button type="button" className="ui-btn h-7 px-2 text-[12px]" onClick={() => onStop(run.id)}>
-            <Square className="h-3 w-3" /> 停止
-          </button>
-        )}
-      </div>
-      <div
-        ref={box}
-        onScroll={(e) => {
-          const el = e.currentTarget
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
-        }}
-        className="h-[56vh] overflow-auto bg-[#0d1117] p-3 font-mono text-[11.5px] leading-[1.55] text-[#c9d1d9]"
-      >
-        {trunc && <div className="mb-2 text-[#d29922]">…前面的输出过长，只保留最后 1 MB</div>}
-        <pre className="whitespace-pre-wrap break-all">{text}</pre>
-      </div>
-      {diag.open && (
-        <div className="border-t border-hairline p-3">
-          <AIDiagnosePanel open={diag.open} busy={diag.busy} text={diag.text} err={diag.err} onClose={diag.close} />
-        </div>
       )}
     </div>
   )

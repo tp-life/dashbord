@@ -1,4 +1,4 @@
-// 本文件约束字段冲突的人工处理。浏览器只能声明选择来源，只有名称、标题和说明可以提交新正文。
+// 本文件约束字段冲突的人工处理。浏览器只能声明选择来源，仅允许对可编辑的普通文本提交新正文。
 package changes
 
 import (
@@ -14,14 +14,18 @@ type Choice struct {
 
 // Editable 无参数，返回当前字段是否支持自由编辑，无错误。结构化状态必须沿用已校验的整组值。
 func (g Group) Editable() bool {
-	return g.Name == "name" || g.Name == "title" || g.Name == "description"
+	switch g.Name {
+	case "name", "title", "description", "acceptance", "background", "proposal", "criteria", "conclusion":
+		return true
+	}
+	return false
 }
 
 // Protected 无参数，返回当前组是否必须留在原配置管理入口处理，无错误。
 // 仓库身份、脚本和部署模板可能含有授权关联、命令和凭据。未来增加的组默认禁止在此查看与写入。
 func (g Group) Protected() bool {
 	switch g.Name {
-	case "membership", "name", "title", "description", "tags", "note", "links", "archived", "pinned", "priority", "milestone", "schedule", "workflow", "position", "done":
+	case "weight", "period", "ending", "iteration_id", "blocked", "waiting", "acceptance", "background", "proposal", "criteria", "conclusion", "columns", "membership", "name", "title", "description", "tags", "note", "links", "archived", "stage", "pinned", "parent_task_id", "estimate", "timing", "checklist", "task_type", "priority", "milestone", "schedule", "workflow", "position", "done":
 		return false
 	}
 	return true
@@ -52,7 +56,7 @@ func (g Group) Decide(choice Choice) (Choice, error) {
 		if !g.Editable() {
 			return Choice{}, errors.New("该字段不支持直接编辑")
 		}
-		if g.Name != "description" {
+		if g.Name == "name" || g.Name == "title" {
 			choice.Text = strings.TrimSpace(choice.Text)
 			if choice.Text == "" {
 				return Choice{}, errors.New("名称或标题不能为空")

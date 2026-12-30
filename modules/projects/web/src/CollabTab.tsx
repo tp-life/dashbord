@@ -1,5 +1,9 @@
 /** 项目平台协作。列表来源、分支输入和导入预览仅存在当前页面，不参与同步。 */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { LinkedTasks } from './LinkedTasks'
+import { ProposalDialog } from './ProposalDialog'
+import { ReviewActions } from './ReviewActions'
+import { IssueExchange, type IssueTarget } from './IssueExchange'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   CheckCircle2,
   CircleDot,
@@ -13,7 +17,7 @@ import {
   RefreshCw,
   XCircle,
 } from 'lucide-react'
-import { CAP, Dialog, Field, useCapability, useSettingsChanged, useShell } from './runtime'
+import { CAP, Dialog, Field, useCapability, useLiveEvent, useSettingsChanged, useShell } from './runtime'
 import { Card, EmptyState, Notice, Pill, Segmented, Tag } from './runtime'
 import {
   collabApi,
@@ -22,6 +26,7 @@ import {
   isDirty,
   relTime,
   type GitStatus,
+  type Task,
   type HubProject,
   type PlatformCapabilities,
   type RemoteIssue,
@@ -56,6 +61,8 @@ export function CollabTab({
   const [expandedIssue, setExpandedIssue] = useState<number | null>(null)
 
   const capability = useCapability(CAP.projectScripts)
+  const [creating, setCreating] = useState<{ id: string; caps: PlatformCapabilities }>()
+  const [reviewTarget, setReviewTarget] = useState<{ project: string; pr: RemotePR }>()
   const [review, setReview] = useState<RemotePR | null>(null)
   const [branch, setBranch] = useState('')
   const [refs, setRefs] = useState<GitRef[] | null>(null)
@@ -92,21 +99,41 @@ export function CollabTab({
       if (sub === 'prs') setPrs([])
       else setIssues([])
     }
-  }, [project.id, sub, stateFilter])
+  }, [project.id, project.repo_remote, project.github_repo, project.git_account_id, sub, stateFilter])
 
-  useEffect(() => {
+  // 改绑或切换筛选后先撤下旧平台行，不能沿用另一仓库同号请求的检出、反查或评审入口。
+  useLayoutEffect(() => {
+    setPrs(null)
+    setIssues(null)
+    setReview(null)
     void load()
+    return () => { request.current++ }
   }, [load])
-  useSettingsChanged('git', () => void load())
+
+  /** 无参数，无返回值。旧行和检出预览依赖账号授权，切换后立即撤下。保留独立的评审草稿供用户核对回执。 */
+  function reloadBinding() {
+    setCaps(null)
+    setPrs(null)
+    setIssues(null)
+    setReview(null)
+    void load()
+  }
+  useSettingsChanged('git', reloadBinding)
+  useLiveEvent(event => {
+    if (event.type === 'reset' || event.type === 'features.changed') reloadBinding()
+  })
 
   const dirty = isDirty(status || project.git)
   const hasLocal = !!project.local_dir
 
   /** 根据 pr（RemotePR）读取本地引用并显示预览。返回 Promise<void>，读取失败时禁止继续。 */
   const previewPR = async (pr: RemotePR) => {
+    const seq = request.current
     setBusyKey(`preview:${pr.number}`)
     try {
       const local = await projectsApi.refs(project.id)
+      // 仓库或账号可能在读取本地分支时改变。旧响应不得重新打开已撤下的预览。
+      if (seq !== request.current) return
       setRefs(local)
       setBranch(`${caps?.provider === 'gitlab' ? 'mr' : 'pr'}-${pr.number}`)
       setCheckoutError('')
@@ -138,28 +165,6 @@ export function CollabTab({
     }
   }
 
-  /** 取 pr（RemotePR）请求关闭确认，无返回值。平台错误保留列表并提示。 */
-  const closePR = (pr: RemotePR) => {
-    confirm({
-      title: `关闭 ${caps?.provider === 'gitlab' ? 'MR' : 'PR'} #${pr.number}？`,
-      description: pr.title,
-      danger: true,
-      confirmLabel: '关闭',
-      onConfirm: async () => {
-        setBusyKey(`close-pr:${pr.number}`)
-        try {
-          await collabApi.closePR(project.id, pr.number)
-          notify(`已关闭 #${pr.number}`)
-          void load()
-        } catch (e: any) {
-          notify('关闭失败：' + e.message, true)
-        } finally {
-          setBusyKey('')
-        }
-      },
-    })
-  }
-
   /** 取 iss（RemoteIssue）请求关闭确认，无返回值。平台错误保留列表并提示。 */
   const closeIssue = (iss: RemoteIssue) => {
     confirm({
@@ -182,38 +187,22 @@ export function CollabTab({
     })
   }
 
-  /** 提交 iss（RemoteIssue）的确定性任务标识，返回 Promise<void>。失败时保留原记录供刷新核对。 */
-  const importIssue = async (iss: RemoteIssue) => {
-    if (!iss.import_id || writing.current) return
-    writing.current = true
-    setBusyKey(`import:${iss.number}`)
-    try {
-      const r = await collabApi.importIssue(project.id, iss.number, iss.import_id)
-      notify(r.existed ? `该 Issue 已关联本地任务 #${r.task.number}` : `已转入本地计划任务 #${r.task.number}`, {
-        actionLabel: '查看计划',
-        onClick: onOpenPlan,
-      })
-      setIssues((cur) => (cur ? cur.map((x) => (x.import_id === iss.import_id ? { ...x, imported: true, candidate: undefined } : x)) : cur))
-    } catch (e: any) {
-      notify('转入计划失败：' + e.message, true)
-    } finally {
-      writing.current = false
-      setBusyKey('')
-    }
+  const [matching, setMatching] = useState<IssueTarget>()
+  // 切换项目后旧议题编号可能指向另一个仓库，必须重新选择。
+  useEffect(() => { setMatching(undefined); setReviewTarget(undefined); setCreating(undefined) }, [project.id])
+
+  /** 接收 task（任务回执）和 existed（是否重复导入），更新匹配状态并提供看板入口，无返回值。 */
+  function exchanged(task: Task, existed: boolean) {
+    setMatching(undefined)
+    notify((existed ? '已关联现有任务 #' : '已核对任务 #') + task.number, { actionLabel: '查看计划', onClick: onOpenPlan })
+    onBumped()
+    void load()
   }
 
-  /** iss（RemoteIssue）存在旧版来源行时提示人工核对，无返回值。取消不发请求。 */
-  const confirmImport = (iss: RemoteIssue) => {
-    if (!iss.candidate) return void importIssue(iss)
-    confirm({
-      title: `可能已导入到任务 #${iss.candidate}`,
-      description: '旧任务描述中有相同来源链接。请先核对已有任务，继续会新建独立任务并保留原任务。',
-      confirmLabel: '仍然新建',
-      onConfirm: () => importIssue(iss),
-    })
-  }
-
-  if (caps && (!caps.provider || !caps.repo_path)) {
+  // 平台设置变更可能使能力暂时为空。保留当前窗口以便复制草稿或查询回执，不能套用其他项目的同号请求。
+  const target = reviewTarget?.project === project.id ? reviewTarget.pr : undefined
+  const form = creating?.id === project.id ? creating.caps : undefined
+  if (!form && !target && caps && (!caps.provider || !caps.repo_path)) {
     return (
       <EmptyState
         icon={GitPullRequest}
@@ -227,6 +216,22 @@ export function CollabTab({
 
   return (
     <div className="space-y-4">
+      {form && <ProposalDialog key={project.id} project={project} initial={form} caps={caps}
+        branch={status?.detached ? '' : status?.branch || ''}
+        dismiss={() => setCreating(undefined)}
+        done={message => {
+          setCreating(undefined)
+          notify(message)
+          if (stateFilter === 'open') void load()
+          else setStateFilter('open')
+        }} />}
+      {target && <ReviewActions key={project.id} project={project.id} target={target} actions={caps?.review_actions ?? []}
+        showPolicy={!!(caps?.review_checks || caps?.review_protection)}
+        latest={prs?.find(item => item.source_key === target.source_key && item.object_id === target.object_id && item.number === target.number)}
+        dismiss={() => setReviewTarget(undefined)}
+        refresh={() => void load()}
+        done={message => { setReviewTarget(undefined); notify(message); void load() }} />}
+      {sub === 'issues' && <IssueExchange key={project.id} project={project.id} target={matching} select={setMatching} saved={exchanged} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Segmented
@@ -247,6 +252,11 @@ export function CollabTab({
           />
         </div>
         <div className="flex items-center gap-2">
+          {sub === 'prs' && caps?.review_source && !project.archived && (
+            <button type="button" className="ui-btn ui-btn-primary h-8 text-[12px]" onClick={() => setCreating({ id: project.id, caps })}>
+              <GitPullRequest className="h-3.5 w-3.5" /> 新建 {caps.provider === 'gitlab' ? 'MR' : 'PR'}
+            </button>
+          )}
           {caps?.provider_label && (
             <span className="text-[12px] text-muted">
               {caps.provider_label}
@@ -313,7 +323,7 @@ export function CollabTab({
             <div className="p-5 text-[13px] text-muted">当前筛选下没有 {prLabel}</div>
           ) : (
             prs.map((pr) => (
-              <div key={pr.number} className="flex flex-wrap items-center gap-3 border-b border-hairline-soft px-4 py-3 last:border-b-0 sm:px-5">
+              <div key={JSON.stringify([project.id, pr.source_key, pr.object_id, pr.number])} className="flex flex-wrap items-center gap-3 border-b border-hairline-soft px-4 py-3 last:border-b-0 sm:px-5">
                 <GitPullRequest className={`h-4 w-4 shrink-0 ${pr.state === 'merged' ? 'text-primary' : pr.state === 'closed' ? 'text-muted' : 'text-tone-ok'}`} />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -337,7 +347,7 @@ export function CollabTab({
                     <span>{relTime(pr.updated_at)}</span>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {hasLocal && (
                     <button
                       type="button"
@@ -350,19 +360,18 @@ export function CollabTab({
                       检出分支
                     </button>
                   )}
-                  {pr.state === 'open' && caps?.authed && (
-                    <button
-                      type="button"
-                      className="ui-btn ui-btn-ghost h-7 px-2 text-[12px] text-muted hover:text-tone-error"
-                      disabled={busyKey === `close-pr:${pr.number}`}
-                      onClick={() => closePR(pr)}
-                    >
-                      <XCircle className="h-3.5 w-3.5" /> 关闭
+                  {pr.state === 'open' && !!caps?.review_actions?.length && (
+                    <button type="button" className="ui-btn h-7 px-2 text-[12px]"
+                      onClick={() => setReviewTarget({ project: project.id, pr })}>
+                      <MessageSquare className="h-3.5 w-3.5" /> 评审
                     </button>
                   )}
                   <a href={pr.web_url} target="_blank" rel="noreferrer" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" title="在远端打开">
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>
+                </div>
+                <div className="w-full min-w-0 sm:pl-7">
+                  <LinkedTasks project={project.id} target={{ kind: 'review', source: pr.source_key, object: pr.object_id, page: pr.web_url }} />
                 </div>
               </div>
             ))
@@ -416,12 +425,12 @@ export function CollabTab({
                       <button
                         type="button"
                         className="ui-btn h-7 px-2 text-[12px]"
-                        disabled={!!busyKey || iss.imported || !iss.import_id}
-                        onClick={() => confirmImport(iss)}
-                        title={iss.import_id ? '将此 Issue 导入为本地项目看板任务' : '缺少仓库或议题标识，请检查平台访问权限并刷新'}
+                        disabled={!!busyKey || !iss.import_id}
+                        onClick={() => setMatching({ number: iss.number, import_id: iss.import_id!, candidate: iss.candidate })}
+                        title={iss.import_id ? '核对来源和字段差异' : '缺少仓库或议题标识，请检查平台访问权限并刷新'}
                       >
-                        {busyKey === `import:${iss.number}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <FolderPlus className="h-3 w-3" />}
-                        {iss.imported ? '已转入' : '转入计划'}
+                        <FolderPlus className="h-3 w-3" />
+                        {iss.imported ? '比较更新' : '转入计划'}
                       </button>
                       {iss.state === 'open' && caps?.authed && (
                         <button

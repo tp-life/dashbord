@@ -58,6 +58,6 @@
 ## 模块能力面（自动采集）
 - **HTTP 路由**：`/api/artifacts/*`, `/api/cloudflare/*`, `/api/dashbord-server/*`, `/api/deploy/*`, `/api/deploy-tasks/*`, `/api/deployments/*`, `/api/fs/*`, `/api/headscale/*`, `/api/hosts/*`, `/api/init-scripts/*`, `/api/init-tasks/*`, `/api/inspect-all/*`, `/api/overview/*`, `/api/projects/*`, `/api/proxy-node/*`, `/api/recover-stopped/*`, `/api/settings/*`（共 96 条）
 - **首页块（HomeBlocks）**：`deploy`
-- **主库数据表**：`artifacts`, `deployments`, `host_local_overrides`, `hosts`, `init_scripts`, `releases`
+- **主库数据表**：`artifacts`, `deploy_delivery_receipts`, `deploy_pending_removals`, `deployments`, `host_local_overrides`, `hosts`, `init_scripts`, `releases`
 - **缓存库数据表**：无
 <!-- END GENERATED:MODULE_MANIFEST -->

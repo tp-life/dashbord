@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,14 +15,16 @@ import (
 )
 
 const (
-	groupDeletionKind     = "group_deletion"
-	taskDeletionKind      = "task_deletion"
-	milestoneDeletionKind = "milestone_deletion"
+	groupDeletionKind       = "group_deletion"
+	taskDeletionKind        = "task_deletion"
+	iterationDeletionKind   = "iteration_deletion"
+	requirementDeletionKind = "requirement_deletion"
+	milestoneDeletionKind   = "milestone_deletion"
 )
 
 // isPlanDeletion 接收 kind（备份实体类型），返回是否为项目或计划清理基线，无错误。未知类型不能借后缀绕过协议识别。
 func isPlanDeletion(kind string) bool {
-	return kind == groupDeletionKind || kind == projectDeletionKind || kind == taskDeletionKind || kind == milestoneDeletionKind
+	return kind == groupDeletionKind || kind == projectDeletionKind || kind == taskDeletionKind || kind == iterationDeletionKind || kind == requirementDeletionKind || kind == milestoneDeletionKind
 }
 
 // decodeDeletion 接收 raw（基线消息）和 kind、id（外层实体类型及标识，独立通道为空），返回校验后的版本或身份错误。
@@ -139,6 +142,10 @@ func consumeDeletion(tx *sql.Tx, d lifecycle.PlanDeletion, required bool, blocke
 	rec, err := local.record(local.life)
 	if err != nil {
 		return nil, err
+	}
+	// 当本地仍有旧正文时，核对保留的号码集合与其完全一致，避免错误凭证占用无关编号。
+	if len(d.TaskNumbers) > 0 && !slices.Equal(d.TaskNumbers, local.task.PreviousNumbers.Merge([]int{local.task.Number})) {
+		return nil, lifecycle.ErrDeletionConflict
 	}
 	if err = d.Matches(local.project, local.kind, local.id, local.life, rec.Hash); err != nil {
 		return nil, err
@@ -368,13 +375,13 @@ func (a *registeredProjectsAdapter) ConfirmLocalDelete(ctx context.Context, kind
 		return false
 	}
 	switch kind {
-	case "group":
-		// 组清理必须有明确的本机墓碑，不从缺项推断。
+	case "group", "iteration", "requirement":
+		// 组、迭代与需求清理必须有明确的本机墓碑，不从缺项推断。
 		return false
 	case "task", "milestone":
 		retired, err := retiredPlan(a.st.db, kind, id)
 		return err == nil && !retired
-	case "project", "release_plan":
+	case "project", "release_plan", "run_profile", "workflow":
 		retired, err := retiredByProject(a.st.db, kind, id)
 		return err == nil && !retired
 	default:
@@ -428,7 +435,7 @@ func (a *registeredProjectsAdapter) CheckRestoreBaselinesV1(ctx context.Context,
 	}
 	retired := make(map[[2]string]lifecycle.PlanDeletion, len(plans))
 	for _, d := range plans {
-		if old, ok := retired[[2]string{d.Kind, d.ID}]; ok && old != d {
+		if old, ok := retired[[2]string{d.Kind, d.ID}]; ok && !old.Same(d) {
 			return lifecycle.ErrDeletionConflict
 		}
 		retired[[2]string{d.Kind, d.ID}] = d
@@ -471,7 +478,7 @@ func (a *registeredProjectsAdapter) CheckRestoreBaselinesV1(ctx context.Context,
 					return lifecycle.ErrDeletionConflict
 				}
 			}
-		case "task", "milestone", "release_plan":
+		case "task", "iteration", "requirement", "milestone", "release_plan", "run_profile", "workflow":
 			var child struct {
 				Project string `json:"project_id"`
 			}
@@ -497,11 +504,11 @@ func (a *registeredProjectsAdapter) CheckRestoreBaselinesV1(ctx context.Context,
 			continue
 		}
 		switch row.EntityType {
-		case "group", "task", "milestone":
+		case "group", "task", "iteration", "requirement", "milestone":
 			return lifecycle.ErrDeletionConflict
-		case groupDeletionKind, taskDeletionKind, milestoneDeletionKind:
+		case groupDeletionKind, taskDeletionKind, iterationDeletionKind, requirementDeletionKind, milestoneDeletionKind:
 			d, err := decodeDeletion(row.Payload, proof.Kind, row.EntityID)
-			if err != nil || d != proof {
+			if err != nil || !d.Same(proof) {
 				return lifecycle.ErrDeletionConflict
 			}
 		}

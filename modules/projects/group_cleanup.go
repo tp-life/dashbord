@@ -155,7 +155,7 @@ func (m *Module) groupCleanupPreview(ctx context.Context, target cleanupTarget) 
 // 调用方已取得独占写窗口和删除登记锁。先重读账本，再在单个写事务中比较真实正文，防止过期确认扩大解绑范围。
 func (s *Store) commitGroupCleanup(ctx context.Context, report cleanupSummary) error {
 	scope := report.groupScope
-	if scope == nil || scope.proof != report.deletion || report.ledgerHash == "" {
+	if scope == nil || !scope.proof.Same(report.deletion) || report.ledgerHash == "" {
 		return lifecycle.ErrChanged
 	}
 	if _, pending, err := s.pendingRestore(ctx); err != nil || pending != "" {

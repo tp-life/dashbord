@@ -1,3 +1,4 @@
+// 宿主测试通过本机服务公开端口核对设置与设备数据的持久化。
 package store_test
 
 import (
@@ -99,6 +100,7 @@ func TestLocalServiceValidation(t *testing.T) {
 	}
 }
 
+// TestLocalSettings 接收 t（*testing.T），无返回值。检查设置默认值、限制和清除后的跨仓储可见性，异常即失败。
 func TestLocalSettings(t *testing.T) {
 	st := openTestStore(t)
 	ls, err := st.LocalServicesStore().GetLocalSettings()
@@ -110,12 +112,20 @@ func TestLocalSettings(t *testing.T) {
 	if err != nil || !ls.HasSudoPassword || ls.SampleSeconds != 2 {
 		t.Fatalf("save: %+v %v", ls, err)
 	}
-	if st.LocalServicesStore().LocalSudoPassword() != "pw" {
-		t.Fatal("sudo password not persisted")
+	// 多行输入会破坏认证协议，必须在持久化前拒绝，原设置保持不变。
+	if _, err := st.LocalServicesStore().SaveLocalSettings(modlocal.LocalSettingsInput{SudoPassword: "invalid\nvalue"}); err == nil {
+		t.Fatal("不应保存多行认证输入")
 	}
-	ls, _ = st.LocalServicesStore().SaveLocalSettings(modlocal.LocalSettingsInput{ClearSudoPassword: true})
-	if ls.HasSudoPassword || st.LocalServicesStore().LocalSudoPassword() != "" {
-		t.Fatal("clear failed")
+	// 重新打开仓储，只读取可公开的状态。宿主不能通过验证持久化的接口取走明文。
+	if current, err := st.LocalServicesStore().GetLocalSettings(); err != nil || !current.HasSudoPassword {
+		t.Fatalf("未持久化本机认证设置 %v", err)
+	}
+	ls, err = st.LocalServicesStore().SaveLocalSettings(modlocal.LocalSettingsInput{ClearSudoPassword: true})
+	if err != nil || ls.HasSudoPassword {
+		t.Fatalf("清空本机设置失败 %v", err)
+	}
+	if current, err := st.LocalServicesStore().GetLocalSettings(); err != nil || current.HasSudoPassword {
+		t.Fatalf("清空后仍显示已配置 %v", err)
 	}
 }
 

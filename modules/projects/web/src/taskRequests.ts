@@ -1,4 +1,5 @@
 /** 任务的短期请求标识和逐项回执处理。拆解候选仅在当前页面内存，主动提交的任务表单可单独保存加密草稿。 */
+import type { TaskType } from './taskTypes'
 import type { DecomposedTask } from './api'
 
 /**
@@ -15,7 +16,7 @@ export function operationId(): string {
 }
 
 /** 拆解批次中的候选。编辑标题、改变勾选或手工续办均保留原始标识。 */
-export type Candidate = DecomposedTask & { checked: boolean; operation: string; due: string | null }
+export type Candidate = DecomposedTask & { prerequisites: string[]; task_type: TaskType; checked: boolean; operation: string; due: string | null }
 
 /**
  * 从 t（DecomposedTask）生成候选 Candidate。相对日期在预览时确定，避免跨午夜续办改变请求。
@@ -26,7 +27,7 @@ export function candidate(t: DecomposedTask): Candidate {
   date.setHours(0, 0, 0, 0)
   const days = t.suggested_due_days ?? 0
   if (days > 0) date.setDate(date.getDate() + days)
-  return { ...t, checked: true, operation: operationId(), due: days > 0 ? date.toISOString() : null }
+  return { ...t, prerequisites: [], task_type: 'general', checked: true, operation: operationId(), due: days > 0 ? date.toISOString() : null }
 }
 
 /**

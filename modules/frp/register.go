@@ -3,11 +3,14 @@ package frp
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/host"
+	"github.com/tp-life/workbench/module"
 
+	"dashbord/modules/hostkit/cmdkit"
 	"dashbord/modules/hostkit/eventx"
 
 	"dashbord/modules/hostkit/sshkit"
@@ -161,3 +164,25 @@ func (noLocal) EnsureListed(context.Context, UnitRegistration) error { return ni
 
 // Unlist 接收上下文及 ref（ServiceRef），返回撤销错误，未装配时跳过。
 func (noLocal) Unlist(context.Context, ServiceRef) error { return nil }
+
+// sudoInputV1 是穿透模块在导入本机服务配置时消费的可选原生协议。
+const sudoInputV1 = "local.sudo_input.v1"
+
+// NewLocalRunner 接收 b（当前工作台的能力总线），返回穿透模块专用执行器，无构造错误。
+// 必须由宿主显式选择本机执行，空执行器或测试替身不能隐式获得系统命令权限。
+func NewLocalRunner(b *broker.Broker) cmdkit.Runner {
+	// 接收 ctx（命令上下文）和 input（单次写入口），返回授权、读取或取消错误。
+	// 原生调用沿用内核超时上限，不自动重试。缺席时只用系统免密模式，停用和拒绝则中止。
+	return cmdkit.NewAuthorizedRunner(func(ctx context.Context, input cmdkit.SudoInput) error {
+		if b == nil {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(ctx, broker.DefaultTimeout)
+		defer cancel()
+		_, err := b.CallLocal(ctx, broker.BuiltinCaller("frp"), sudoInputV1, input)
+		if broker.IsUnavailable(err) && !errors.Is(err, module.ErrModuleDisabled) {
+			return nil
+		}
+		return err
+	})
+}

@@ -1,3 +1,4 @@
+// Git 账号属于宿主偏好。项目和密钥的关联通过稳定标识处理，不在账号查询中拼接业务表。
 package store
 
 import (
@@ -176,6 +177,9 @@ func (s *Store) CreateGitAccount(in GitAccountInput) (*GitAccount, error) {
 	}
 	s.gitChangeMu.Lock()
 	defer s.gitChangeMu.Unlock()
+	if err = s.checkAccountKey("", norm.SSHKeyID); err != nil {
+		return nil, err
+	}
 	id := uuid.NewString()
 	now := time.Now().UTC()
 	err = s.writeGitAccount(id, false, `
@@ -208,6 +212,9 @@ func (s *Store) UpdateGitAccount(id string, in GitAccountInput) (*GitAccount, er
 	}
 	norm, err := NormalizeGitAccountInput(in)
 	if err != nil {
+		return nil, err
+	}
+	if err = s.checkAccountKey(cur.SSHKeyID, norm.SSHKeyID); err != nil {
 		return nil, err
 	}
 	tok := cur.Token

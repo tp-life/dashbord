@@ -1,4 +1,4 @@
-// 部署仓储只为回收预检提供数量，不读取主机、实例凭据，也不回调项目解析端口。
+// 部署仓储只为回收预检提供数量，不读取主机或实例凭据，也不回调项目解析端口。
 package deploystore
 
 import (
@@ -47,8 +47,12 @@ func (s *Store) ProjectImpact(ctx context.Context, project string) (total, runni
 	if busy {
 		return 0, 0, 0, errors.New("部署实例正在创建，请稍后重新核对")
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT count(*),count(CASE WHEN runtime_status='running' THEN 1 END),
- count(CASE WHEN coalesce(runtime_status,'') NOT IN ('running','stopped','failed') THEN 1 END)
- FROM deployments WHERE project_id=?`, project).Scan(&total, &running, &unknown)
+	// 机器缺席时旧的运行或停止结果都不足以代表当前资源状态。虚拟本机不进入机器目录，单独保留巡检结果。
+	err = s.db.QueryRowContext(ctx, `SELECT count(*),
+        count(CASE WHEN (trim(d.host_id)=?1 OR h.id IS NOT NULL) AND d.runtime_status='running' THEN 1 END),
+        count(CASE WHEN (trim(d.host_id)<>?1 AND h.id IS NULL)
+            OR coalesce(d.runtime_status,'') NOT IN ('running','stopped','failed') THEN 1 END)
+        FROM deployments d LEFT JOIN hosts h ON h.id=d.host_id
+        WHERE d.project_id=?2`, LocalHostID, project).Scan(&total, &running, &unknown)
 	return
 }

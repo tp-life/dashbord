@@ -1,6 +1,6 @@
 /** 项目计划草稿只保留在本浏览器。每条密文独立存储，其他标签页完成不同操作时不会覆盖整份待办列表。 */
 import type { TaskPosition } from './taskPosition'
-import type { HubProject, Milestone, MilestoneInput, ProjectMeta, Task, TaskInput } from './api'
+import type { HubProject, IterationInput, RequirementInput, Milestone, MilestoneInput, ProjectMeta, Task, TaskInput, TaskWork } from './api'
 
 export type DraftAccess = { scope: string; key: CryptoKey }
 type DraftIdentity = {
@@ -22,7 +22,7 @@ export type MilestoneDraft = DraftIdentity & {
 // 位置草稿只携带拖动时的版本和锚点。卡片标题和编号只供本机核对，不进入宿主写入协议。
 export type PositionDraft = Omit<DraftIdentity, 'expected_updated_at'> & {
   position: TaskPosition
-  input: { title: string; number: number; anchor_number?: number }
+  input: { title: string; number: number; anchor_number?: number; from_name?: string; to_name?: string }
 }
 export type PositionReply = { scope: string; operation_id: string; project_id: string; task_id: string; changed: number }
 // 资料草稿只能保存用户明确修改的字段。表单快照、项目配置、账号对象和笔记内容不进入浏览器存储。
@@ -32,7 +32,11 @@ export type ProjectDraft = DraftIdentity & { expected_updated_at: string; patch:
 export type ProjectReply = {
   scope: string; operation_id: string; project_id: string; updated_at: string; patch: ProjectPatch; modified: boolean
 }
-export type PlanDraft = TaskDraft | MilestoneDraft | PositionDraft | ProjectDraft
+/** 本机需求草稿仅包含可编辑文本、任务标识和原版本，不保存引用的任务正文。 */
+export type RequirementDraft = DraftIdentity & { requirement_id: string; input: RequirementInput }
+/** 草稿只容纳周期表单。结束和结转必须重新读取在线预览，禁止排队执行。 */
+export type IterationDraft = DraftIdentity & { iteration_id: string; input: IterationInput }
+export type PlanDraft = IterationDraft | RequirementDraft | TaskDraft | MilestoneDraft | PositionDraft | ProjectDraft
 export type DraftEntry = { draft: PlanDraft; savedAt: number; sealed: string }
 export const draftPrefix = 'dashbord.projects.task-drafts.v1.'
 const encoder = new TextEncoder()
@@ -69,13 +73,19 @@ async function open(access: DraftAccess, name: string, sealed: string): Promise<
   }, access.key, bytes.slice(12))
   const { draft, savedAt } = JSON.parse(new TextDecoder().decode(raw))
   const isTask = typeof draft?.task_id === 'string'
+  const isIteration = typeof draft?.iteration_id === 'string'
+  const isRequirement = typeof draft?.requirement_id === 'string'
   const isMilestone = typeof draft?.milestone_id === 'string'
   const move = draft?.position
   const isMove = move != null
   const isProject = draft?.patch != null
-  const target = isProject ? draft.project_id : isTask ? draft.task_id : draft?.milestone_id
+  const target = isProject ? draft.project_id : isTask ? draft.task_id : isIteration ? draft.iteration_id : isRequirement ? draft.requirement_id : draft?.milestone_id
   // 任务只能引用现有记录或新建操作中的一种。里程碑本身没有父节点，因而不会出现循环等待。
-  if (Number(isTask) + Number(isMilestone) + Number(isMove) + Number(isProject) !== 1 ||
+  if (Number(isIteration) + Number(isRequirement) + Number(isTask) + Number(isMilestone) + Number(isMove) + Number(isProject) !== 1 ||
+      (isIteration && (!['week', 'fortnight', 'month', 'custom'].includes(draft.input?.cadence) ||
+        typeof draft.input?.start !== 'string' || typeof draft.input?.end !== 'string')) ||
+      (isRequirement && (!Array.isArray(draft.input?.task_ids) || draft.input.task_ids.some((id: unknown) => typeof id !== 'string' || !id) ||
+        ['background', 'proposal', 'criteria', 'conclusion'].some(key => typeof draft.input[key] !== 'string'))) ||
       (isProject && (!validProjectPatch(draft.patch) || typeof draft.expected_updated_at !== 'string')) ||
       (isMove && (!move.id || !move.updated_at || !Number.isInteger(draft.input?.number) ||
         !!move.anchor_id !== !!move.anchor_version || move.id === move.anchor_id ||
@@ -145,10 +155,44 @@ export function forgetTaskDraft(entry: DraftEntry, storage: Storage) {
   if (hasTaskDraft(entry, storage)) storage.removeItem(storageKey(entry.draft.scope, entry.draft.operation_id))
 }
 
+/** 接收 expected（用户提交的工作明细）、saved（任务回执明细）、edit（可选的依赖编辑）和 development（可选的研发选择），返回可见内容是否一致，无异常。
+ * 旧调用方没有发送明细时视为保留。忽略服务端分配的版本以及删除标记，避免将已删除项作为待提交输入。 */
+export function workMatches(expected?: TaskWork, saved?: TaskWork, edit?: TaskInput['dependency_edit'], development?: string[]): boolean {
+  // 逐项核对确认的研发引用。历史移除项不属于用户选择，旧表单省略整个集合时不要求清空。
+  if (development !== undefined) {
+    const active = Object.values(saved?.development ?? {}).filter(row => row.version % 2 === 1).map(row => row.value).sort()
+    if (JSON.stringify(active) !== JSON.stringify([...development].sort())) return false
+  }
+  // 奇数版本才是当前关系，按标识核对以免经过排序或合并后误判。原因只在实际受阻时才会生成历史。
+  if (edit) {
+    const active = Object.keys(saved?.dependencies ?? {}).filter(id => (saved?.dependencies?.[id] ?? 0) % 2 === 1).sort()
+    if (edit.blocked !== !!saved?.blocked || edit.waiting !== !!saved?.waiting ||
+      JSON.stringify(active) !== JSON.stringify([...edit.task_ids].sort())) return false
+  }
+  if (!expected) return true
+  // 按名称集合核对标签，避免平台排序与浏览器顺序不同导致误报，旧草稿缺省时不清空。
+  if (expected.issue_labels && JSON.stringify([...expected.issue_labels].sort()) !== JSON.stringify([...(saved?.issue_labels ?? [])].sort())) return false
+  // 旧草稿省略排程约束时不要求清空，显式清除和新时刻均按真实时间核对。
+  if (expected.timing && ((expected.timing.minutes ?? 0) !== (saved?.timing?.minutes ?? 0) ||
+      (expected.timing.earliest ? Date.parse(expected.timing.earliest) : null) !==
+      (saved?.timing?.earliest ? Date.parse(saved.timing.earliest) : null))) return false
+  /** 接收 work（可选工作明细），返回按稳定标识排列的可编辑值，无外部操作和异常。 */
+  function comparable(work?: TaskWork) {
+    const items = Object.entries(work?.checklist ?? {}).filter(([, item]) => !item.deleted)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, item]) => [id, item.text?.trim() ?? '', !!item.done, item.position ?? 0])
+    return JSON.stringify([work?.parent_task_id || '', work?.estimate || 0, work?.acceptance || '', items])
+  }
+  return comparable(expected) === comparable(saved)
+}
+
 /** 接收 draft（原操作）和 receipt（宿主回执），返回已保存任务。身份、所属项目或操作号不一致时保留草稿。 */
 export function confirmedTask(draft: TaskDraft, receipt: { scope: string; operation_id: string; task: Task }): Task {
   if (receipt?.scope !== draft.scope || receipt.operation_id !== draft.operation_id ||
-      !receipt.task?.id || receipt.task.project_id !== draft.project_id ||
+      !receipt.task?.id || receipt.task.project_id !== draft.project_id || !workMatches(draft.input.work, receipt.task.work, draft.input.dependency_edit, draft.input.development_edit) ||
+      (receipt.task.end_reason !== draft.input.end_reason || (draft.input.end_reason && receipt.task.status !== 'done')) ||
+      (draft.input.iteration_id !== undefined && (receipt.task.work?.iteration_id ?? '') !== draft.input.iteration_id) ||
+      (draft.input.task_type && draft.input.task_type !== (receipt.task.task_type ?? 'general')) ||
       (draft.task_id && receipt.task.id !== draft.task_id)) throw new Error('无法核对任务回执')
   return receipt.task
 }
@@ -168,6 +212,7 @@ export function dependsOn(child: PlanDraft, parent: PlanDraft): boolean {
 export function confirmedMilestone(draft: MilestoneDraft, receipt: { scope: string; operation_id: string; milestone: Milestone }): Milestone {
   if (receipt?.scope !== draft.scope || receipt.operation_id !== draft.operation_id ||
       !receipt.milestone?.id || receipt.milestone.project_id !== draft.project_id ||
+      (draft.input.weight !== undefined && receipt.milestone.weight !== draft.input.weight) ||
       (draft.milestone_id && receipt.milestone.id !== draft.milestone_id)) throw new Error('无法核对里程碑回执')
   return receipt.milestone
 }

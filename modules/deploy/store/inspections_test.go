@@ -1,0 +1,98 @@
+// 巡检结果仅存在本机，用临时部署数据库核对配置版本、出站和近期回执的范围。
+package deploystore
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/tp-life/workbench/syncer"
+
+	"dashbord/modules/deploy/domain/delivery"
+)
+
+// TestInstanceInspection 接收 t（*testing.T，数据库夹具），无返回值。
+// 迟到检查覆盖新版本、写入同步待办、过期后仍显示在线、实例串用历史或错误累计均报告失败。
+func TestInstanceInspection(t *testing.T) {
+	f := openFixture(t)
+	f.projects["project"] = Project{ID: "project", Name: "站点", Slug: "site", ServiceType: "frontend"}
+	host, err := f.st.CreateHost(HostInput{Name: "server", Host: "192.0.2.2", Username: "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.st.CreateDeployment(Deployment{ProjectID: "project", HostID: host.ID, ProcessMode: "static"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := f.wb.ListSyncOutbox(SyncModProjects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	sample := delivery.Inspection{Started: now, Reachable: true, Status: "running", Health: "failed", HealthAt: now}
+	if err = f.st.RecordInspection(*d, sample, "运行中"); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.st.RecordInspection(*d, sample, "迟到"); !errors.Is(err, ErrDeploymentChanged) {
+		t.Fatal("重复采样应拒绝", err)
+	}
+	current, err := f.st.GetDeployment(d.ID)
+	if err != nil || !current.UpdatedAt.Equal(d.UpdatedAt) || current.RuntimeStatus != "running" {
+		t.Fatal("错误推进配置版本", err)
+	}
+	rows, err := f.wb.ListSyncOutbox(SyncModProjects)
+	if err != nil || len(before) != len(rows) {
+		t.Fatal("巡检记录不应出站", err)
+	}
+	// 每条回执单独插入，测试库没有并发写入，不跨越其他查询持有事务。窗口外、未来或成功记录不计入失败。
+	for _, item := range []struct {
+		status string
+		offset time.Duration
+	}{
+		{"failed", -time.Hour}, {"unverified", -time.Hour}, {"failed", -25 * time.Hour}, {"failed", time.Hour}, {"success", -time.Hour},
+	} {
+		finish := now.Add(item.offset)
+		if _, err := f.st.CreateRelease(Release{DeploymentID: d.ID, Action: "deploy", Status: item.status, StartedAt: finish.Add(-time.Minute), FinishedAt: &finish}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	views, err := f.st.RuntimeSignals(context.Background(), []Deployment{*current}, now)
+	v := views[d.ID]
+	if err != nil || v.Failed != 1 || v.Unverified != 1 || v.Health != "failed" || v.Status != "running" {
+		t.Fatal(v, err)
+	}
+	current.InstanceName = "new"
+	edited, err := f.st.UpdateDeployment(current.ID, *current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample.Started = now.Add(time.Second)
+	if err = f.st.RecordInspection(*d, sample, "旧版"); !errors.Is(err, ErrDeploymentChanged) {
+		t.Fatal("旧配置检查覆盖新配置", err)
+	}
+	views, err = f.st.RuntimeSignals(context.Background(), []Deployment{*edited}, sample.Started)
+	if err != nil || views[d.ID].CheckedAt != nil || views[d.ID].Failed != 1 {
+		t.Fatal("配置改变后只应保留交付记录", err)
+	}
+	// 同步入口和运行仓储是不同对象。即使原样恢复同一份实例配置，也必须依靠数据库版本丢弃旧证据。
+	adapter := NewDeploymentSyncV1(f.wb)
+	snapshot, err := adapter.ExportAll(context.Background(), syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.RecordInspection(*edited, sample, "运行中"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.RestoreSnapshot(context.Background(), snapshot, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := f.st.GetDeployment(edited.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	views, err = f.st.RuntimeSignals(context.Background(), []Deployment{*restored}, sample.Started)
+	if err != nil || views[d.ID].CheckedAt != nil {
+		t.Fatal("不能在快照恢复后沿用旧的健康证明", err)
+	}
+}

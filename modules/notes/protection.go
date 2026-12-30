@@ -122,6 +122,13 @@ func (s *Store) NoteProtection(id string) (NoteProtection, error) {
 // protectionAt 接收 ctx（context.Context）、q（protectionReader，数据库或事务）和 id（string）。
 // 返回保护状态、是否追溯至完整根节点和查询错误。缺失父级、环或超深层级不可作为跨模块授权凭据。
 func protectionAt(ctx context.Context, q protectionReader, id string) (NoteProtection, bool, error) {
+	return protectionWithin(ctx, q, id, "")
+}
+
+// protectionWithin 接收 ctx（取消上下文）、q（数据库读取器）、id（页面标识）和 root（可选授权根）。
+// 返回保护状态、完整祖先链是否经过授权根及读取错误。调用方在同一事务中读取正文，避免移动页面后继续使用旧目录授权。
+// 即使已到达授权根也要继续上溯，防止绕过更高层的锁定、回收和 AI 排除。
+func protectionWithin(ctx context.Context, q protectionReader, id, root string) (NoteProtection, bool, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return NoteProtection{}, false, ErrNotFound
@@ -158,5 +165,5 @@ func protectionAt(ctx context.Context, q protectionReader, id string) (NoteProte
 	p.AncestorAIExclude = p.AncestorAIExclude || cur != ""
 	p.EffectiveLocked = p.SelfLocked || p.AncestorLocked
 	p.EffectiveAIExclude = p.SelfAIExclude || p.AncestorAIExclude
-	return p, cur == "", nil
+	return p, cur == "" && (root == "" || seen[root]), nil
 }

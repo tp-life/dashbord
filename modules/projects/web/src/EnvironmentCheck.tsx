@@ -1,0 +1,194 @@
+/** 开发环境只保留当前窗口的设备快照。打开、同步、恢复及切换项目都不会启动探测或创建环境。 */
+import { useEffect, useRef, useState } from 'react'
+import { Loader2 } from 'lucide-react'
+import { api, Dialog, Notice } from './runtime'
+import type { HubProject } from './api'
+
+/** 服务端只返回固定工具目录中的工具、官方来源和脱敏后的数字范围，不接受项目提供的下载链接。 */
+interface Tool {
+  name: string
+  label: string
+  version?: string
+  state: 'ready' | 'unknown' | 'missing' | 'mismatch'
+  needs: { file: string; range?: string; match?: string }[] | null
+  source: string
+}
+
+/** 单次检查的本机观测。服务能力缺席以空值表示，只有满足创建条件才包含预览。 */
+interface Report {
+  tools: Tool[]
+  files: { path: string; state: string; suggested?: string }[]
+  services: { total: number; running: number; unknown: number; building: number } | null
+  ports: { number: number; source: string; state: string }[]
+  port_warning: boolean
+  running: number
+  at: string
+  venv?: { python: string; dir: string; args: string[]; token: string }
+}
+
+const toolStates = { ready: '已检测', unknown: '需核对', missing: '未找到', mismatch: '版本不符' }
+const fileStates: Record<string, string> = { found: '已发现', skipped: '未读取', review: '脚本待审', invalid: '内容异常', absent: '未发现本地目录' }
+const portStates: Record<string, string> = { free: '可用', busy: '已占用', denied: '无权限', unknown: '未知' }
+const portSources: Record<string, string> = { input: '手动', worktree: '工作树', run: '运行中命令' }
+const commands: Record<string, string> = {
+  git: 'git --version', go: 'go version', node: 'node --version', python3: 'python3 -I -S -B --version',
+  rustc: 'rustc --version', java: 'java -XX:-UsePerfData -version', docker: 'docker --version',
+}
+
+/** 接收 text（端口输入字符串），返回去重后的本机 TCP 端口。非法值直接报错，防止浮点数、地址和空值混入。 */
+function parsePorts(text: string): number[] {
+  if (!text.trim()) return []
+  const ports = new Set<number>()
+  for (const item of text.trim().split(/[\s,，]+/)) {
+    if (!/^[0-9]{1,5}$/.test(item) || Number(item) < 1 || Number(item) > 65535) throw new Error('端口请输入 1 到 65535 的整数')
+    ports.add(Number(item))
+  }
+  if (ports.size > 12) throw new Error('一次最多检查 12 个端口')
+  return [...ports]
+}
+
+/** 以 tool（单项观测）展示版本冲突、来源和人工处理提示，返回详情行，不触发网络请求或安装操作。 */
+function ToolRow({ tool }: { tool: Tool }) {
+  const needed = !!tool.needs?.length
+  return (
+    <details className="border-b border-hairline-soft py-2">
+      <summary className="cursor-pointer">
+        <span className="inline-block w-20 font-medium">{tool.label}</span>
+        <span className={needed && tool.state !== 'ready' ? 'text-tone-warn' : 'text-muted'}>{toolStates[tool.state]} {tool.version}</span>
+        <span className="ml-2 text-xs text-muted">{needed ? '项目使用' : '可选'}</span>
+      </summary>
+      <div className="grid gap-1 pl-4 pt-2 text-xs text-muted">
+        {tool.needs?.map((need) => (
+          <div key={need.file} className={need.match === 'mismatch' ? 'text-tone-warn' : ''}>
+            {need.file} {need.range} {need.match === 'mismatch' ? '· 版本不符' : need.match === 'match' ? '· 符合' : need.range ? '· 待核对' : ''}
+          </div>
+        ))}
+        {tool.state !== 'ready' && <p>先核对宿主的 PATH、版本管理器和项目要求。需要安装或切换版本时，请按官方说明手动处理，可能修改工具目录和 PATH，系统目录可能需要管理员权限。</p>}
+        <p>在项目目录外核对版本 <code>{commands[tool.name]}</code> · <a className="underline" href={tool.source} target="_blank" rel="noreferrer">官方获取方式</a></p>
+      </div>
+    </details>
+  )
+}
+
+/** 接收 report（最近一次完整快照），返回工具、清单、本机服务和端口结果。未授权服务和缺失依赖目录均保留不确定性。 */
+function EnvironmentResult({ report }: { report: Report }) {
+  const { services } = report
+  const issues = report.tools.filter((tool) => tool.needs?.length && tool.state !== 'ready')
+  return (
+    <div className="grid gap-4">
+      <div>
+        <h3 className="font-medium">开发工具 · {issues.length ? issues.map((item) => item.label).join('、') + ' 需处理' : '未发现确定的版本冲突'}</h3>
+        <p className="text-xs text-muted">展开查看版本要求和来源。包装脚本、项目内工具或无法安全查询的版本需手动核对。</p>
+        {report.tools.map((tool) => <ToolRow key={tool.name} tool={tool} />)}
+      </div>
+      <div>
+        <h3 className="font-medium">项目文件与依赖目录</h3>
+        {!report.files.length && <p className="text-muted">在根目录和常见子目录中未识别到清单。</p>}
+        {report.files.map((file) => (
+          <div key={file.path} className="flex justify-between gap-2 py-0.5">
+            <code className="break-all">{file.path}</code><span className="shrink-0 text-muted">{file.suggested && "推荐 " + file.suggested + " · "}{fileStates[file.state]}</span>
+          </div>
+        ))}
+        <p className="mt-1 text-xs text-muted">外部虚拟环境或零安装项目可能没有本地依赖目录。执行安装前请先审阅仓库脚本。</p>
+      </div>
+      <div>
+        <h3 className="font-medium">本机服务与回环 TCP 端口</h3>
+        <p>命令运行中 {report.running} · {services ? '服务运行中 ' + services.running + ' / ' + services.total + '，构建中 ' + services.building + '，未知 ' + services.unknown : '服务状态未知，能力不可用或未授权'}</p>
+        {report.port_warning && <p className="text-tone-warn">无法读取工作树的端口配置。</p>}
+        {report.ports.map((port) => <p key={port.number}>{port.number} · {portStates[port.state]} · {portSources[port.source]}</p>)}
+        <p className="text-xs text-muted">{report.ports.length ? '结果只反映检查时刻，不预留端口。' : '没有指定端口。'} 检查于 {new Date(report.at).toLocaleTimeString()}</p>
+      </div>
+    </div>
+  )
+}
+
+/** 接收 project（当前绑定的项目），返回检查入口和确认窗口。请求失败就地提示，切换项目或关闭时取消未完成的只读请求。 */
+export function EnvironmentCheck({ project }: { project: HubProject }) {
+  const [open, setOpen] = useState(false)
+  const [ports, setPorts] = useState('')
+  const [report, setReport] = useState<Report>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [receipt, setReceipt] = useState('')
+  const active = useRef<AbortController | null>(null)
+  const base = '/api/projects-hub/' + encodeURIComponent(project.id) + '/environment/'
+  /** 组件卸载时停止等待旧项目响应，无返回值。写入状态不确定时由下次检查核对，禁止自动重试。 */
+  useEffect(() => () => active.current?.abort(), [])
+
+  /** 接收 token（可选的单次创建票据），异步检查或确认后复检，无返回值。写入与复检错误分别展示。 */
+  async function inspect(token?: string) {
+    if (active.current) return
+    const request = new AbortController()
+    active.current = request
+    setBusy(true)
+    setError('')
+    setReceipt('')
+    setReport(undefined)
+    try {
+      const numbers = parsePorts(ports)
+      const options = { method: 'POST', signal: request.signal, timeoutMs: 23000 }
+      if (token) {
+        try {
+          await api(base + 'venv', { ...options, body: JSON.stringify({ token }) })
+          setReceipt('已创建 .venv，未安装 pip 或项目依赖。')
+        } catch (cause) {
+          setReceipt('创建未确认，请核对复检结果。' + (cause instanceof Error ? cause.message : ''))
+        }
+      }
+      if (request.signal.aborted) return
+      const next = await api<Report>(base + 'check', { ...options, body: JSON.stringify({ ports: numbers }) })
+      if (!request.signal.aborted) setReport(next)
+    } catch (cause) {
+      if (!request.signal.aborted) setError(cause instanceof Error ? cause.message : '检查失败，请重新检查')
+    } finally {
+      if (active.current === request) {
+        active.current = null
+        setBusy(false)
+      }
+    }
+  }
+
+  /** 无参数，关闭并清除设备数据。创建或复检期间保持窗口，防止用户误以为关闭即撤销写入。 */
+  function close() {
+    if (busy) return
+    setOpen(false)
+    setReport(undefined)
+    setPorts('')
+    setReceipt('')
+    setError('')
+  }
+
+  return (
+    <>
+      <button type="button" className="ui-btn h-8" onClick={() => setOpen(true)}>环境</button>
+      {open && (
+        <Dialog title="检查开发环境" wide="xl" onClose={close}
+          description="读取常见清单，查询本机七种工具的版本并短暂试绑端口。不会运行仓库脚本或自动安装软件。"
+          footer={<>
+            <button className="ui-btn" type="button" disabled={busy} onClick={close}>关闭</button>
+            <button className="ui-btn ui-btn-primary" type="button" disabled={busy} onClick={() => void inspect()}>
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}{busy ? '处理中…' : report ? '重新检查' : '开始检查'}
+            </button>
+          </>}>
+          <div className="grid gap-4 text-[13px]">
+            <label className="grid gap-1">额外检查的本机 IPv4 回环 TCP 端口（可选）
+              <input className="ui-input" disabled={busy} value={ports} placeholder="例如 3000, 8080" onChange={(event) => { setPorts(event.target.value); setReport(undefined) }} />
+            </label>
+            {receipt && <p role="status">{receipt}</p>}
+            {error && <Notice tone="error">{error}</Notice>}
+            {report && <EnvironmentResult report={report} />}
+            {report?.venv && (
+              <section className="grid gap-2 rounded-lg border border-hairline-soft p-3">
+                <h3 className="font-medium">创建项目虚拟环境</h3>
+                <code className="break-all">{JSON.stringify(report.venv.python)} {report.venv.args.join(' ')}</code>
+                <p className="break-all">工作目录为 {report.venv.dir}</p>
+                <p>使用本机 Python 标准库，无下载。需当前用户有项目目录写权限，仅新建 .venv，不安装 pip 和项目依赖。失败时保留已写入文件。确认五分钟内有效。</p>
+                <button type="button" className="ui-btn justify-self-start" disabled={busy} onClick={() => void inspect(report.venv!.token)}>确认创建并复检</button>
+              </section>
+            )}
+          </div>
+        </Dialog>
+      )}
+    </>
+  )
+}

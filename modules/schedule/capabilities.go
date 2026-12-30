@@ -18,6 +18,12 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return
 	}
 	man := m.Manifest()
+	_ = b.Provide(m.ID(), man.MustCapability(previewBatch), m.previewBatchRefs)
+	_ = b.Provide(m.ID(), man.MustCapability(planBatch), m.confirmBatchRefs)
+	_ = b.Provide(m.ID(), man.MustCapability(pendingRefs), m.pendingReferenceBlocks)
+	_ = b.Provide(m.ID(), man.MustCapability(releaseRefs), m.releaseReferenceBlocks)
+	_ = b.Provide(m.ID(), man.MustCapability(previewRefV1), m.previewReference)
+	_ = b.Provide(m.ID(), man.MustCapability(planRefV1), m.confirmReference)
 	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(referenceLookupV1), nil, m.lookupReferences)
 	for _, consumed := range man.Consumes {
 		b.DeclareConsumer(m.ID(), consumed.ID)

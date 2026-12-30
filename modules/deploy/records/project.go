@@ -14,6 +14,8 @@ import (
 
 // Project 是 projects.deployment.v1 的单项响应，仅供本次构建或发布使用，禁止写入日志与同步载荷。
 type Project struct {
+	// 旧版能力未返回此字段时禁止后台动作，人工发布仍走原有的独立确认流程。
+	AutomationAllowed bool `json:"automation_allowed,omitempty"`
 	// 回收后仅允许原实例读取配置。状态来自项目所有者的即时投影，不复制到部署表、同步记录或备份。
 	Recycled            bool                          `json:"recycled,omitempty"`
 	ID                  string                        `json:"id"`
@@ -39,37 +41,40 @@ type ProjectReader struct{ bus *broker.Broker }
 // NewProjectReader 以 b（*broker.Broker）构造只读客户端，返回值无错误，未装配时在调用阶段报告不可用。
 func NewProjectReader(b *broker.Broker) ProjectReader { return ProjectReader{bus: b} }
 
-// projectReply 是部署自行声明的本地消息，按操作只读取一个字段。
+// projectReply 是部署自行声明的本地消息，按操作只读取一个字段。批量展示另用独立类型，避免把回执当成可执行配置。
 type projectReply struct {
 	Project *Project `json:"project"`
 	Count   int      `json:"count"`
 }
 
-// query 以 op 和 id（string）发起只读查询，返回本地消息或总线、授权、编解码错误。
-// CallLocal 不自动附加截止时间，显式沿用内核超时，供项目的 SQLite 上下文中止排队和执行。无重试。
+// query 接收 op、id（操作与项目标识），返回单项或计数消息。总线、授权及编解码失败原样返回。
 func (r ProjectReader) query(op, id string) (projectReply, error) {
 	var out projectReply
-	if r.bus == nil {
-		return out, broker.ErrCapabilityUnavailable
-	}
-	raw, err := json.Marshal(map[string]string{"op": op, "id": id})
-	if err != nil {
-		return out, err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), broker.DefaultTimeout)
 	defer cancel()
+	err := r.call(ctx, map[string]string{"op": op, "id": id}, &out)
+	return out, err
+}
+
+// call 接收 ctx（限定整个操作的截止时间）、request（本地协议消息）、reply（响应目标指针），返回协议或授权错误。
+// CallLocal 不自动添加超时，由调用方设定统一预算，避免每个分片都重新等待完整超时。
+func (r ProjectReader) call(ctx context.Context, request, reply any) error {
+	if r.bus == nil {
+		return broker.ErrCapabilityUnavailable
+	}
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
 	v, err := r.bus.CallLocal(ctx, broker.BuiltinCaller("deploy"), "projects.deployment.v1", json.RawMessage(raw))
 	if err != nil {
-		return out, err
+		return err
 	}
 	data, ok := v.([]byte)
 	if !ok {
-		return out, errors.New("项目响应格式异常")
+		return errors.New("项目响应格式异常")
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return projectReply{}, err
-	}
-	return out, nil
+	return json.Unmarshal(data, reply)
 }
 
 // GetProject 接收稳定标识 id（string），返回发布配置。总线拒绝、目标失效或响应不匹配时中止操作。

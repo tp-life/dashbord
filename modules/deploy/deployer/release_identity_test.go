@@ -192,6 +192,12 @@ func TestReleaseRecoveryEvidence(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// 前面的实际发版已改变实例版本。使用最新版本提交本用例的故障配置，模拟重新打开编辑器。
+			current, err := st.GetDeployment(dep.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dep.UpdatedAt = current.UpdatedAt
 			if _, err := st.UpdateDeployment(dep.ID, *dep); err != nil {
 				t.Fatal(err)
 			}

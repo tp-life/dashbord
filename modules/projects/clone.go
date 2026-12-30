@@ -675,7 +675,9 @@ func setEnvVar(env []string, key, val string) []string {
 // ---------------------------------------------------------------- clone execution
 
 type cloneStartParams struct {
-	ExistingProjectID string // non-empty when cloning into an existing remote-reference project
+	ExistingProjectID string    // 非空表示克隆结果将绑定到已存在的项目。
+	ExistingVersion   time.Time // 排队前的项目版本，克隆期间改动后需用户重新确认。
+	ExistingRemote    string    // 用户选择的传输协议可以不同，但实际仓库必须与原项目一致。
 	Name              string
 	RepoURL           string
 	TargetRoot        string
@@ -926,7 +928,15 @@ func (m *Module) finalizeClonedProject(ctx context.Context, p cloneStartParams, 
 	}
 
 	if p.ExistingProjectID != "" {
-		proj, err := m.st.BindProjectLocal(p.ExistingProjectID, targetDir, svcType, buildCmd)
+		// 此处只信任实际检出的仓库标识，不用表单中的旧平台标识为新的远端背书。
+		var resolved string
+		if info != nil {
+			resolved = info.GithubRepo
+		}
+		if err := repository.CheckCheckout(p.ExistingRemote, p.GithubRepo, repoRemote, resolved); err != nil {
+			return nil, err
+		}
+		proj, err := m.st.bindProjectLocal(p.ExistingProjectID, targetDir, svcType, buildCmd, p.ExistingVersion)
 		if err != nil {
 			return nil, err
 		}
@@ -1000,6 +1010,7 @@ func (m *Module) mountRemoteImport(r chi.Router) {
 	r.Post("/projects-hub/clone-tasks/{tid}/cancel", m.handleCancelCloneTask)
 	r.Post("/projects-hub/{id}/clone", m.handleCloneExisting)
 	r.Post("/projects-hub/{id}/bind-local", m.handleBindLocal)
+	r.Post("/projects-hub/{id}/bind-remote", m.handleBindRemote)
 }
 
 type remoteImportItem struct {
@@ -1278,6 +1289,8 @@ func (m *Module) handleCancelCloneTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// handleCloneExisting 接收 w（http.ResponseWriter）和 r（*http.Request），无返回值。
+// 先核对弹窗打开时的版本及仓库再启动克隆，版本变化返回冲突，执行失败由原任务回执报告。
 func (m *Module) handleCloneExisting(w http.ResponseWriter, r *http.Request) {
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
@@ -1285,16 +1298,21 @@ func (m *Module) handleCloneExisting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		TargetRoot   string  `json:"target_root"`
-		DirName      string  `json:"dir_name"`
-		RepoURL      string  `json:"repo_url"`
-		Branch       string  `json:"branch"`
-		Depth        int     `json:"depth"`
-		GitAccountID *string `json:"git_account_id"`
-		SSHKeyID     string  `json:"ssh_key_id"`
-		ViaProxy     *bool   `json:"via_proxy"`
+		Expected     *time.Time `json:"expected_updated_at"`
+		TargetRoot   string     `json:"target_root"`
+		DirName      string     `json:"dir_name"`
+		RepoURL      string     `json:"repo_url"`
+		Branch       string     `json:"branch"`
+		Depth        int        `json:"depth"`
+		GitAccountID *string    `json:"git_account_id"`
+		SSHKeyID     string     `json:"ssh_key_id"`
+		ViaProxy     *bool      `json:"via_proxy"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	if in.Expected != nil && !in.Expected.Equal(p.UpdatedAt) {
+		writeErr(w, http.StatusConflict, repository.ErrBindingChanged)
 		return
 	}
 	repoURL := strings.TrimSpace(in.RepoURL)
@@ -1306,6 +1324,10 @@ func (m *Module) handleCloneExisting(w http.ResponseWriter, r *http.Request) {
 	}
 	if repoURL == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("该项目没有设置远端仓库地址"))
+		return
+	}
+	if err := repository.CheckCheckout(p.RepoRemote, p.GithubRepo, repoURL, ""); err != nil {
+		writeErr(w, http.StatusConflict, err)
 		return
 	}
 	acctID := p.GitAccountID
@@ -1334,6 +1356,8 @@ func (m *Module) handleCloneExisting(w http.ResponseWriter, r *http.Request) {
 
 	task, err := m.startCloneTask(r.Context(), cloneStartParams{
 		ExistingProjectID: p.ID,
+		ExistingRemote:    p.RepoRemote,
+		ExistingVersion:   p.UpdatedAt,
 		Name:              p.Name,
 		RepoURL:           repoURL,
 		TargetRoot:        in.TargetRoot,
@@ -1353,6 +1377,8 @@ func (m *Module) handleCloneExisting(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, task.snapshot())
 }
 
+// handleBindLocal 接收 w（http.ResponseWriter）和 r（*http.Request），无返回值。
+// 缺失路径或非仓库返回输入错误，版本与实际远端变化返回冲突。探测目录期间不持有数据库连接。
 func (m *Module) handleBindLocal(w http.ResponseWriter, r *http.Request) {
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
@@ -1360,9 +1386,14 @@ func (m *Module) handleBindLocal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		LocalDir string `json:"local_dir"`
+		Expected *time.Time `json:"expected_updated_at"`
+		LocalDir string     `json:"local_dir"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	if in.Expected != nil && !in.Expected.Equal(p.UpdatedAt) {
+		writeErr(w, http.StatusConflict, repository.ErrBindingChanged)
 		return
 	}
 	dir := expandHome(in.LocalDir)
@@ -1381,17 +1412,25 @@ func (m *Module) handleBindLocal(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, errors.New("该远程 Git 仓库只能绑定到本地目录"))
 			return
 		}
-	} else {
-		// Preserve the exact directory chosen by the user so multiple deploy/monorepo
-		// projects under the same Git repository can each bind to their own subdirectory.
-		if _, gerr := gitRepoInfo(r.Context(), dir); gerr != nil && requireGit {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("所选目录不是有效的 Git 仓库：%w", gerr))
+	} else if requireGit {
+		// 比较仓库身份时保留用户选择的子目录，单仓库下不同工作目录不自动提升到根目录。
+		info, gerr := gitRepoInfo(r.Context(), dir)
+		if gerr != nil {
+			writeErr(w, http.StatusBadRequest, errors.New("所选目录不是有效的 Git 仓库"))
+			return
+		}
+		if err := repository.CheckCheckout(p.RepoRemote, p.GithubRepo, info.Remote, info.GithubRepo); err != nil {
+			writeErr(w, http.StatusConflict, err)
 			return
 		}
 	}
 
-	// Check conflict with another managed project
-	all, _ := m.st.ListProjects()
+	// 路径占用检查只读取本模块的项目列表，读取失败时不能推断路径可用。
+	all, err := m.st.ListProjects()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, errors.New("暂时无法核对路径占用"))
+		return
+	}
 	for _, other := range all {
 		if other.ID != p.ID && sameDir(dir, expandHome(other.LocalDir)) {
 			writeErr(w, http.StatusConflict, fmt.Errorf("该路径已被项目「%s」纳管", other.Name))
@@ -1407,7 +1446,11 @@ func (m *Module) handleBindLocal(w http.ResponseWriter, r *http.Request) {
 	} else if fi.IsDir() && m.Detect != nil {
 		svcType, buildCmd = m.Detect(dir)
 	}
-	updated, err := m.st.BindProjectLocal(p.ID, dir, svcType, buildCmd)
+	updated, err := m.st.bindProjectLocal(p.ID, dir, svcType, buildCmd, p.UpdatedAt)
+	if errors.Is(err, repository.ErrBindingChanged) {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return

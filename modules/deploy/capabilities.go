@@ -12,6 +12,7 @@ import (
 	"github.com/tp-life/workbench/module"
 
 	"dashbord/modules/deploy/contract"
+	"dashbord/modules/deploy/records"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
 )
@@ -33,6 +34,10 @@ func (s *Server) RegisterCapabilities(b *broker.Broker) {
 	_ = b.ProvideWithLocal(s.ID(), man.MustCapability(referenceLookupV1), nil, s.lookupReferences)
 	_ = b.ProvideWithLocal(contract.ModuleID, man.MustCapability(projectImpactV1), nil, s.projectImpact)
 	s.bus = b
+	// 仅在宿主装配时绑定只读端口。运行中的发布任务不持有平台凭据或项目内部类型。
+	if s.DeployTasks != nil {
+		s.DeployTasks.Checks = records.NewProjectReader(b)
+	}
 	// 注册后只读，初始化任务和定时巡检使用同一宿主的可选探测端口。
 	if s.InitTasks != nil {
 		s.InitTasks.ProbeComponents = s.probeFRP

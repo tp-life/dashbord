@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,16 +27,28 @@ import (
 
 // Script 表示从项目文件识别或由用户保存的可执行命令。运行入口只接收标识，环境变量不进入运行记录。
 type Script struct {
-	ID      string `json:"id"`     // make:build · npm:web:dev · just:test · go:test · custom-id:<uuid>
-	Source  string `json:"source"` // make | npm | pnpm | yarn | bun | just | go | cargo | custom
-	Name    string `json:"name"`
-	Dir     string `json:"dir"`     // 相对工作目录
-	Command string `json:"command"` // 命令正文
+	ci      *localCISnapshot // 仅检查入口可附加本机证据，不接受客户端命令。
+	ID      string           `json:"id"`     // make:build · npm:web:dev · just:test · go:test · custom-id:<uuid>
+	Source  string           `json:"source"` // make | npm | pnpm | yarn | bun | just | go | cargo | custom
+	Name    string           `json:"name"`
+	Dir     string           `json:"dir"`     // 相对工作目录
+	Command string           `json:"command"` // 命令正文
 	// 标注可能长期运行的开发服务器、文件监听器等。
-	Long   bool `json:"long"`
-	Pinned bool `json:"pinned,omitempty"`
-	HasEnv bool `json:"has_env,omitempty"`
-	env    []EnvVar
+	Long     bool `json:"long"`
+	Pinned   bool `json:"pinned,omitempty"`
+	HasEnv   bool `json:"has_env,omitempty"`
+	env      []EnvVar
+	treeRoot string
+	treePort int
+	// 运行配置用独立参数启动，不继承旧脚本的登录 Shell 及未声明的凭据。
+	flowOwner      string
+	flowContext    context.Context // 工作流取消后，等待启动锁的排队任务不得再创建进程。
+	profileVersion string
+	profile        *script.Profile
+	program        string
+	processEnv     []string
+	// 仅保留本机范围和随机版本，启动锁内重查，不能将凭据明文写入公开运行记录。
+	inputScope, inputRevisions string
 }
 
 const (
@@ -48,6 +61,12 @@ var longScript = regexp.MustCompile(`(?i)^(dev|serve|start|watch|preview)([:_-].
 
 // detectScripts 接收 dir（项目根目录），返回自动识别的目标列表，无错误。缺少构建文件时跳过对应来源。
 func detectScripts(dir string) []Script {
+	return detectScriptsAt(dir, []string{".", "web", "frontend", "ui", "client", "app"})
+}
+
+// detectScriptsAt 以 dir（根目录）与 subs（可探测的相对子目录列表）发现项目命令，缺项跳过，无错误。
+// 工作树入口限制在已做文件核对的根目录，避免跟随其他分支中未经确认的子目录链接。
+func detectScriptsAt(dir string, subs []string) []Script {
 	var out []Script
 	for _, mk := range []string{"GNUmakefile", "Makefile", "makefile"} {
 		if names := makeTargets(filepath.Join(dir, mk)); len(names) > 0 {
@@ -65,7 +84,7 @@ func detectScripts(dir string) []Script {
 			break
 		}
 	}
-	for _, sub := range []string{".", "web", "frontend", "ui", "client", "app"} {
+	for _, sub := range subs {
 		names := packageScripts(filepath.Join(dir, sub, "package.json"))
 		if len(names) == 0 {
 			continue
@@ -159,23 +178,38 @@ func packageScripts(path string) []string {
 
 // ---------------------------------------------------------------- runs
 
-// RunInfo describes one execution of a script.
+// RunInfo 是设备本机的运行回执。工作树和端口只用于定位执行现场，不写入同步或备份。
 type RunInfo struct {
-	ID         string     `json:"id"`
-	ProjectID  string     `json:"project_id"`
-	ScriptID   string     `json:"script_id"`
-	Name       string     `json:"name"`
-	Command    string     `json:"command"`
-	Dir        string     `json:"dir"`
-	Status     string     `json:"status"` // running | success | error | cancelled
-	ExitCode   int        `json:"exit_code"`
-	StartedAt  time.Time  `json:"started_at"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	LocalCI string `json:"local_ci,omitempty"`
+	// 工作流步骤必须回到流程核对前驱和清理策略，禁止把单步当作普通短任务重新启动。
+	Workflow       bool       `json:"workflow,omitempty"`
+	WorkflowOwner  string     `json:"workflow_owner,omitempty"`
+	TimedOut       bool       `json:"timed_out,omitempty"`
+	Matches        *int       `json:"matches,omitempty"`
+	MatchTruncated bool       `json:"match_truncated,omitempty"`
+	Worktree       string     `json:"worktree,omitempty"`
+	Port           int        `json:"port,omitempty"`
+	ID             string     `json:"id"`
+	ProjectID      string     `json:"project_id"`
+	ScriptID       string     `json:"script_id"`
+	Name           string     `json:"name"`
+	Command        string     `json:"command"`
+	Dir            string     `json:"dir"`
+	Status         string     `json:"status"` // running | success | error | cancelled
+	ExitCode       int        `json:"exit_code"`
+	StartedAt      time.Time  `json:"started_at"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
 }
 
-// ScriptRun is a running or finished script with its output.
+// ScriptRun 保存本机命令的运行状态与受限输出。实际启动目录仅用于本进程内的重复启动保护。
 type ScriptRun struct {
+	ci        *localCISnapshot // 与进程一起回收，普通脚本没有检查权限。
+	console   consoleTail
+	binding   string
+	directory os.FileInfo
 	RunInfo
+	root string
+	pid  int // 仅用于工作流中断后的存活核对，禁止据此恢复停止权限。
 
 	mu      sync.Mutex
 	buf     []byte
@@ -185,18 +219,25 @@ type ScriptRun struct {
 	done    chan struct{}
 }
 
+// Write 接收 p（进程输出字节），返回消费长度与空错误。锁内仅保留最后一段，避免持续输出耗尽内存。
 func (r *ScriptRun) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.appendOutput(p)
+	return len(p), nil
+}
+
+// appendOutput 接收 p（本次写入），无返回值。调用方持有运行锁，原始匹配统计与脱敏控制台同步更新。
+func (r *ScriptRun) appendOutput(p []byte) {
+	r.console.appendChunk(p)
 	r.buf = append(r.buf, p...)
 	if over := len(r.buf) - maxScriptOutput; over > 0 {
 		r.buf = append([]byte(nil), r.buf[over:]...)
 		r.start += int64(over)
 	}
-	return len(p), nil
 }
 
-// output returns the output from offset since, the next offset and whether earlier output was dropped.
+// output 接收 since（原始缓冲区位置），返回内容、结束位置和截断标记，无异常。仅供本机内部处理，不能直接交给浏览器。
 func (r *ScriptRun) output(since int64) (string, int64, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -211,6 +252,7 @@ func (r *ScriptRun) output(since int64) (string, int64, bool) {
 	return string(r.buf[since-r.start:]), end, trunc
 }
 
+// snapshot 无参数，在运行锁内返回状态副本，无错误。输出流使用单独的一致快照。
 func (r *ScriptRun) snapshot() RunInfo {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -266,29 +308,93 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 			}
 		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	shell := "bash"
-	args := []string{"-lc", sc.Command}
-	if _, err := lookPath("bash"); err != nil {
-		shell, args = "sh", []string{"-c", sc.Command}
-	}
-	cmd := exec.Command(shell, args...)
-	cmd.Dir = wd
-	env := append(os.Environ(), "NO_COLOR=1", "TERM=dumb")
-	for _, ev := range sc.env {
-		if k := strings.TrimSpace(ev.Key); k != "" {
-			env = append(env, k+"="+ev.Value)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	var cmd *exec.Cmd
+	if sc.profile != nil {
+		if sc.profile.Kind != "task" {
+			return nil, errors.New("请交给本机服务托管")
 		}
+		ctx, cancel = context.WithTimeout(context.Background(), time.Duration(sc.profile.Timeout)*time.Second)
+		cmd = exec.Command(sc.program, sc.profile.Args...)
+		cmd.Dir = wd
+		cmd.Env = sc.processEnv
+	} else {
+		// 本地检查不接受常驻服务，超过十分钟按现有进程组取消流程回收。
+		if sc.ci != nil {
+			ctx, cancel = context.WithTimeout(context.Background(), 10*time.Minute)
+		} else {
+			ctx, cancel = context.WithCancel(context.Background())
+		}
+		shell := "bash"
+		args := []string{"-lc", sc.Command}
+		if _, err := lookPath("bash"); err != nil {
+			shell, args = "sh", []string{"-c", sc.Command}
+		}
+		cmd = exec.Command(shell, args...)
+		cmd.Dir = wd
+		env := append(os.Environ(), "NO_COLOR=1", "TERM=dumb")
+		for _, ev := range sc.env {
+			if k := strings.TrimSpace(ev.Key); k != "" {
+				env = append(env, k+"="+ev.Value)
+			}
+		}
+		cmd.Env = env
 	}
-	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	run := &ScriptRun{RunInfo: RunInfo{
-		ID: uuid.NewString(), ProjectID: p.ID, ScriptID: sc.ID, Name: sc.Name, Command: sc.Command, Dir: sc.Dir,
+	// 在取得启动锁前规范化路径，避免网络挂载或符号链接解析阻塞其他运行记录的读取。
+	root, err := filepath.EvalSymlinks(baseDir)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	root, err = filepath.Abs(root)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	directory, err := os.Stat(wd)
+	if err != nil || !directory.IsDir() {
+		cancel()
+		return nil, errors.New("工作目录不可用")
+	}
+	run := &ScriptRun{ci: sc.ci, root: root, binding: p.LocalDir, directory: directory, RunInfo: RunInfo{
+		Workflow: sc.flowContext != nil, WorkflowOwner: sc.flowOwner,
+		Worktree: sc.treeRoot, Port: sc.treePort, ID: uuid.NewString(), ProjectID: p.ID, ScriptID: sc.ID, Name: sc.Name, Command: sc.Command, Dir: sc.Dir,
 		Status: "running", StartedAt: time.Now().UTC(),
 	}, cancel: cancel, done: make(chan struct{})}
-	cmd.Stdout, cmd.Stderr = run, run
+	if sc.ci != nil {
+		run.LocalCI = sc.ci.check.Purpose
+	}
+	// 变量引用可能含凭据，跨分块脱敏完成前禁止把此类子进程原始输出发送到日志、复制和诊断入口。
+	if sc.HasEnv || sc.profile != nil && len(sc.profile.Env) > 0 {
+		fmt.Fprintln(run, "命令引用本机变量，已隐藏子进程输出。")
+	} else {
+		cmd.Stdout, cmd.Stderr = run, run
+	}
 	fmt.Fprintf(run, "$ %s\n", sc.Command)
 	m.opMu.Lock()
+	if sc.ci != nil {
+		// 等待启动锁期间同步可能重绑项目或替换自定义脚本。只读重查项目版本，不在启动锁内重新扫描整个工作树。
+		latest, e := m.st.GetProject(p.ID)
+		actual, pathErr := filepath.EvalSymlinks(wd)
+		if e != nil || latest.Archived || latest.LocalDir != p.LocalDir || !latest.UpdatedAt.Equal(p.UpdatedAt) || pathErr != nil || actual != wd {
+			m.opMu.Unlock()
+			cancel()
+			return nil, errScriptChanged
+		}
+	}
+	if sc.profile != nil {
+		// 预检后可能发生远端写入。启动锁内再读取一次当前绑定和配置版本，拒绝过期确认。
+		latest, readErr := m.st.GetProject(p.ID)
+		versions, versionErr := readRunProfiles(m.st.db, p.ID, strings.TrimPrefix(sc.ID, "profile:"))
+		local, inputErr := m.st.loadProfileInputs(m.st.db, p.ID, strings.TrimPrefix(sc.ID, "profile:"), sc.inputScope)
+		if inputErr != nil || local.Device.Revision+"/"+local.Tree.Revision != sc.inputRevisions || readErr != nil || versionErr != nil || latest.Archived || latest.LocalDir != p.LocalDir || !latest.UpdatedAt.Equal(p.UpdatedAt) || !slices.Equal(script.Heads(versions), []string{sc.profileVersion}) {
+			m.opMu.Unlock()
+			cancel()
+			return nil, errScriptChanged
+		}
+	}
 	if !m.st.projectVisible(p.ID) {
 		m.opMu.Unlock()
 		cancel()
@@ -296,8 +402,13 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 	}
 	// 两个入口可能同时点击。检查和登记共享启动锁，防止两个请求在对方登记之前都通过检查。
 	m.runs.mu.Lock()
-	for _, r := range m.runs.list[p.ID] {
-		if r.ScriptID == sc.ID && r.snapshot().Status == "running" {
+	// 运行记录按实际工作树隔离。旧命令入口使用项目绑定目录，端口则必须在整个宿主进程内互斥。
+	for _, r := range m.runs.byID {
+		if r.snapshot().Status != "running" {
+			continue
+		}
+		sameScript := r.ProjectID == p.ID && r.ScriptID == sc.ID && r.root == root
+		if sameScript || sc.treePort != 0 && r.Port == sc.treePort {
 			m.runs.mu.Unlock()
 			m.opMu.Unlock()
 			cancel()
@@ -306,6 +417,12 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 	}
 	m.runs.mu.Unlock()
 
+	// 取消可能发生在等待启动锁或查询项目期间。已越过此处的进程交给持有实际运行句柄的工作协程回收。
+	if sc.flowContext != nil && sc.flowContext.Err() != nil {
+		m.opMu.Unlock()
+		cancel()
+		return nil, sc.flowContext.Err()
+	}
 	if err := cmd.Start(); err != nil {
 		m.opMu.Unlock()
 		cancel()
@@ -313,6 +430,7 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 	}
 
 	m.runs.mu.Lock()
+	run.pid = cmd.Process.Pid
 	m.runs.byID[run.ID] = run
 	m.runs.list[p.ID] = append([]*ScriptRun{run}, m.runs.list[p.ID]...)
 	m.pruneRuns(p.ID)
@@ -329,6 +447,12 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 	go func() {
 		select {
 		case <-ctx.Done():
+			// 正常退出也会释放超时定时器。此时进程组号可能已被复用，不再向系统发送停止信号。
+			select {
+			case <-run.done:
+				return
+			default:
+			}
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 			select {
 			case <-run.done:
@@ -344,23 +468,49 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 		fin := time.Now().UTC()
 		run.mu.Lock()
 		run.FinishedAt = &fin
+		run.ExitCode = cmd.ProcessState.ExitCode()
+		run.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		// 只统计受限尾部的匹配行，输出截断必须可见。自定义成功退出码不能吞掉超时或信号终止。
+		if sc.profile != nil && sc.profile.Pattern != "" && len(sc.profile.Env) == 0 {
+			pattern, _ := regexp.Compile(sc.profile.Pattern)
+			count := 0
+			// 跳过首行命令回显或截断残片。逐行切片扫描，避免大量短行产生额外的切片数组。
+			_, remaining, _ := strings.Cut(string(run.buf), "\n")
+			for remaining != "" {
+				var line string
+				line, remaining, _ = strings.Cut(remaining, "\n")
+				if pattern.MatchString(strings.TrimSuffix(line, "\r")) {
+					count++
+				}
+			}
+			run.Matches = &count
+			run.MatchTruncated = run.start > 0
+		}
 		switch {
 		case run.stopped:
 			run.Status = "cancelled"
-		case err == nil:
+		case run.TimedOut:
+			run.Status = "error"
+		case sc.profile != nil && slices.Contains(sc.profile.Success, run.ExitCode), sc.profile == nil && err == nil:
 			run.Status = "success"
 		default:
 			run.Status = "error"
 		}
-		run.ExitCode = cmd.ProcessState.ExitCode()
 		status, code := run.Status, run.ExitCode
+		// 最后几行与终态在同一临界区发布，避免轮询看到已完成而跳过退出码或未换行的最后一段。
+		if run.TimedOut {
+			run.appendOutput([]byte("\n任务超时，已终止进程组。\n"))
+		}
+		if run.Matches != nil {
+			run.appendOutput([]byte(fmt.Sprintf("\n输出匹配 %d 行（仅统计保留的完整行）\n", *run.Matches)))
+		}
+		run.appendOutput([]byte(fmt.Sprintf("\n[%s，退出码 %d，用时 %s]\n", map[string]string{"success": "完成", "error": "失败", "cancelled": "已停止"}[status], code, fin.Sub(run.StartedAt).Round(100*time.Millisecond))))
 		run.mu.Unlock()
 		close(run.done)
 		cancel()
-		fmt.Fprintf(run, "\n[%s，退出码 %d，用时 %s]\n", map[string]string{"success": "完成", "error": "失败", "cancelled": "已停止"}[status], code, fin.Sub(run.StartedAt).Round(100*time.Millisecond))
 		task.Status, task.FinishedAt = status, &fin
 		if status == "error" {
-			out, _, _ := run.output(0)
+			_, out, _, _ := run.consoleOutput(0)
 			task.Message = fmt.Sprintf("退出码 %d · %s", code, lastLines(out, 1))
 		}
 		m.publish(events.TaskEvent(task, false))
@@ -368,12 +518,24 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 		m.pruneRuns(p.ID)
 		m.runs.mu.Unlock()
 		if fresh, err := m.st.GetProject(p.ID); err == nil {
-			m.Refresh(context.Background(), fresh) // 构建可能改变工作区
+			// 本地检查可能改变文件，只刷新 Git 投影。自动重绑默认分支或远端会令刚产生的检查回执过期。
+			if sc.ci != nil {
+				if fresh.LocalDir == run.binding {
+					refresh, stop := context.WithTimeout(context.Background(), readTimeout)
+					defer stop()
+					if status, err := gitStatus(refresh, run.root); err == nil {
+						m.store(refresh, fresh, &status.GitSnapshot, run.root)
+					}
+				}
+			} else {
+				m.Refresh(context.Background(), fresh)
+			}
 		}
 	}()
 	return run, nil
 }
 
+// stopScript 接收 id（本机运行标识），返回是否仍有对应记录，无错误。仅活动句柄可以触发进程组取消，重复停止不会取得新权限。
 func (m *Module) stopScript(id string) bool {
 	m.runs.mu.Lock()
 	r := m.runs.byID[id]
@@ -419,6 +581,19 @@ func (m *Module) mountScripts(r chi.Router) {
 	r.Get("/projects-hub/{id}/scripts", m.handleScripts)
 	r.Put("/projects-hub/{id}/scripts/custom", m.handleCustomScripts)
 	r.Post("/projects-hub/{id}/scripts/run", m.handleRunScript)
+	r.Post("/projects-hub/{id}/ci/check/{step}", m.handleLocalCI)
+	r.Get("/projects-hub/{id}/workflows", m.handleWorkflows)
+	r.Put("/projects-hub/{id}/workflows", m.handleSaveWorkflow)
+	r.Post("/projects-hub/{id}/workflows/launch", m.handleLaunchWorkflow)
+	r.Get("/projects-hub/{id}/workflows/{run}/evidence", m.handleWorkflowEvidence)
+	r.Post("/projects-hub/{id}/workflows/{run}/cancel", m.handleCancelWorkflow)
+	r.Put("/projects-hub/{id}/run-profiles", m.handleSaveProfile)
+	r.Post("/projects-hub/{id}/run-profiles/inputs", m.handleProfileInputs)
+	r.Post("/projects-hub/{id}/run-profiles/launch", m.handleLaunchProfile)
+	r.Post("/projects-hub/{id}/environment/check", m.handleEnvironment)
+	r.Post("/projects-hub/{id}/environment/venv", m.handleEnvironmentVenv)
+	r.Get("/projects-hub/{id}/console", m.handleConsoleRuns)
+	r.Post("/projects-hub/{id}/console/file", m.handleConsoleFile)
 	r.Get("/projects-hub/script-runs/{rid}", m.handleScriptRun)
 	r.Post("/projects-hub/script-runs/{rid}/stop", m.handleStopScript)
 }
@@ -503,7 +678,12 @@ func (m *Module) handleScripts(w http.ResponseWriter, r *http.Request) {
 	if err := checkScriptCommands(custom); err != nil {
 		warning = err.Error()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"scripts": scripts, "custom": custom, "custom_version": version, "runs": m.projectRuns(p.ID), "run_targets": targets, "custom_warning": warning})
+	versions, err := readRunProfiles(m.st.db, p.ID, "")
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profiles": profileGroups(versions), "scripts": scripts, "custom": custom, "custom_version": version, "runs": m.projectRuns(p.ID), "run_targets": targets, "custom_warning": warning})
 }
 
 // handleCustomScripts 接收 w（响应）和 r（带版本的完整草稿），无 Go 返回值。
@@ -548,10 +728,41 @@ func (m *Module) handleRunScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		ScriptID string `json:"script_id"`
-		Version  string `json:"custom_version"`
+		ScriptID    string       `json:"script_id"`
+		Version     string       `json:"custom_version"`
+		Tree        *treeRequest `json:"worktree,omitempty"`
+		BatchTicket string       `json:"batch_ticket,omitempty"`
+		Replay      string       `json:"replay"`
+		Approval    string       `json:"approval"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	// 历史运行只用来找回稳定标识。重读当前命令并另行确认，拒绝复用历史文本、环境或其他票据。
+	if in.Replay != "" || in.Approval != "" {
+		if in.Replay == "" || in.BatchTicket != "" || in.Tree != nil || in.Version != "" || in.ScriptID != "" {
+			writeErr(w, 400, errScriptChanged)
+			return
+		}
+		m.replayConsole(w, r, p, dir, in.Replay, in.Approval)
+		return
+	}
+	// 批次只能消费测试或构建票据，禁止通过混用旧字段改变已批准的命令。
+	if in.BatchTicket != "" {
+		if in.Tree != nil || in.ScriptID != "" || in.Version != "" {
+			writeErr(w, 400, errors.New("请单独确认批量命令"))
+			return
+		}
+		m.applyRepoBatch(w, r, p, in.BatchTicket, true)
+		return
+	}
+	// 工作树启动仍走项目脚本入口，不能通过 Git 写接口绕开宿主对脚本能力的限制。
+	if in.Tree != nil {
+		if in.Tree.Action != "run" || in.ScriptID != "" {
+			writeErr(w, 400, errors.New("请单独确认工作树命令"))
+			return
+		}
+		m.executeTree(w, r, p, *in.Tree)
 		return
 	}
 	scripts, _, version, err := m.scriptsOf(p, dir)
@@ -578,19 +789,22 @@ func (m *Module) handleRunScript(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusNotFound, errors.New("没有这个命令（项目文件可能已变化，请刷新）"))
 }
 
+// handleScriptRun 接收 w（响应）和 r（运行标识和脱敏偏移），返回同一时刻的状态与安全输出，无 Go 返回值。已回收项目不可读。
 func (m *Module) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 	m.runs.mu.Lock()
 	run := m.runs.byID[chi.URLParam(r, "rid")]
 	m.runs.mu.Unlock()
-	if run == nil {
+	w.Header().Set("Cache-Control", "private, no-store")
+	if run == nil || !m.st.projectVisible(run.ProjectID) || r.URL.Query().Get("project") != "" && r.URL.Query().Get("project") != run.ProjectID {
 		writeErr(w, http.StatusNotFound, errors.New("运行记录不存在（只保留在内存里，重启后清空）"))
 		return
 	}
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
-	out, next, trunc := run.output(since)
-	writeJSON(w, http.StatusOK, map[string]any{"run": run.snapshot(), "output": out, "next": next, "truncated": trunc})
+	info, out, next, trunc := run.consoleOutput(since)
+	writeJSON(w, http.StatusOK, map[string]any{"run": info, "output": out, "next": next, "truncated": trunc})
 }
 
+// handleStopScript 接收 w（响应）与 r（被选中的运行标识），无返回值。只显式停止对应进程组，折叠面板从不调用。
 func (m *Module) handleStopScript(w http.ResponseWriter, r *http.Request) {
 	if !m.stopScript(chi.URLParam(r, "rid")) {
 		writeErr(w, http.StatusNotFound, errors.New("运行记录不存在"))

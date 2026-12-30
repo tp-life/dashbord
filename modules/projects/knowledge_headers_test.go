@@ -1,0 +1,136 @@
+// 项目端仅用本地消息替身和项目自有数据，核对批量标题、弱引用保留及读取期间的权限变化。
+package projects
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
+)
+
+// TestKnowledgeBindingDuringRead 接收 t（临时工作台），无返回值。乱序错配、重用旧标题、逐篇重试或改绑后仍返回旧目录均失败。
+func TestKnowledgeBindingDuringRead(t *testing.T) {
+	wb, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "引用核对"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 单连接夹具只预置项目自身标识。稍后在回调中写入同库，以覆盖占用连接调用能力导致的自等待。
+	wb.DB().SetMaxOpenConns(1)
+	if _, err = wb.DB().Exec(`UPDATE projects_items SET note_id='main',knowledge_json='{"a":1,"b":1,"c":1}' WHERE id=?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	// 测试启用内置提供方，第二个无参开关表示不限制内部调用，均不产生错误。
+	m.Broker = broker.New(func(string) bool { return true }, func() bool { return false })
+	const header = `{"id":"b","title":"旧标题","updated_at":"2026-12-30T10:00:00Z"}`
+	response := `{"headers":[` + header + `]}`
+	change := ""
+	calls := 0
+	// provide 接收 ctx（调用期限）、caller（总线身份）和 arg（原始协议）。只在请求进入之后模拟解绑，返回此前的旧回执。
+	provide := func(ctx context.Context, caller broker.Caller, arg any) (any, error) {
+		calls++
+		raw, ok := arg.(json.RawMessage)
+		if !ok || caller.ID != "projects" {
+			return nil, broker.ErrCapabilityDenied
+		}
+		switch string(raw) {
+		case `{"headers":["a","b","c"]}`:
+			if change == "links" {
+				if _, err := wb.DB().ExecContext(ctx, `UPDATE projects_items SET knowledge_json='{"a":1,"b":2,"c":1}' WHERE id=?`, p.ID); err != nil {
+					return nil, err
+				}
+			}
+			return []byte(response), nil
+		case `{"id":"main","tree":true}`:
+			if _, err := wb.DB().ExecContext(ctx, `UPDATE projects_items SET note_id='new' WHERE id=?`, p.ID); err != nil {
+				return nil, err
+			}
+			return []byte(`{"status":"available","id":"main","root":{"id":"main","title":"旧标题"}}`), nil
+		default:
+			return nil, broker.ErrCapabilityDenied
+		}
+	}
+	if err := m.Broker.ProvideWithLocal("notes", module.CapabilitySpec{ID: capNotesSubtreeV1, Visibility: "compiled_only", Effect: "read"}, nil, provide); err != nil {
+		t.Fatal(err)
+	}
+	r := chi.NewRouter()
+	m.Mount(r)
+	// read 接收 path（路由末段）和 want（状态码），返回响应文本。检查单次调用及禁止复用，避免多次授权混入同一页。
+	read := func(path string, want int) string {
+		t.Helper()
+		before := calls
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/projects-hub/"+p.ID+"/"+path, nil))
+		if w.Code != want || calls != before+1 || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			t.Fatal(path, w.Code, calls-before)
+		}
+		return w.Body.String()
+	}
+	var page struct {
+		Items []knowledgeItem `json:"items"`
+	}
+	if json.Unmarshal([]byte(read("knowledge", 200)), &page) != nil || len(page.Items) != 3 || page.Items[0].Header != nil || page.Items[1].Header == nil || page.Items[1].Header.ID != "b" || page.Items[2].Header != nil {
+		t.Fatal("缺项时错配或删除关联")
+	}
+	for _, bad := range []string{
+		`{"status":"available"}`,
+		`{"headers":[` + header + "," + header + `]}`,
+		`{"headers":[` + strings.Replace(header, `"b"`, `"wrong"`, 1) + `]}`,
+	} {
+		response = bad
+		body := read("knowledge", 200)
+		if strings.Contains(body, "旧标题") || !strings.Contains(body, `"headers_unavailable":true`) || !strings.Contains(body, `"id":"b"`) {
+			t.Fatal("无效回执未安全降级")
+		}
+	}
+	change = "links"
+	response = `{"headers":[` + header + `]}`
+	for _, path := range []string{"knowledge", "note-tree"} {
+		if strings.Contains(read(path, 409), "旧标题") {
+			t.Fatal("改绑后仍展示原资料")
+		}
+	}
+}
+
+// TestKnowledgeBindingDuringCreate 接收 t（临时项目库），无返回值。目标回执前改绑时禁止返回成功或向新目录重发。
+func TestKnowledgeBindingDuringCreate(t *testing.T) {
+	wb, st := openTestProjectsStore(t)
+	wb.DB().SetMaxOpenConns(1)
+	p, err := st.CreateProject(Project{Name: "创建期间改绑"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 在调用前更新本模块的关联。模拟提供者回调期间再次原子改绑，避免以跨所有者事务阻塞对端。
+	if _, err = wb.DB().Exec("UPDATE projects_items SET note_id='main' WHERE id=?", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	m.Broker = broker.New(func(string) bool { return true }, func() bool { return false })
+	calls := 0
+	// provide 接收 ctx（期限）、caller（调用者）和 arg（原始命令），返回旧目录的成功回执或模拟更新错误。
+	provide := func(ctx context.Context, caller broker.Caller, arg any) (any, error) {
+		calls++
+		if _, err := wb.DB().ExecContext(ctx, "UPDATE projects_items SET note_id='new' WHERE id=?", p.ID); err != nil {
+			return nil, err
+		}
+		return []byte(`{"id":"old-page","parent_id":"main"}`), nil
+	}
+	if err := m.Broker.ProvideWithLocal("notes", module.CapabilitySpec{ID: capKnowledgeCreate, Visibility: "compiled_only", Effect: "write"}, nil, provide); err != nil {
+		t.Fatal(err)
+	}
+	r := chi.NewRouter()
+	m.Mount(r)
+	body := strings.NewReader(`{"parent_id":"main","parent_version":"2026-12-30T10:00:00Z","kind":"adr","title":"决策","operation":"a78a873a-0281-4d45-bb67-eb031cff310a"}`)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/projects-hub/"+p.ID+"/knowledge/create", body))
+	if w.Code != http.StatusConflict || calls != 1 || strings.Contains(w.Body.String(), "old-page") || !strings.Contains(w.Body.String(), "主笔记已变化") {
+		t.Fatal(w.Code, calls, w.Body.String())
+	}
+}

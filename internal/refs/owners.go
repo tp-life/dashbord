@@ -27,9 +27,11 @@ func brokerReader(b *broker.Broker) referenceReader {
 
 // projectMeta 是 projects.references.v1 的本地消息投影，关系索引只读标识与名称。
 type projectMeta struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	NoteID string `json:"note_id"`
+	Knowledge []string `json:"knowledge,omitempty"`
+	AIAllowed bool     `json:"ai_allowed"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	NoteID    string   `json:"note_id"`
 }
 
 // noteMeta 对应 notes.list.v1 继承父级保护后的元数据，忽略未使用字段。
@@ -40,8 +42,8 @@ type noteMeta struct {
 	Excluded *bool  `json:"ai_exclude"`
 }
 
-// projects 接受查询上下文，返回本次项目元数据映射。模块缺失、未授权或协议无效时返回空映射。
-func (idx *Index) projects(ctx context.Context) map[string]projectMeta {
+// projects 接受查询上下文与工具用途（bool），返回本次项目元数据映射。模块缺失、未授权或协议无效时返回空映射。
+func (idx *Index) projects(ctx context.Context, forAI bool) map[string]projectMeta {
 	if idx.read == nil || !search.ModuleVisible(ctx, "projects") {
 		return nil
 	}
@@ -52,7 +54,8 @@ func (idx *Index) projects(ctx context.Context) map[string]projectMeta {
 	}
 	out := make(map[string]projectMeta, len(items))
 	for _, p := range items {
-		if p.ID != "" {
+		// 缓存仅证明曾经存在关系。旧提供者没有明确声明许可时，模型不得沿正向或反向关系取得名称。
+		if p.ID != "" && (!forAI || p.AIAllowed) {
 			out[p.ID] = p
 		}
 	}
@@ -89,7 +92,7 @@ func (idx *Index) resolveEdges(ctx context.Context, res *RelatedResponse, forAI 
 	var projects map[string]projectMeta
 	var notes map[string]noteMeta
 	if root.Module == "projects" {
-		projects = idx.projects(ctx)
+		projects = idx.projects(ctx, forAI)
 	}
 	if root.Module == "notes" {
 		notes = idx.notes(ctx, forAI)
@@ -105,7 +108,7 @@ func (idx *Index) resolveEdges(ctx context.Context, res *RelatedResponse, forAI 
 		return
 	}
 	idx.marketLinks(ctx, res)
-	needsProjects, needsNotes := root.Module == "notes", root.Module == "projects" && projects[root.ID].NoteID != ""
+	needsProjects, needsNotes := root.Module == "notes", root.Module == "projects" && (projects[root.ID].NoteID != "" || len(projects[root.ID].Knowledge) > 0)
 	for _, items := range [][]RelatedItem{res.Inbound, res.Outbound} {
 		for _, item := range items {
 			needsProjects = needsProjects || item.Entity.Module == "projects"
@@ -113,7 +116,7 @@ func (idx *Index) resolveEdges(ctx context.Context, res *RelatedResponse, forAI 
 		}
 	}
 	if needsProjects && root.Module != "projects" {
-		projects = idx.projects(ctx)
+		projects = idx.projects(ctx, forAI)
 	}
 	if needsNotes && root.Module != "notes" {
 		notes = idx.notes(ctx, forAI)
@@ -150,13 +153,13 @@ func (idx *Index) resolveEdges(ctx context.Context, res *RelatedResponse, forAI 
 				item.Title, item.Subtitle = firstNonEmpty(row.Title, ref.ID), row.Subtitle
 			case "projects":
 				p, ok := projects[ref.ID]
-				if !ok || ref.Type != "project" || item.Relation == "linked_note" && p.NoteID != root.ID {
+				if !ok || ref.Type != "project" || item.Relation == "linked_note" && !p.linksNote(root.ID) {
 					continue
 				}
 				item.Title, item.Subtitle = p.Name, "项目"
 			case "notes":
 				n, ok := notes[ref.ID]
-				if !ok || ref.Type != "note" || item.Relation == "linked_note" && root.Module == "projects" && projects[root.ID].NoteID != ref.ID {
+				if !ok || ref.Type != "note" || item.Relation == "linked_note" && root.Module == "projects" && !projects[root.ID].linksNote(ref.ID) {
 					continue
 				}
 				item.Title, item.Subtitle, item.Locked = strings.TrimSpace(n.Title), "笔记", n.Locked == nil || *n.Locked

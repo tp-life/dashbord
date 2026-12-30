@@ -1,6 +1,9 @@
-// Types shared with the host shell (copied from the flagship web/src/types.ts and shell).
+/** 部署页面使用的宿主消息和本模块数据投影。 */
 
 export interface Artifact {
+  build_digest?: string
+  protection?: string
+  references?: number
   id: string
   project_id: string
   version: string
@@ -150,7 +153,9 @@ export interface DeployLogEntry {
   message: string
 }
 
+/** 当前设备的交付任务状态。只读回执没有日志或可操作的运行现场，未知结果不能视作失败后重试。 */
 export interface DeployTask {
+  receipt_only?: boolean
   id: string
   kind: 'single' | 'batch'
   project_id: string
@@ -159,7 +164,7 @@ export interface DeployTask {
   deployment_ids?: string[]
   title: string
   action: 'deploy' | 'rollback' | 'config_sync' | string
-  status: 'running' | 'success' | 'error' | 'cancelled'
+  status: 'running' | 'success' | 'error' | 'cancelled' | 'unverified'
   summary?: string
   error?: string
   instance_status?: Record<string, DeployInstanceState>
@@ -170,13 +175,21 @@ export interface DeployTask {
 }
 
 export interface Deployment {
+  /** 只读的本机登记进度，未返回该字段的旧服务端沿用原有成功提示。 */
+  sync_pending?: boolean
   id: string
   project_id: string
   host_id: string
+  /** 环境缺失时保留引用，页面始终按人工确认展示，不能根据主机或名称推断。 */
+  environment_id?: string
+  environment_name?: string
+  environment_risk?: string
   instance_name: string
   project_name?: string
   project_slug?: string
   project_service_type?: string
+  /** 当前设备缺少原机器档案，保留标识和历史，等待原目标恢复。 */
+  host_missing?: boolean
   host_name?: string
   host_address?: string
   host_status?: string
@@ -203,6 +216,7 @@ export interface Deployment {
   caddy_enabled: boolean
   caddy_config: CaddyConfig
   current_release: string
+  current_artifact_sha256?: string
   runtime_status: 'running' | 'stopped' | 'failed' | 'unknown'
   last_status_msg: string
   last_deployed_at?: string
@@ -252,6 +266,8 @@ export interface Host {
   local_key_path?: string
   key_file_missing?: boolean
   use_ssh_pass_for_sudo: boolean
+  /** 跳板无法完整解析时只允许修复，不能用部分链路连接。 */
+  jump_unavailable?: boolean
   jump_host_id: string
   via_proxy?: boolean
   jump_host_name?: string
@@ -432,7 +448,32 @@ export interface OpsSnapshot {
   services: OpsService[]
 }
 
+/** 仅当前进程的证据，运行检查与主动探活独立过期。缺项表示无法核实。 */
+export interface RuntimeSignal {
+  checked_at?: string
+  reachable: boolean
+  status?: Deployment['runtime_status']
+  pointer?: 'matched' | 'drift'
+  health?: 'disabled' | 'invalid' | 'passed' | 'failed' | 'unknown'
+  health_at?: string
+  failed: number
+  unverified: number
+}
+
+/** 本机限时许可的显示投影。任何字段都不能用作执行授权，确认号只在专用对话框读取。 */
+export interface RecoveryPermit {
+  state: string
+  expires: string
+  pause_until: string
+  retry_after: string
+  attempts: number
+  failures: number
+}
+
 export interface OverviewData {
+  recovery?: Record<string, RecoveryPermit>
+  sampled_at?: string
+  signals?: Record<string, RuntimeSignal> | null
   hosts: Host[]
   deployments: Deployment[]
   projects_count: number

@@ -2,12 +2,14 @@
 package projects
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/tp-life/workbench/moduletest"
+	"github.com/tp-life/workbench/syncer"
 )
 
 // TestProjectsStandalone 接收 t（*testing.T），无返回值。注册、读取或空库响应异常时失败。
@@ -17,6 +19,17 @@ func TestProjectsStandalone(t *testing.T) {
 	m := New(h.Store())
 	if err := app.Register(m); err != nil {
 		t.Fatal(err)
+	}
+	// 纯项目设备只声明自己的通道。没有部署表时仍可导出项目，但不能把历史实例当作已删除。
+	parts := app.SyncModules()
+	if len(parts) != 1 || parts[0].ModuleID != "projects" || parts[0].Adapter.Module() != SyncModProjects {
+		t.Fatal("独立项目装配了额外通道")
+	}
+	if _, err := parts[0].Adapter.ExportAll(t.Context(), syncer.ExportOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parts[0].Adapter.ExportEntity(t.Context(), "deployment", "missing", syncer.ExportOpts{}); !errors.Is(err, errDeploymentUnavailable) {
+		t.Fatalf("部署缺席时未保留历史实例 %v", err)
 	}
 	handler := app.BuildHandler()
 	m.Start()

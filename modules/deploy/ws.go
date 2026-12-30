@@ -1,3 +1,4 @@
+// 部署的实时操作入口将一次授权绑定到最初看到的实例版本，断开时取消未完成操作。
 package deploy
 
 import (
@@ -18,9 +19,11 @@ import (
 	"github.com/tp-life/workbench/events"
 
 	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/deploy/domain/delivery"
 	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
 	"dashbord/modules/deploy/svcmgr"
+	"dashbord/modules/deploy/tasks"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
 	hostsvc "dashbord/modules/hostkit/svcmgr"
@@ -33,325 +36,102 @@ type wsWriter = wsx.WSWriter
 
 var splitIncompleteUTF8 = wsx.SplitIncompleteUTF8
 
-// handleWSDeploy streams live build / incremental transfer / systemd / Caddy / rollback progress.
-func (s *Server) handleWSDeploy(w http.ResponseWriter, r *http.Request) {
-	depID := chi.URLParam(r, "id")
-	if dep, err := s.Store.GetDeployment(depID); err == nil {
-		if !s.checkLocalHostAllowed(w, dep.HostID) {
-			return
-		}
-	}
-	conn, err := wsUpgrader.Upgrade(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer conn.Close()
-	out := &wsWriter{Conn: conn}
+// handleWSDeploy 接收 w（响应）、r（实例连接），无返回值。单项发布和回滚也必须完成一次确认。
+func (s *Server) handleWSDeploy(w http.ResponseWriter, r *http.Request) { s.reviewSocket(w, r, false) }
 
-	var req struct {
-		Mode             string   `json:"mode"` // deploy | rollback
-		ArtifactID       string   `json:"artifact_id"`
-		BuildNow         bool     `json:"build_now"`
-		SkipBuild        bool     `json:"skip_build"`
-		Incremental      bool     `json:"incremental"`
-		OverridePath     string   `json:"override_path"`
-		OverrideConfigs  []string `json:"override_configs"`
-		FillMissingPaths []string `json:"fill_missing_paths"`
-		ReinitPaths      []string `json:"reinit_paths"`
-		Notes            string   `json:"notes"`
-		Action           string   `json:"action"` // deploy | config_sync
-		TargetVersion    string   `json:"target_version"`
-	}
-	if err := conn.ReadJSON(&req); err != nil {
-		_ = out.SendJSON(map[string]any{"type": "error", "message": "无效的部署请求参数: " + err.Error()})
-		return
-	}
-
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	go func() {
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				cancel()
-				return
-			}
-		}
-	}()
-
-	onLog := func(stage, msg string) {
-		_ = out.SendJSON(map[string]any{
-			"type":      "log",
-			"timestamp": time.Now().Format("15:04:05"),
-			"stage":     stage,
-			"message":   msg,
-		})
-	}
-
-	if req.Mode == "rollback" {
-		rel, err := s.Deployer.Rollback(ctx, depID, req.TargetVersion, onLog)
-		if err != nil {
-			_ = out.SendJSON(map[string]any{"type": "error", "message": err.Error(), "release": rel})
-			return
-		}
-		_ = out.SendJSON(map[string]any{"type": "done", "message": "回滚完成", "release": rel})
-		return
-	}
-
-	rel, err := s.Deployer.Deploy(ctx, depID, deployer.DeployOptions{
-		ArtifactID:       req.ArtifactID,
-		BuildNow:         req.BuildNow,
-		SkipBuild:        req.SkipBuild,
-		Incremental:      req.Incremental,
-		OverridePath:     req.OverridePath,
-		OverrideConfigs:  req.OverrideConfigs,
-		FillMissingPaths: req.FillMissingPaths,
-		ReinitPaths:      req.ReinitPaths,
-		Notes:            req.Notes,
-		Action:           req.Action,
-	}, onLog)
-	if err != nil {
-		_ = out.SendJSON(map[string]any{"type": "error", "message": err.Error(), "release": rel})
-		return
-	}
-	_ = out.SendJSON(map[string]any{"type": "done", "message": "部署成功", "release": rel})
+// handleWSDeployBatch 接收 w（响应）、r（项目批量连接），无返回值。沿用同一目标集、策略与后台受理回执。
+func (s *Server) handleWSDeployBatch(w http.ResponseWriter, r *http.Request) {
+	s.reviewSocket(w, r, true)
 }
 
-// handleWSDeployBatch deploys a single project across multiple instances (hosts/replicas),
-// building once per target architecture when build_now=true, supporting rolling or parallel strategies.
-func (s *Server) handleWSDeployBatch(w http.ResponseWriter, r *http.Request) {
-	projectID := chi.URLParam(r, "id")
-	proj, err := s.Store.GetProject(projectID)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
+// reviewSocket 接收 w（响应）、r（升级请求）、batch（是否按项目批量发布），无返回值。
+// 第一帧只申请预览，第二帧回传确认号和警告确认，不接受替换计划。旧客户端仅发送第一帧时绝不会启动构建或连接主机。
+func (s *Server) reviewSocket(w http.ResponseWriter, r *http.Request, batch bool) {
+	id := chi.URLParam(r, "id")
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
+	conn.SetReadLimit(1 << 20)
 	out := &wsWriter{Conn: conn}
-
-	var req struct {
-		DeploymentIDs []string `json:"deployment_ids"`
-		Strategy      string   `json:"strategy"` // rolling | parallel
-		StopOnError   bool     `json:"stop_on_error"`
-		ArtifactID    string   `json:"artifact_id"`
-		BuildNow      bool     `json:"build_now"`
-		SkipBuild     bool     `json:"skip_build"`
-		Incremental   bool     `json:"incremental"`
-		Notes         string   `json:"notes"`
-		Action        string   `json:"action"` // deploy | config_sync
+	// fail 接收 err（协议或业务错误），尽力发送一次失败提示，无返回值。连接断开时不得重试交付。
+	fail := func(err error) { _ = out.SendJSON(map[string]any{"type": "error", "message": err.Error()}) }
+	var first struct {
+		tasks.DeployTaskRequest
+		ExpectedUpdatedAt time.Time `json:"expected_updated_at"`
 	}
-	if err := conn.ReadJSON(&req); err != nil {
-		_ = out.SendJSON(map[string]any{"type": "error", "message": "无效的批量部署参数: " + err.Error()})
+	if err := conn.ReadJSON(&first); err != nil {
+		fail(delivery.ErrReviewRequired)
 		return
 	}
-	if len(req.DeploymentIDs) == 0 {
-		_ = out.SendJSON(map[string]any{"type": "error", "message": "请至少选择一个部署实例"})
+	req := first.DeployTaskRequest
+	// 旧实时协议不能展示定时窗口及服务器派生的任务号，拒绝取得定时授权。
+	if req.Level == delivery.Conditional {
+		fail(delivery.ErrAutomationUnavailable)
 		return
 	}
-
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	go func() {
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				cancel()
-				return
-			}
-		}
-	}()
-
-	emit := func(depID, label, stage, msg string) {
-		_ = out.SendJSON(map[string]any{
-			"type":          "log",
-			"timestamp":     time.Now().Format("15:04:05"),
-			"deployment_id": depID,
-			"instance":      label,
-			"stage":         stage,
-			"message":       msg,
-		})
+	if req.RequestID == "" {
+		req.RequestID = uuid.NewString()
 	}
-	emitStatus := func(depID, status, msg string) {
-		_ = out.SendJSON(map[string]any{
-			"type":          "instance_status",
-			"deployment_id": depID,
-			"status":        status,
-			"message":       msg,
-		})
-	}
-
-	type targetItem struct {
-		dep   *deploymodel.Deployment
-		host  *deploymodel.Host
-		label string
-		arch  string
-	}
-	targets := make([]targetItem, 0, len(req.DeploymentIDs))
-	for _, did := range req.DeploymentIDs {
-		dep, err := s.Store.GetDeployment(did)
-		if err != nil || dep.ProjectID != projectID {
-			emit(did, did, "error", "跳过无效的部署实例")
-			continue
-		}
-		if model.IsLocalHostID(dep.HostID) {
-			if guard := s.effectiveLocalGuard(); guard != nil {
-				if gerr := guard(); gerr != nil {
-					emit(did, dep.HostName, "error", gerr.Error())
-					emitStatus(did, "failed", gerr.Error())
-					continue
-				}
-			}
-		}
-		host, err := s.Store.GetHost(dep.HostID)
-		if err != nil {
-			emit(did, dep.HostName, "error", "找不到目标机器")
-			continue
-		}
-		lbl := host.Name
-		if dep.InstanceName != "" {
-			lbl += " / " + dep.InstanceName
-		}
-		arch := host.TargetPlatform() // linux: "amd64"; macOS: "darwin/arm64" — never share a build across OSes
-		if proj.ServiceType == "frontend" || proj.ServiceType == "script" || proj.ServiceType == "docker" {
-			arch = "any"
-		}
-		targets = append(targets, targetItem{dep: dep, host: host, label: lbl, arch: arch})
-	}
-	if len(targets) == 0 {
-		_ = out.SendJSON(map[string]any{"type": "error", "message": "未找到有效的目标实例"})
-		return
-	}
-
-	action := req.Action
-	if action == "" {
-		action = "deploy"
-	}
-
-	// Step 1: Build ONCE per unique target arch (instead of rebuilding N times for N instances)
-	artifactByArch := make(map[string]string)
-	if action != "config_sync" {
-		if req.ArtifactID != "" && !req.BuildNow {
-			for _, t := range targets {
-				artifactByArch[t.arch] = req.ArtifactID
-			}
-		} else {
-			needArch := make(map[string]bool)
-			for _, t := range targets {
-				isDockerImageOnly := t.dep.ProcessMode == "docker" && (t.dep.DockerConfig.DeployMode == "image" || (t.dep.DockerConfig.DeployMode == "" && strings.TrimSpace(t.dep.DockerConfig.Image) != "" && strings.TrimSpace(proj.LocalDir) == ""))
-				if t.dep.ProcessMode != "legacy" && !isDockerImageOnly {
-					needArch[t.arch] = true
-				}
-			}
-			for arch := range needArch {
-				emit("", "全局构建", "build", fmt.Sprintf("正在为架构 %s 统一构建并打包产物（将被所有同架构实例共享）...", arch))
-				art, err := s.Deployer.BuildAndArchiveWithOptions(ctx, proj, deployer.BuildOptions{
-					TargetArch: arch,
-					Notes:      req.Notes,
-					SkipBuild:  req.SkipBuild,
-				}, func(stage, msg string) {
-					emit("", "全局构建", stage, msg)
-				})
-				if err != nil {
-					_ = out.SendJSON(map[string]any{"type": "error", "message": "统一构建失败: " + err.Error()})
-					return
-				}
-				artifactByArch[arch] = art.ID
-			}
-		}
-	}
-
-	// Step 2: Deploy to all target instances (rolling or parallel)
-	var okCount, failCount int
-	var countMu sync.Mutex
-
-	runOne := func(t targetItem) error {
-		emitStatus(t.dep.ID, "running", "正在部署...")
-		emit(t.dep.ID, t.label, "deploy", fmt.Sprintf("开始部署实例 %s (%s)", t.label, t.dep.RemoteDir))
-		_, err := s.Deployer.Deploy(ctx, t.dep.ID, deployer.DeployOptions{
-			ArtifactID:  artifactByArch[t.arch],
-			BuildNow:    false,
-			Incremental: req.Incremental,
-			Action:      action,
-			Notes:       req.Notes,
-		}, func(stage, msg string) {
-			emit(t.dep.ID, t.label, stage, msg)
-		})
-		countMu.Lock()
-		if err != nil {
-			failCount++
-		} else {
-			okCount++
-		}
-		countMu.Unlock()
-		if err != nil {
-			emitStatus(t.dep.ID, "failed", err.Error())
-			return err
-		}
-		emitStatus(t.dep.ID, "success", "部署成功")
-		return nil
-	}
-
-	var skipCount int
-	if req.Strategy == "parallel" {
-		// With stop_on_error, the first failure stops instances that have not started yet.
-		var stopped bool
-		var stopMu sync.Mutex
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, 4)
-		for _, t := range targets {
-			t := t
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				if ctx.Err() != nil {
-					emitStatus(t.dep.ID, "failed", "已取消")
-					return
-				}
-				stopMu.Lock()
-				skip := stopped
-				if skip {
-					skipCount++
-				}
-				stopMu.Unlock()
-				if skip {
-					emitStatus(t.dep.ID, "skipped", "已跳过（前序实例失败，失败即停止）")
-					return
-				}
-				if err := runOne(t); err != nil && req.StopOnError {
-					stopMu.Lock()
-					stopped = true
-					stopMu.Unlock()
-				}
-			}()
-		}
-		wg.Wait()
+	if batch {
+		req.ProjectID = id
+		req.Kind = "batch"
 	} else {
-		// Rolling (sequential)
-		for i, t := range targets {
-			if ctx.Err() != nil {
-				emitStatus(t.dep.ID, "failed", "已取消")
-				continue
-			}
-			if err := runOne(t); err != nil && req.StopOnError {
-				emit("", "批量发布", "error", "滚动发布策略已开启「失败即停止」，中止后续节点发布")
-				for _, rest := range targets[i+1:] {
-					emitStatus(rest.dep.ID, "skipped", "已跳过（前序实例失败，失败即停止）")
-					skipCount++
-				}
-				break
-			}
+		req.DeploymentID = id
+		req.Kind = "single"
+		if req.ExpectedVersions == nil && !first.ExpectedUpdatedAt.IsZero() {
+			req.ExpectedVersions = delivery.TargetVersions{id: first.ExpectedUpdatedAt}
 		}
 	}
-
-	summary := fmt.Sprintf("批量发布完成：成功 %d 台，失败 %d 台（共 %d 台）", okCount, failCount, len(targets))
-	if skipCount > 0 {
-		summary += fmt.Sprintf("，跳过 %d 台", skipCount)
+	if _, err = s.deliveryAccess(req); err != nil {
+		fail(err)
+		return
 	}
-	_ = out.SendJSON(map[string]any{"type": "done", "message": summary, "ok_count": okCount, "fail_count": failCount, "skip_count": skipCount})
+	review, err := s.DeployTasks.PrepareReview(r.Context(), req)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if err = out.SendJSON(map[string]any{"type": "review", "review": review}); err != nil {
+		return
+	}
+	// 确认窗口到期即停止等待，失联后不保留任何自动执行意图。
+	if err = conn.SetReadDeadline(review.Expires); err != nil {
+		return
+	}
+	var next struct {
+		AcknowledgeWarnings bool   `json:"acknowledge_warnings"`
+		Confirmation        string `json:"confirmation"`
+		RequestID           string `json:"request_id"`
+	}
+	if err = conn.ReadJSON(&next); err != nil || next.Confirmation != review.Confirmation || next.RequestID != review.RequestID {
+		fail(delivery.ErrReviewRequired)
+		return
+	}
+	if err = conn.SetReadDeadline(time.Time{}); err != nil {
+		return
+	}
+	req.Confirmation = next.Confirmation
+	req.AcknowledgeWarnings = next.AcknowledgeWarnings
+	authorized, err := s.deliveryAccess(req)
+	if err != nil {
+		fail(err)
+		return
+	}
+	accepted, err := s.DeployTasks.StartAuthorized(r.Context(), req, authorized)
+	if err != nil {
+		fail(err)
+		return
+	}
+	// 首次受理后连接仅用于订阅，断线不重放也不猜测执行结果。任务号可经统一回执接口核对。
+	snap, ch, unsub, err := s.DeployTasks.Subscribe(accepted.ID)
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer unsub()
+	s.streamDelivery(r, conn, snap, ch)
 }
 
 // handleWSBuildArtifact builds & archives a project into ~/.dashbord/artifacts without deploying immediately.

@@ -1,11 +1,14 @@
 /** 项目页冲突处理。只读取有争议的字段，草稿留在当前窗口，不把两端快照写入浏览器存储。 */
 import { useEffect, useRef, useState } from 'react'
+import { taskTypeLabel } from './taskTypes'
+import { semanticNames, type BoardColumn } from './boardColumns'
+import { stageLabel } from './projectList'
 import { GitMerge } from 'lucide-react'
 import { NO_REMINDER, PRIORITY_LABEL, STATUS_LABEL, type TaskStatus } from './api'
 import { api, Dialog, Notice, useLiveEvent, useShell } from './runtime'
 
 const path = '/api/projects-hub/field-conflicts'
-const kinds = { group: '项目组', project: '项目', milestone: '里程碑', task: '任务' }
+const kinds = { iteration: '迭代', requirement: '需求', group: '项目组', project: '项目', milestone: '里程碑', task: '任务' }
 const versions = { current: '保留当前', local: '冲突时的本机', remote: '冲突时的远端' }
 type Version = keyof typeof versions
 type Choice = { source: Version | 'edit' | 'unassign'; text?: string }
@@ -23,18 +26,41 @@ type Review = { token: string; rows: Row[] }
 
 /** 将 key（协议字段名）和 value（只读值）转换成中文对照文本，返回字符串。未知值按文本展示，不执行链接或命令。 */
 function displayValue(key: string, value: unknown): string {
+  if (key === 'timing' && value && typeof value === 'object') {
+    const timing = value as { minutes?: number; earliest?: string }
+    return [timing.minutes ? timing.minutes + ' 分钟' : '未估算', timing.earliest ? new Date(timing.earliest).toLocaleString() : '不限开始时间'].join(' · ')
+  }
+  if (key === 'ending' && value && typeof value === 'object') {
+    const result = value as import('./api').IterationResult
+    const choices = { next: '下一期', backlog: '待规划', keep: '保留原归属' }
+    return [result.next_id && '下一期 · ' + result.next_id,
+      ...Object.entries(result.decisions).map(([id, choice]) => id + ' · ' + choices[choice])].filter(Boolean).join('\n') || '已结束，无未完成项'
+  }
+  if (key === 'checklist' && value && typeof value === 'object') {
+    return Object.entries(value as Record<string, { text?: string; done?: boolean; deleted?: boolean; position?: number }>)
+      .sort(([a, x], [b, y]) => (x.position ?? 0) - (y.position ?? 0) || a.localeCompare(b))
+      .map(([id, item]) => item.deleted ? '已移除 · ' + id : (item.done ? '已勾选 · ' : '未勾选 · ') + item.text).join('\n') || '无检查项'
+  }
+  if (key === 'task_type') return taskTypeLabel(String(value || ''))
   if (value == null || value === '') return '已清空'
   if (Array.isArray(value)) {
+    if (key === 'columns') return (value as BoardColumn[]).map(c => c.name + ' · ' + semanticNames[c.semantic]).join('\n')
     if (key === 'links') return value.map(link => [link.label, link.url].filter(Boolean).join(' · ')).join('\n') || '无链接'
     return value.join('、') || '无'
   }
+  // 两份暂停记录可能来自不同的阶段，人工核对时必须展示恢复目标。
+  if (key === 'stage' && typeof value === 'string') {
+    return value.startsWith('paused:') ? '暂停，恢复到' + stageLabel(value.slice(7)) : stageLabel(value)
+  }
+  if (key === 'weight') return '权重 ' + value
+  if (key === 'end_reason') return value === 'cancelled' ? '已取消' : String(value)
   if (key === 'status') return STATUS_LABEL[value as TaskStatus] || String(value)
   if (key === 'priority') return PRIORITY_LABEL[Number(value)] ?? String(value)
   if (key === 'remind_minutes') return value === NO_REMINDER ? '不提醒' : value === 0 ? '到期提醒' : '提前 ' + value + ' 分钟'
   if (key === 'sort_order') return '位置 ' + value
   if (key === 'closed_by_commit') return '关闭提交 ' + value
   if (key === 'all_day') return value ? '全天' : '指定时间'
-  if (key === 'due_at' || key === 'done_at') return (key === 'due_at' ? '截止 ' : '完成于 ') + new Date(String(value)).toLocaleString()
+  if (key === 'due_at' || key === 'done_at') return (key === 'due_at' ? '截止 ' : '结束于 ') + new Date(String(value)).toLocaleString()
   if (typeof value === 'boolean') return value ? '是' : '否'
   return String(value)
 }
@@ -72,7 +98,7 @@ function CompareRow({ row, choice, select }: { row: Row; choice?: Choice; select
             {versions[source]}
           </span>
           {!row.protected && <span className="mt-2 block max-h-40 overflow-auto whitespace-pre-wrap break-words text-muted [overflow-wrap:anywhere]">
-            {option ? groupLabel(option) : values.map(([key, value]) => displayValue(key, value)).join('\n') || '已清空'}
+            {option ? groupLabel(option) : values.map(([key, value]) => displayValue(key, value)).join('\n') || (row.key === 'task_type' ? '通用' : '已清空')}
             {disabled && <span className="mt-1 block">暂不可选</span>}
           </span>}
         </label>

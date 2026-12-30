@@ -45,7 +45,7 @@ func (a *ProjectsAdapter) restoreItems(ctx context.Context, records []syncer.Cha
 			}
 		case "project":
 			var p projectPayload
-			if decodePortable(r.Payload, &p) != nil || strings.TrimSpace(p.Name) == "" || p.Recycle.Validate() != nil {
+			if decodePortable(r.Payload, &p) != nil || strings.TrimSpace(p.Name) == "" || p.Recycle.Validate() != nil || p.Columns.Validate() != nil {
 				return nil, errors.New("项目内容或回收批次无效")
 			}
 			// 预览和实际写入采用同一身份规则，不让重复脚本在恢复时覆盖同一组本机凭据。
@@ -56,6 +56,12 @@ func (a *ProjectsAdapter) restoreItems(ctx context.Context, records []syncer.Cha
 			it.Slug = normalizeSlug(p.Slug, p.Name)
 			it.Credentials = p.HasSecrets
 			it.Public, err = syncer.CanonicalHash(toProjectPayload(fromProjectPayload(r.EntityID, p), false))
+		case "iteration", "requirement":
+			p, decodeErr := decodePlan(r.EntityType, r.EntityID, r.Payload)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			it.Project = p.project
 		case "milestone":
 			var m projectMilestonePayload
 			if decodePortable(r.Payload, &m) != nil || m.ProjectID == "" || strings.TrimSpace(m.Title) == "" || m.Lifecycle.Validate() != nil {
@@ -71,25 +77,32 @@ func (a *ProjectsAdapter) restoreItems(ctx context.Context, records []syncer.Cha
 			for _, member := range d.Members {
 				it.Retired = append(it.Retired, recovery.Key{Kind: member[0], ID: member[1]})
 			}
-		case groupDeletionKind, taskDeletionKind, milestoneDeletionKind:
+		case groupDeletionKind, taskDeletionKind, iterationDeletionKind, requirementDeletionKind, milestoneDeletionKind:
 			d, decodeErr := decodeDeletion(r.Payload, strings.TrimSuffix(r.EntityType, "_deletion"), r.EntityID)
 			if decodeErr != nil {
 				return nil, decodeErr
 			}
 			it.Project = d.Project
 		case "task":
-			var t projectTaskPayload
-			if decodePortable(r.Payload, &t) != nil || t.ProjectID == "" || strings.TrimSpace(t.Title) == "" || t.Number <= 0 || (t.Status != "" && !validTaskStatus[t.Status]) || t.Lifecycle.Validate() != nil {
-				return nil, errors.New("任务内容或回收版本无效")
+			t, decodeErr := snapshotTask(r)
+			if decodeErr != nil {
+				return nil, decodeErr
 			}
-			it.Project, it.Milestone, it.Number = t.ProjectID, t.MilestoneID, t.Number
+			it.Iteration = t.IterationID
+			it.Project, it.Milestone, it.Number, it.ParentTask = t.ProjectID, t.MilestoneID, t.Number, t.ParentID
+		case "run_profile", "workflow":
+			version, decodeErr := decodeRunProfile(r.EntityType, r.EntityID, r.Payload)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			it.Project = version.ProjectID
 		case "release_plan":
 			plan, decodeErr := decodeReleasePlan(r.EntityID, r.Payload)
 			if decodeErr != nil {
 				return nil, decodeErr
 			}
 			it.Project = plan.ProjectID
-		case "deployment":
+		case "deployment", "deploy_environment":
 			owner, ok := a.st.hooks.DeploymentSync.(deploymentComparisonV1)
 			if !ok {
 				// 只保留通过信封摘要校验的身份，禁止推测实例归属或凭据。整模块报告阻止提交，

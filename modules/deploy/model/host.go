@@ -40,51 +40,55 @@ type HostComponents struct {
 
 // Host 是部署主机档案。静态配置由 hosts 适配器导出，连接凭据、路径覆盖及巡检结果各自遵循同步策略。
 type Host struct {
-	ID                string         `json:"id"`
-	Name              string         `json:"name"`
-	GroupName         string         `json:"group_name"`
-	Host              string         `json:"host"`
-	Port              int            `json:"port"`
-	Username          string         `json:"username"`
-	AuthType          string         `json:"auth_type"`
-	KeyPath           string         `json:"key_path"`
-	SSHKeyID          string         `json:"ssh_key_id"`
-	SSHKeyName        string         `json:"ssh_key_name,omitempty"`
-	LocalKeyPath      string         `json:"local_key_path,omitempty"`
-	KeyFileMissing    bool           `json:"key_file_missing,omitempty"`
-	UseSSHPassForSudo bool           `json:"use_ssh_pass_for_sudo"`
-	JumpHostID        string         `json:"jump_host_id"`
-	JumpHostName      string         `json:"jump_host_name,omitempty"`
-	ViaProxy          bool           `json:"via_proxy"`
-	HostKeyFP         string         `json:"host_key_fp"`
-	HasPassword       bool           `json:"has_password"`
-	HasKeyContent     bool           `json:"has_key_content"`
-	HasSudoPassword   bool           `json:"has_sudo_password"`
-	OSInfo            string         `json:"os_info"`
-	OSFamily          string         `json:"os_family"`
-	Arch              string         `json:"arch"`
-	LastBootTime      string         `json:"last_boot_time"`
-	PreviousBootTime  string         `json:"previous_boot_time"`
-	RebootedRecently  bool           `json:"rebooted_recently"`
-	UptimeText        string         `json:"uptime_text"`
-	CPUUsage          float64        `json:"cpu_usage"`
-	MemUsage          float64        `json:"mem_usage"`
-	DiskUsage         float64        `json:"disk_usage"`
-	InstalledTools    InstalledTools `json:"installed_tools"`
-	Components        HostComponents `json:"components"`
-	TailscaleIPs      []string       `json:"tailscale_ips"`
-	Status            string         `json:"status"`
-	LastError         string         `json:"last_error"`
-	LastCheckedAt     *time.Time     `json:"last_checked_at"`
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	GroupName         string `json:"group_name"`
+	Host              string `json:"host"`
+	Port              int    `json:"port"`
+	Username          string `json:"username"`
+	AuthType          string `json:"auth_type"`
+	KeyPath           string `json:"key_path"`
+	SSHKeyID          string `json:"ssh_key_id"`
+	SSHKeyName        string `json:"ssh_key_name,omitempty"`
+	LocalKeyPath      string `json:"local_key_path,omitempty"`
+	KeyFileMissing    bool   `json:"key_file_missing,omitempty"`
+	UseSSHPassForSudo bool   `json:"use_ssh_pass_for_sudo"`
+	// JumpUnavailable 仅用于提示当前跳板链不完整，不进入主机同步载荷。
+	JumpUnavailable  bool           `json:"jump_unavailable,omitempty"`
+	JumpHostID       string         `json:"jump_host_id"`
+	JumpHostName     string         `json:"jump_host_name,omitempty"`
+	ViaProxy         bool           `json:"via_proxy"`
+	HostKeyFP        string         `json:"host_key_fp"`
+	HasPassword      bool           `json:"has_password"`
+	HasKeyContent    bool           `json:"has_key_content"`
+	HasSudoPassword  bool           `json:"has_sudo_password"`
+	OSInfo           string         `json:"os_info"`
+	OSFamily         string         `json:"os_family"`
+	Arch             string         `json:"arch"`
+	LastBootTime     string         `json:"last_boot_time"`
+	PreviousBootTime string         `json:"previous_boot_time"`
+	RebootedRecently bool           `json:"rebooted_recently"`
+	UptimeText       string         `json:"uptime_text"`
+	CPUUsage         float64        `json:"cpu_usage"`
+	MemUsage         float64        `json:"mem_usage"`
+	DiskUsage        float64        `json:"disk_usage"`
+	InstalledTools   InstalledTools `json:"installed_tools"`
+	Components       HostComponents `json:"components"`
+	TailscaleIPs     []string       `json:"tailscale_ips"`
+	Status           string         `json:"status"`
+	LastError        string         `json:"last_error"`
+	LastCheckedAt    *time.Time     `json:"last_checked_at"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
 
-	Password             string                `json:"-"`
-	KeyContent           string                `json:"-"`
-	ManagedKeyPassphrase string                `json:"-"`
-	SudoPassword         string                `json:"-"`
-	JumpChain            []*Host               `json:"-"`
-	SaveHostKeyFP        func(fp string) error `json:"-"`
+	Password             string `json:"-"`
+	KeyContent           string `json:"-"`
+	ManagedKeyPassphrase string `json:"-"`
+	SudoPassword         string `json:"-"`
+	// 本机仅携带按次请求认证的函数，不持有明文。远端和跳板连接不得调用该端口。
+	LocalSudo     model.LocalSudoSource `json:"-"`
+	JumpChain     []*Host               `json:"-"`
+	SaveHostKeyFP func(fp string) error `json:"-"`
 }
 
 // HostInput 保留既有表单字段。空密码表示保留旧值，显式清除必须由独立标记表达。
@@ -129,16 +133,23 @@ func (h *Host) TargetPlatform() string {
 	return model.JoinPlatform(h.TargetOS(), arch)
 }
 
-// LocalHost 以 sudoPass（设备提权密码）构造仅存内存的本机档案，不写数据库或同步队列，无错误。
-func LocalHost(sudoPass string) *Host {
-	t := model.LocalHost(sudoPass)
-	return &Host{ID: t.ID, Name: t.Name, GroupName: "本机", Host: t.Host, Username: t.Username, OSInfo: t.OSInfo, OSFamily: t.OSFamily, Arch: t.Arch, Status: "online", SudoPassword: sudoPass, HasSudoPassword: sudoPass != ""}
+// LocalHost 接收 source（本机认证端口），返回虚拟主机，不读取口令、不写入存储，无错误。
+// 该目标不进入主机列表和备份，执行器在真正需要提权时才解析输入。
+func LocalHost(source model.LocalSudoSource) *Host {
+	t := model.LocalHost()
+	return &Host{ID: t.ID, Name: t.Name, GroupName: "本机", Host: t.Host, Username: t.Username,
+		OSInfo: t.OSInfo, OSFamily: t.OSFamily, Arch: t.Arch, Status: "online", LocalSudo: source}
 }
 
 // endpoint 无参数，返回单跳 SSH 参数。空引用保持为空，不复制运行状态、菜单和探测结果，不产生错误。
 func (h *Host) endpoint() *model.Host {
 	if h == nil {
 		return nil
+	}
+	// 仅本机目标携带执行期端口，远端和跳板只使用自身的连接数据。
+	if model.IsLocalHostID(h.ID) {
+		return &model.Host{ID: h.ID, Name: h.Name, Host: h.Host, Username: h.Username,
+			OSInfo: h.OSInfo, OSFamily: h.OSFamily, Arch: h.Arch, LocalSudo: h.LocalSudo}
 	}
 	return &model.Host{
 		ID:                   h.ID,
@@ -174,11 +185,16 @@ func (h *Host) EffectiveSudoPassword() string { return h.endpoint().EffectiveSud
 // 仓储已按最外层到目标排列跳板。仅复制一层，防止重复展开嵌套链或让连接池的指纹更新污染正在展示的档案。
 func (h *Host) Connection() *model.Host {
 	target := h.endpoint()
-	if target == nil {
-		return nil
+	if target == nil || model.IsLocalHostID(target.ID) {
+		return target
 	}
 	for _, hop := range h.JumpChain {
-		target.JumpChain = append(target.JumpChain, hop.endpoint())
+		// 连接校验由拨号层处理。保留非法跳板以便拒绝，不能默默删去跳板改成直连。
+		endpoint := hop.endpoint()
+		if endpoint != nil {
+			endpoint.LocalSudo = nil
+		}
+		target.JumpChain = append(target.JumpChain, endpoint)
 	}
 	return target
 }

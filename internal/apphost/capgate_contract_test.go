@@ -1,3 +1,4 @@
+// 宿主受限路由在服务器模式下应先拒绝请求，不能进入实际命令或文件读取流程。
 package apphost
 
 import (
@@ -82,7 +83,36 @@ func TestServerModeCapGateContract403(t *testing.T) {
 		{"GET", "/local/services"},
 		{"POST", "/projects-hub/scan"},
 		{"POST", "/projects-hub/demo/scripts/run"},
+		// 读取本机日志、定位文件和停止命令与运行使用同一宿主权限。
+		{"GET", "/projects-hub/demo/console"},
+		{"POST", "/projects-hub/demo/activity/scripts"},
+		// 即使只返回汇总，服务器也不能用报告入口推断本机正在执行的工作。
+		{"GET", "/projects-hub/demo/reports/active"},
+		{"GET", "/projects-hub/demo/reports/services"},
+		{"POST", "/projects-hub/demo/console/file"},
+		{"GET", "/projects-hub/script-runs/demo-run"},
+		{"POST", "/projects-hub/script-runs/demo-run/stop"},
+		// 探测与修复均须在缺少项目命令能力时被宿主拒绝。
+		{"POST", "/projects-hub/demo/workflows/launch"},
+		{"POST", "/projects-hub/demo/workflows/demo-run/cancel"},
+		// 设备变量读取与保存和实际执行使用同一脚本权限，低权限界面不得探测凭据是否存在。
+		{"POST", "/projects-hub/demo/run-profiles/inputs"},
+		{"POST", "/projects-hub/demo/run-profiles/launch"},
+		{"POST", "/projects-hub/demo/environment/check"},
+		{"POST", "/projects-hub/demo/environment/venv"},
+		{"POST", "/projects-hub/batch/pull"},
+		{"POST", "/projects-hub/demo/batch/preview"},
+		{"POST", "/projects-hub/demo/batch/apply"},
+		{"POST", "/projects-hub/demo/batch/result"},
+		{"GET", "/projects-hub/demo/git/source"},
+		{"POST", "/projects-hub/demo/git/compare/view"},
 		{"POST", "/projects-hub/demo/collab/prs/12/checkout/v2"},
+		// 保存计划也要读取本机仓库，必须与执行入口同样核对脚本权限。
+		{"POST", "/projects-hub/demo/release/plans"},
+		{"POST", "/projects-hub/demo/release/reconcile"},
+		// 远端重试可触发构建和发布，预览与执行均需项目脚本权限。
+		{"POST", "/projects-hub/demo/ci/runs/17/actions/confirm"},
+		{"POST", "/projects-hub/demo/ci/check/launch"},
 		{"POST", "/projects-hub/demo/release/v2"},
 		{"GET", "/projects/demo/ws/build"},
 		{"POST", "/practice/problems/demo/run"},

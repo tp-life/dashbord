@@ -14,10 +14,12 @@ import (
 	"dashbord/modules/projects/domain/repository"
 )
 
-const projectCols = `id, name, slug, service_type, description, local_dir, build_command,
+const projectBaseCols = `id, name, slug, service_type, description, local_dir, build_command,
 			artifact_mappings_json, ignore_patterns_json, shared_paths_json, default_remote_dir, default_exec_start,
 			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at, updated_at,
 			kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, pinned, links_json, git_cache_json`
+
+const projectCols = projectBaseCols + ", stage, ai_policy"
 
 // CreateProject 接收项目草稿 p（Project），返回持久化记录或加密、唯一约束、同步登记错误。
 // 单行插入由唯一约束裁决并发同名项目，提交后再登记同步，避免在单连接上重复获取写锁。
@@ -26,8 +28,20 @@ func (s *Store) CreateProject(p Project) (*Project, error) {
 		return nil, err
 	}
 	defer s.endProjectWrite()
-	now := time.Now().UTC()
 	p.ID = uuid.NewString()
+	if err := s.insertProjectRow(s.db, p, time.Now().UTC()); err != nil {
+		return nil, err
+	}
+	if err := s.RecordSyncChange(SyncModProjects, "project", p.ID, false); err != nil {
+		return nil, errors.New("项目已创建但同步登记失败，请刷新列表，勿重复创建")
+	}
+	// 新建使用本次生成的唯一标识读取原行，兼容旧库升级夹具。普通读取必须经过可见视图。
+	return s.scanProject(s.db.QueryRow("SELECT "+projectBaseCols+", '', '' FROM projects_items WHERE id=?", p.ID))
+}
+
+// insertProjectRow 接收 db（连接或业务事务）、p（已分配稳定标识的项目）和 now（创建时间）。
+// 返回序列化、加密或插入错误。统一旧导入和空项目的默认配置，由调用者控制事务与同步登记，避免嵌套获取连接。
+func (s *Store) insertProjectRow(db projectSyncDB, p Project, now time.Time) error {
 	// 纯中文等名称无法提取 ASCII 短名。以本次创建的稳定标识替代秒级时间戳，
 	// 避免批量导入时同秒撞名。可用的手填短名仍由数据库唯一约束裁决，不能静默改名。
 	if strings.TrimSpace(p.Slug) == "" && strings.Trim(nonSlugChars.ReplaceAllString(strings.ToLower(p.Name), "-"), "-") == "" {
@@ -63,11 +77,11 @@ func (s *Store) CreateProject(p Project) (*Project, error) {
 	sharedPathsJSON, _ := json.Marshal(p.SharedPaths)
 	envEnc, err := s.marshalEncryptedJSON(p.DefaultEnvVars)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	dockerJSON, _ := json.Marshal(p.DefaultDockerConfig)
 
-	_, err = s.db.Exec(`
+	_, err = db.Exec(`
 		INSERT INTO projects_items (
 			id, name, slug, service_type, description, local_dir, build_command,
 			artifact_mappings_json, ignore_patterns_json, shared_paths_json, default_remote_dir, default_exec_start,
@@ -77,14 +91,7 @@ func (s *Store) CreateProject(p Project) (*Project, error) {
 		strings.TrimSpace(p.LocalDir), p.BuildCommand, string(mappingsJSON), string(ignoresJSON), string(sharedPathsJSON),
 		strings.TrimSpace(p.DefaultRemoteDir), p.DefaultExecStart, p.PostExtractCmd, p.KeepReleases,
 		envEnc, string(dockerJSON), now, now, p.Kind, strings.TrimSpace(p.GitAccountID))
-	if err != nil {
-		return nil, err
-	}
-	if err := s.RecordSyncChange(SyncModProjects, "project", p.ID, false); err != nil {
-		return nil, errors.New("项目已创建但同步登记失败，请刷新列表，勿重复创建")
-	}
-	// 新建使用本次生成的唯一标识读取原行，兼容旧库升级夹具。普通读取必须经过可见视图。
-	return s.scanProject(s.db.QueryRow("SELECT "+projectCols+" FROM projects_items WHERE id=?", p.ID))
+	return err
 }
 
 // deploymentWrite 限定写入来源。只有新版表单可在保存时启用部署，旧协议物理上只写名称与说明。
@@ -222,7 +229,7 @@ func (s *Store) scanProject(sc scanner) (*Project, error) {
 		&p.ID, &p.Name, &p.Slug, &p.ServiceType, &p.Description, &p.LocalDir, &p.BuildCommand,
 		&mappingsJSON, &ignoresJSON, &sharedPathsJSON, &p.DefaultRemoteDir, &p.DefaultExecStart,
 		&p.PostExtractCmd, &p.KeepReleases, &envJSON, &dockerJSON, &p.CreatedAt, &p.UpdatedAt,
-		&p.Kind, &p.RepoRemote, &p.GithubRepo, &p.DefaultBranch, &p.GitAccountID, &tagsJSON, &p.NoteID, &p.Archived, &p.Pinned, &linksJSON, &gitJSON,
+		&p.Kind, &p.RepoRemote, &p.GithubRepo, &p.DefaultBranch, &p.GitAccountID, &tagsJSON, &p.NoteID, &p.Archived, &p.Pinned, &linksJSON, &gitJSON, &p.Stage, &p.AIPolicy,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

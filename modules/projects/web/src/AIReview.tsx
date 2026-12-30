@@ -1,26 +1,49 @@
 /** 项目助手统一预览入口。输入和短期确认只保留在当前组件，关闭后丢弃，不写入偏好、同步或备份。 */
-import { useEffect, useRef, useState, type ButtonHTMLAttributes } from 'react'
-import { api, Dialog, Notice } from './runtime'
+import { useCallback, useEffect, useRef, useState, type ButtonHTMLAttributes } from 'react'
+import { api, Dialog, Notice, useLiveEvent } from './runtime'
 
 /** 确认标识与选择必须一起提交。服务端会重新读取来源、验证模型与正文。 */
 export type AIApproval = { confirmation: string; files: string[] }
-type Preview = { confirmation: string; content: string; system: string; model: string; files?: string[] }
+type Preview = { confirmation: string; content: string; system: string; model: string; versions?: string[]; files?: string[] }
 type ReviewProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onClick'> & {
   url: string
   input: object
   onSend: (approval: AIApproval) => void
 }
 
-/**
- * 根据 url（接口路径）、input（本次参数）、onSend（确认回调）和按钮属性返回操作入口。
- * 任何来源或项目变化都会重建预览窗口。预览失败仅显示错误，不触发旧版接口。
+/** 接收 invalidate（无参清理回调）与 includeNotes（是否包含笔记来源），无返回值。事件未必带项目标识，无法确认当前授权时立即中断临时请求。 */
+export function useAIInvalidation(invalidate: () => void, includeNotes = false) {
+  useLiveEvent(event => {
+    if (['projects.changed', 'reset', 'features.changed'].includes(event.type) || (includeNotes && event.type === 'notes.changed')) invalidate()
+  })
+}
+
+/** 接收 approval（已展示的确认对象）与 discard（稳定的清理回调），无返回值。
+ * 五分钟后清除本机可见的临时内容。浏览器休眠可能延迟定时器，实际有效期始终由服务端验证。
+ */
+export function useAIReviewExpiry(approval: object | undefined, discard: () => void) {
+  useEffect(() => {
+    if (!approval) return
+    const timer = window.setTimeout(discard, 5 * 60 * 1000)
+    return () => window.clearTimeout(timer)
+  }, [approval, discard])
+}
+
+/** 根据 url（接口路径）、input（本次参数）、onSend（确认回调）和按钮属性返回操作入口。
+ * 变化时卸载旧预览，必须再次点击才允许读取新范围。失败仅显示错误，不触发旧版接口。
  */
 export function AIReviewButton({ url, input, onSend, ...button }: ReviewProps) {
-  const [open, setOpen] = useState(false)
+  const [opened, setOpened] = useState<{ url: string; source: string }>()
   const source = JSON.stringify(input)
+  const unchanged = opened?.url === url && opened.source === source && !button.disabled
+  /** 无参数与返回值。保持回调稳定，以免父组件重绘延长已展示确认的期限。 */
+  const close = useCallback(() => setOpened(undefined), [])
+  useEffect(() => {
+    if (opened && !unchanged) close()
+  }, [opened, unchanged, close])
   return <>
-    <button {...button} type="button" onClick={() => setOpen(true)} />
-    {open && <Review key={url + source} url={url} source={source} onClose={() => setOpen(false)} onSend={onSend} />}
+    <button {...button} type="button" onClick={() => setOpened({ url, source })} />
+    {unchanged && <Review url={url} source={source} onClose={close} onSend={onSend} />}
   </>
 }
 
@@ -40,6 +63,12 @@ function Review({ url, source, onClose, onSend }: {
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const sent = useRef(false)
+  useAIReviewExpiry(preview, onClose)
+  useAIInvalidation(() => {
+    // 同一事件循环中可能仍有点击排队，先阻止交付确认，再卸载窗口并中断网络请求。
+    sent.current = true
+    onClose()
+  }, url.endsWith('/ask'))
 
   // 独立路由保证旧服务端无法把预览解释为生成。快速切换时，旧请求即使晚返回也不更新当前确认。
   useEffect(() => {
@@ -91,6 +120,7 @@ function Review({ url, source, onClose, onSend }: {
         </fieldset>}
         {error ? <Notice tone="error">{error}</Notice> : preview ? <>
           <p className="font-medium">接收模型 · {preview.model}</p>
+          {!!preview.versions?.length && <p className="break-words">本机版本（仅供核对） · {preview.versions.join('，')}</p>}
           <details><summary>系统指令</summary><p className="whitespace-pre-wrap">{preview.system}</p></details>
           <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-sunken p-3">{preview.content}</pre>
         </> : <p role="status">正在准备预览…</p>}

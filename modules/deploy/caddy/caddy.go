@@ -2,6 +2,7 @@
 package caddy
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path"
@@ -256,6 +257,20 @@ func Apply(client sshkit.Target, d *deploymodel.Deployment, onLog func(string)) 
 // ApplySite 按 client（目标连接）、slug（站点标识）、snippet（配置文本）写入配置，onLog 为可选日志回调。
 // 先探测当前主配置，重载前验证完整站点集。校验或重载失败时尝试恢复两份文件并返回诊断错误。
 func ApplySite(client sshkit.Target, slug, snippet string, onLog func(string)) error {
+	return applySite(context.Background(), client, slug, snippet, onLog, nil)
+}
+
+// applySite 接收 ctx（调用上下文）、目标、站点名与配置正文、日志回调和可选的重载后检查，返回探测、替换、重载或恢复错误。
+// 互斥范围从探测覆盖到检查完成，确保同一主机后续站点不会误用未确认的主配置。
+func applySite(ctx context.Context, client sshkit.Target, slug, snippet string, onLog func(string), check func() error) error {
+	if !validSiteName(slug) {
+		return fmt.Errorf("无效的代理站点名")
+	}
+	defer lockProxy(client)()
+	// 同机任务可能已在前一次重载期间取消，获得互斥锁后必须在首次接触目标前再次核对。
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// 以 format（格式字符串）和 args（变长参数）转发进度，无回调时跳过，无返回值及错误。
 	logf := func(format string, args ...any) {
 		if onLog != nil {
@@ -264,14 +279,10 @@ func ApplySite(client sshkit.Target, slug, snippet string, onLog func(string)) e
 	}
 
 	confPath := fmt.Sprintf("/etc/caddy/conf.d/%s.caddy", slug)
-	backupPath := fmt.Sprintf("/tmp/dashbord-caddy-bak-%s.caddy", slug)
-	mainBackupPath := fmt.Sprintf("/tmp/dashbord-caddyfile-bak-%s", slug)
-	mainMarkerPath := fmt.Sprintf("/tmp/dashbord-caddyfile-touched-%s", slug)
-
 	logf("[Caddy] 探测宿主机 Caddy 运行状态与主配置文件路径...")
 	probeOut, err := client.RunSudo(svcmgr.CaddyProbeScript(client.Host()))
 	if err != nil {
-		return fmt.Errorf("准备 Caddy 环境失败: %w (%s)", err, strings.TrimSpace(probeOut))
+		return fmt.Errorf("准备 Caddy 环境失败，请核对目标权限与服务状态")
 	}
 	env := svcmgr.ParseCaddyEnv(probeOut)
 	if msg := env.FormatErr(); msg != "" {
@@ -299,93 +310,13 @@ func ApplySite(client sshkit.Target, slug, snippet string, onLog func(string)) e
 		logf("[Caddy] 当前未运行 Caddy，将在校验后启动（主配置：%s）", mainCfg)
 	}
 
-	qConf := sshkit.ShellQuote(confPath)
-	qBak := sshkit.ShellQuote(backupPath)
-	qMain := sshkit.ShellQuote(mainCfg)
-	qMainBak := sshkit.ShellQuote(mainBackupPath)
-	qMainMark := sshkit.ShellQuote(mainMarkerPath)
+	return installSite(ctx, client, env, mainCfg, confPath, snippet, logf, check)
+}
 
-	// 无参数，按主配置变更标记恢复备份。无返回值，回退失败不覆盖触发恢复的原始错误。
-	restoreBackup := func() {
-		rollbackScript := fmt.Sprintf(`
-if [ -f %s ]; then
-  mv -f %s %s
-else
-  rm -f %s
-fi
-if [ -f %s ]; then
-  if [ -f %s ]; then
-    mv -f %s %s
-  else
-    rm -f %s
-  fi
-  rm -f %s
-fi
-`, qBak, qBak, qConf, qConf, qMainMark, qMainBak, qMainBak, qMain, qMain, qMainMark)
-		_, _ = client.RunSudo(rollbackScript)
-	}
-
-	logOwner := "caddy:caddy"
-	if env.User != "" {
-		logOwner = env.User
-	}
-
-	logf("[Caddy] 检查 conf.d 模块化配置与 %s 引入关系...", mainCfg)
-	prepScript := fmt.Sprintf(`set -e
-mkdir -p /etc/caddy/conf.d /var/log/caddy "$(dirname %s)"
-chown -R %s /var/log/caddy 2>/dev/null || chown -R caddy:caddy /var/log/caddy 2>/dev/null || true
-rm -f %s %s
-if [ ! -f %s ]; then
-  touch %s
-  printf '# Managed by Dashbord\nimport /etc/caddy/conf.d/*.caddy\n' > %s
-elif ! grep -qE '^[[:space:]]*import[[:space:]]+/etc/caddy/conf\.d/\*\.caddy([[:space:]]|$)' %s; then
-  cp -f %s %s
-  touch %s
-  printf '\n# Managed by Dashbord\nimport /etc/caddy/conf.d/*.caddy\n' >> %s
-fi
-if [ -f %s ]; then
-  cp -f %s %s
-else
-  rm -f %s
-fi
-`, qMain, sshkit.ShellQuote(logOwner), qMainBak, qMainMark,
-		qMain, qMainMark, qMain,
-		qMain, qMain, qMainBak, qMainMark, qMain,
-		qConf, qConf, qBak, qBak)
-
-	if out, err := client.RunSudo(prepScript); err != nil {
-		return fmt.Errorf("准备 Caddy 环境失败: %w (%s)", err, strings.TrimSpace(out))
-	}
-
-	logf("[Caddy] 写入站点配置 %s", confPath)
-	if err := client.WriteRemoteFileSudo(confPath, snippet, "0644"); err != nil {
-		restoreBackup()
-		return err
-	}
-
-	logf("[Caddy] 执行 caddy validate 校验配置语法（%s）...", mainCfg)
-	valOut, valErr := client.RunSudo("caddy validate --config " + qMain + " --adapter caddyfile")
-	if valErr != nil {
-		logf("[Caddy] 语法校验失败，正在自动回滚旧配置...")
-		restoreBackup()
-		return fmt.Errorf("Caddy 语法校验失败（已自动还原旧配置）:\n%s", strings.TrimSpace(valOut))
-	}
-
-	logf("[Caddy] 校验通过，正在平滑重载 Caddy...")
-	reloadScript := svcmgr.CaddyReloadWithEnvScript(client.Host(), env)
-	if out, err := client.RunSudo(reloadScript); err != nil {
-		logf("[Caddy] 重载失败，正在自动回滚旧配置并抓取详细报错日志...")
-		diagOut, _ := client.RunSudo(svcmgr.CaddyDiagWithEnvScript(client.Host(), env))
-		restoreBackup()
-
-		hint := DiagnoseReloadError(out, diagOut)
-		return fmt.Errorf("重载 Caddy 失败（已自动还原旧配置）:\n%s\n%s%s",
-			strings.TrimSpace(out), strings.TrimSpace(diagOut), hint)
-	}
-
-	_, _ = client.RunSudo("rm -f " + qBak + " " + qMainBak + " " + qMainMark)
-	logf("[Caddy] 配置已生效并平滑重载完成")
-	return nil
+// validSiteName 接收 slug（string，站点标识），返回是否可用作单个配置文件名，无错误。
+// 主配置只应加载 conf.d 内的站点，路径分隔符和控制字符不能进入目标路径。
+func validSiteName(slug string) bool {
+	return strings.TrimSpace(slug) != "" && slug != "." && slug != ".." && !strings.ContainsAny(slug, "/\\\r\n\x00")
 }
 
 // DiagnoseReloadError 分析 reloadOut 和 diagOut（重载输出及诊断字符串），返回原因提示，未知时为空。忽略单纯的端口列表以免误判。
@@ -422,6 +353,10 @@ func ReadCurrent(client sshkit.Target, slug string) (string, error) {
 
 // Remove 通过 client（目标连接）移除 slug（站点标识）对应的配置，返回删除或重载错误。
 func Remove(client sshkit.Target, slug string) error {
+	if !validSiteName(slug) {
+		return fmt.Errorf("无效的代理站点名")
+	}
+	defer lockProxy(client)()
 	confPath := fmt.Sprintf("/etc/caddy/conf.d/%s.caddy", slug)
 	script := fmt.Sprintf("set -e\nrm -f %s\n", sshkit.ShellQuote(confPath)) + svcmgr.CaddyReloadIfRunningScript(client.Host())
 	out, err := client.RunSudo(script)

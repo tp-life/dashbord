@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, Cable, Loader2, RefreshCw, X } from 'lucide-react'
 import { api } from './runtime'
 import { useEscape } from './runtime'
 import { openDeployHost, openLink, useLiveEvent } from './runtime'
-import { isLocalHost, type Host } from './runtime'
+import { isLocalHost } from './runtime'
+import { FrpMachinesV1, type MachineChoice } from './networkMachines'
 import { EmptyState, Pill, Tag, type Tone } from './runtime'
 import { startPolling } from './runtime'
 import { ModalShell } from './runtime'
@@ -46,6 +47,8 @@ export interface FrpClient {
 }
 
 export interface FrpProxy {
+  /** 仅列表读取时提供，旧服务缺少版本时禁用条件写入。 */
+  revision?: string
   id: string
   client_id: string
   name: string
@@ -162,7 +165,7 @@ export function ServerName({ s, className, onNavigate }: { s: FrpServer; classNa
   return <HostLink hostId={s.host_id} name={s.host_name} className={className} onNavigate={onNavigate} />
 }
 
-/** Loads the frp overview and, on demand, the live status of servers and clients. */
+/** 接收 active（boolean，组网页前台状态），返回模块概览和运行状态控制器。概览失败时撤下可写列表。 */
 export function useFrp(active: boolean) {
   const [ov, setOv] = useState<Overview | null>(null)
   const [err, setErr] = useState('')
@@ -170,52 +173,84 @@ export function useFrp(active: boolean) {
   const [serverLive, setServerLive] = useState<Record<string, ServerLive>>({})
   const [clientLive, setClientLive] = useState<Record<string, ClientLive>>({})
 
+  const request = useRef<AbortController | null>(null)
+  const visible = useRef(active)
+  const probes = useRef(new Set<AbortController>())
+
+  /** 无参数，返回 Promise<Overview | null>。写后刷新可能与实时通知交错，只交付最新一轮，取消时静默退出。 */
   const refresh = useCallback(async (): Promise<Overview | null> => {
+    if (!visible.current) return null
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
     try {
-      const next = await api<Overview>('/api/frp/overview')
+      const next = await api<Overview>('/api/frp/overview', { signal: controller.signal })
+      if (controller.signal.aborted) return null
       setOv(next)
       setErr('')
       return next
-    } catch (e: any) {
-      setErr(e.message)
+    } catch (error) {
+      if (controller.signal.aborted) return null
+      setOv(null)
+      setErr(error instanceof Error ? error.message : '无法读取 FRP 配置')
       return null
     }
   }, [])
 
+  /** 接收 o（可空概览）和 what（探测范围），返回 Promise<void>。单机不可达时记录该机器的错误，其余探测继续。 */
   const refreshLive = useCallback(async (o: Overview | null, what: 'servers' | 'clients' | 'all') => {
-    if (!o) return
+    if (!o || !visible.current) return
+    const controller = new AbortController()
+    const { signal } = controller
+    probes.current.add(controller)
     setRefreshing(true)
-    const tasks: Promise<unknown>[] = []
+    // 服务端和客户端各自按需探测，离开组网页时同时取消，避免旧结果写入重新打开的页面。
+    const tasks: Promise<void>[] = []
     if (what !== 'clients') {
-      o.servers.forEach((s) =>
-        tasks.push(
-          api<ServerLive>(`/api/frp/servers/${s.id}/live`)
-            .then((l) => setServerLive((m) => ({ ...m, [s.id]: l })))
-            .catch((e) => setServerLive((m) => ({ ...m, [s.id]: { error: e.message } }))),
-        ),
-      )
+      for (const { id } of o.servers) {
+        tasks.push(api<ServerLive>(`/api/frp/servers/${encodeURIComponent(id)}/live`, { signal }).then((live) => {
+          if (!signal.aborted) setServerLive((old) => ({ ...old, [id]: live }))
+        }).catch((error) => {
+          if (!signal.aborted) setServerLive((old) => ({ ...old, [id]: { error: error.message } }))
+        }))
+      }
     }
     if (what !== 'servers') {
-      o.clients.forEach((c) =>
-        tasks.push(
-          api<ClientLive>(`/api/frp/clients/${c.id}/live`)
-            .then((l) => setClientLive((m) => ({ ...m, [c.id]: l })))
-            .catch((e) => setClientLive((m) => ({ ...m, [c.id]: { state: 'unknown', error: e.message } }))),
-        ),
-      )
+      for (const { id } of o.clients) {
+        tasks.push(api<ClientLive>(`/api/frp/clients/${encodeURIComponent(id)}/live`, { signal }).then((live) => {
+          if (!signal.aborted) setClientLive((old) => ({ ...old, [id]: live }))
+        }).catch((error) => {
+          if (!signal.aborted) setClientLive((old) => ({ ...old, [id]: { state: 'unknown', error: error.message } }))
+        }))
+      }
     }
     await Promise.allSettled(tasks)
-    setRefreshing(false)
+    probes.current.delete(controller)
+    if (!signal.aborted && !probes.current.size) setRefreshing(false)
   }, [])
 
   useEffect(() => {
-    if (active) refresh()
+    visible.current = active
+    const pending = probes.current
+    setRefreshing(false)
+    if (active) void refresh()
+    else {
+      setOv(null)
+      setServerLive({})
+      setClientLive({})
+    }
+    return () => {
+      visible.current = false
+      request.current?.abort()
+      for (const task of pending) task.abort()
+      pending.clear()
+    }
   }, [active, refresh])
 
   useLiveEvent(
     useCallback(
       (msg) => {
-        if (!active || msg.type !== 'frp.changed') return
+        if (!active || (msg.type !== 'frp.changed' && msg.type !== 'reset')) return
         refresh().then((next) => {
           if (next) refreshLive(next, 'all')
         })
@@ -258,18 +293,33 @@ export function Modal({ title, onClose, children, wide }: { title: React.ReactNo
   )
 }
 
-/** Picks a managed host (Linux; macOS too for frpc), then opens the deploy module's frps / frpc install dialog. */
+/**
+ * 接收 mode（安装类型）、exclude（Set<string>，已安装机器）及 onClose（关闭回调），返回选择弹窗。
+ * 机器目录缺席时保留错误说明。frps 只提供 Linux 目标，frpc 允许 macOS。
+ */
 export function HostPicker({ mode, exclude, onClose }: { mode: 'frps' | 'frpc'; exclude: Set<string>; onClose: () => void }) {
-  const [hosts, setHosts] = useState<Host[] | null>(null)
+  const machines = useContext(FrpMachinesV1)
+  const [hosts, setHosts] = useState<MachineChoice[] | null>(null)
   const [err, setErr] = useState('')
   useEffect(() => {
-    api<Host[]>('/api/hosts')
-      .then((hs) => setHosts(mode === 'frpc' ? hs : hs.filter((h) => h.os_family !== 'darwin')))
-      .catch((e) => setErr(e.message))
-  }, [mode])
-  const pick = (h: Host) => {
+    setHosts(null)
+    setErr('')
+    if (!machines) {
+      setErr('机器目录不可用，请确认部署功能及访问权限')
+      return
+    }
+    let closed = false
+    void machines.list().then((rows) => {
+      if (!closed) setHosts(mode === 'frpc' ? rows : rows.filter((h) => h.os_family !== 'darwin'))
+    }).catch(() => {
+      if (!closed) setErr('无法读取机器目录')
+    })
+    return () => { closed = true }
+  }, [mode, machines])
+  /** 接收 h（MachineChoice，候选机器），无返回值。由机器所有者重新解析标识并确认安装。 */
+  const pick = (h: MachineChoice) => {
     onClose()
-    openDeployHost({ kind: 'frp', mode, hostId: h.id, from: { module: 'tailscale', tab: mode === 'frps' ? 'frp-servers' : 'frp-clients' } })
+    openDeployHost({ kind: 'frp', mode, hostId: h.id, from: { module: 'network', tab: mode === 'frps' ? 'frp-servers' : 'frp-clients' } })
   }
   return (
     <Modal title={mode === 'frps' ? '选择安装 frps 的机器' : '选择安装 frpc 的机器'} onClose={onClose}>
@@ -289,7 +339,7 @@ export function HostPicker({ mode, exclude, onClose }: { mode: 'frps' | 'frpc'; 
         </div>
       )}
       <div className="space-y-1.5">
-        {hosts?.map((h) => (
+        {machines && hosts?.map((h) => (
           <div key={h.id} className="flex items-center gap-1">
             <button
               onClick={() => pick(h)}

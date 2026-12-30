@@ -27,7 +27,6 @@ func TestProjectDeploymentProtocol(t *testing.T) {
 	enabled := true
 	// 调用均在当前测试协程串行执行，闭包接收模块标识（string），返回项目开关，不产生错误。
 	b := broker.New(func(id string) bool { return id != "projects" || enabled }, nil)
-	st.SetModuleBroker(b)
 	ps := st.ProjectsStore()
 	p, err := ps.CreateProject(projects.Project{Name: "服务", Slug: "app", LocalDir: "/private/worktree", GitAccountID: "private-account",
 		DefaultEnvVars: []projects.EnvVar{{Key: "TEST", Value: "fixture-secret"}}, DefaultDockerConfig: projects.DockerConfig{BuildArgs: []projects.EnvVar{{Key: "ARG", Value: "fixture-build"}}},
@@ -38,6 +37,11 @@ func TestProjectDeploymentProtocol(t *testing.T) {
 	if _, err := ps.CreateProject(projects.Project{Name: "代码", Slug: "code", Kind: projects.ProjectKindCode}); err != nil {
 		t.Fatal(err)
 	}
+	// 表和真实记录均已存在。没有总线时必须拒绝读取，不能自行创建一个允许读取配置的提供者。
+	if _, err := st.DeployRecords().GetProject(p.ID); !broker.IsUnavailable(err) {
+		t.Fatalf("无总线时仍可读取配置 %v", err)
+	}
+	st.SetModuleBroker(b)
 	recs := st.DeployRecords()
 	if _, err := recs.GetProject(p.ID); !broker.IsUnavailable(err) {
 		t.Fatalf("无提供方仍取得项目 %v", err)

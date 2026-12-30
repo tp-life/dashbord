@@ -10,7 +10,11 @@ interface CleanupReport {
   affected: number
   detach: number
   tasks: number
+  iterations?: number
+  requirements: number
   milestones: number
+  workflows?: number
+  profiles?: number
   plans: number
   scripts: number
   pending: number
@@ -90,7 +94,7 @@ function CleanupPanel({ url, wholeProject, group, title, disabled, onCleanup }: 
     {submitted ? <p role="status">{disabled ? '正在复核清理条件…' : '本次确认已使用，请刷新或重新检查。'}</p> : error ? <Notice tone="error">{error}</Notice> : !report ? <p role="status">正在核对项目范围和同步设备…</p> : <>
       <p className="font-medium">{report.expired ? '保留期已到' : '仍在保留期内'} · 涉及 {report.affected} 条记录
         {report.peers.verified && ' · 已知 ' + report.peers.known + ' 台设备'}</p>
-      {wholeProject && <p>项目包含 {report.tasks} 个任务、{report.milestones} 个里程碑、{report.plans} 个版本计划和 {report.scripts} 个自定义脚本。清理不会删除仓库文件、笔记或部署产物。</p>}
+      {wholeProject && <p>项目包含 {report.requirements ?? 0} 个需求、{report.iterations ?? 0} 个迭代、{report.tasks} 个任务、{report.milestones} 个里程碑、{report.workflows ?? 0} 个工作流版本、{report.profiles ?? 0} 个运行配置版本、{report.plans} 个版本计划和 {report.scripts} 个自定义脚本。清理不会删除仓库文件、笔记或部署产物。</p>}
       {wholeProject && <ReferenceImpact value={report.references} permanent disabled={disabled} />}
       {group && <p>只删除项目组，解除 {report.detach} 个项目的原组关联（含归档和回收中的项目）。项目、计划和仓库文件全部保留。</p>}
       {!group && report.detach > 0 && <p>清理里程碑会解除 {report.detach} 条任务关联，任务本身保留。</p>}
@@ -113,7 +117,7 @@ function CleanupPanel({ url, wholeProject, group, title, disabled, onCleanup }: 
 
 /** 接收原项目、类型、对象与回收批次（字符串），标题、时间、禁用状态、可选清理回调和恢复按钮，返回可展开行。写入由外层处理。 */
 export function RecycleRow({ project, kind, id, batch, title, at, expires, disabled, onCleanup, children }: {
-  project: string; kind: 'group' | 'project' | 'task' | 'milestone'; id: string; batch: string
+  project: string; kind: 'group' | 'project' | 'task' | 'milestone' | 'requirement' | 'iteration'; id: string; batch: string
   onCleanup?: (confirmation: string) => void
   title: string; at: string; expires: string; disabled: boolean; children: ReactNode
 }) {

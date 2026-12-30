@@ -51,6 +51,9 @@ func TestNotesModuleFrameworkConformance(t *testing.T) {
 			"notes.search.v1",
 			"notes.list.v1",
 			"notes.subtree.v1",
+			"notes.knowledge_create.v1",
+			"notes.knowledge_selection.v1",
+			"notes.knowledge_query.v2",
 			"notes.get_markdown.v1",
 		},
 	})

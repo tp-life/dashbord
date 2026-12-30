@@ -142,8 +142,12 @@ export function getHostInstalledComponents(h: Host): InstalledComponentBadge[] {
   return badges
 }
 
-/** Builds a copy-ready `ssh` CLI command including `-p`, `-i` (when key_file) and full `-J` bastion chain. */
+/**
+ * 根据 host（Host，目标）和 allHosts（Host[]，当前机器目录）生成 SSH 命令字符串。
+ * 缺少跳板、链路成环或过长时返回空串，不抛异常，避免复制出可直接连接的残缺命令。
+ */
 export function buildSSHCommand(host: Host, allHosts: Host[]): string {
+  if (host.jump_unavailable) return ''
   const byId = new Map(allHosts.map((h) => [h.id, h]))
   const hops: Host[] = []
   const visited = new Set<string>([host.id])
@@ -157,6 +161,8 @@ export function buildSSHCommand(host: Host, allHosts: Host[]): string {
     curId = hop.jump_host_id
   }
 
+  // 循环结束后仍有引用，说明未找到最外层跳板，此时不得构造命令。
+  if (curId) return ''
   const parts: string[] = ['ssh']
   if (hops.length > 0) {
     const jumpSpec = hops

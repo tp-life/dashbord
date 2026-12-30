@@ -10,6 +10,11 @@ import (
 // RegisterCapabilities references these specs via Manifest().MustCapability(...) so each
 // capability is declared once and reported identically by GET /api/modules and Broker.
 var notesCapabilitySpecs = []module.CapabilitySpec{
+	{ID: knowledgeSelectionV1, Title: "核对项目助手所选资料", Description: "只读明确选中的页面版本，逐页核对项目目录和继承保护", Effect: "read", Visibility: "compiled_only"},
+	{ID: knowledgeQueryV2, Title: "检索项目资料", Description: "仅供内置项目检索已关联、授权且未排除的页面，不返回正文或总数", Effect: "read", Visibility: "compiled_only"},
+	{ID: knowledgeCreateV1, Title: "创建项目知识页面", Description: "仅供内置项目按固定模板在已授权目录中新建，不能覆盖或采纳决策", Effect: "write", Visibility: "compiled_only"},
+	{ID: reviewReadV1, Title: "核对周报笔记", Description: "仅供内置周期回顾查询指定目录中可见的周报", Effect: "read", Visibility: "compiled_only"},
+	{ID: reviewWriteV1, Title: "按版本保存周报", Description: "仅供内置周期回顾在已核对权限的目录中创建或更新原版本周报", Effect: "write", Visibility: "compiled_only"},
 	{
 		ID:          "notes.query.v1",
 		Title:       "工作台全文检索笔记",
@@ -52,7 +57,7 @@ var notesCapabilitySpecs = []module.CapabilitySpec{
 	{
 		ID:          subtreeV1,
 		Title:       "按标识核对引用或读取笔记子树",
-		Description: "仅供内置项目模块核对可见性或读取六层目录，不含正文、标签和摘要",
+		Description: "仅供内置项目核对可见性、读取标题或六层目录，单篇 AI 正文另需显式用途及继承权限",
 		Effect:      "read",
 		Visibility:  "compiled_only",
 	},
@@ -146,6 +151,7 @@ func (m *Module) Manifest() module.Manifest {
 		Capabilities: notesCapabilitySpecs,
 		Slots:        notesSlots,
 		Consumes: []module.ConsumedCapability{
+			{ID: decisionTasksV1, Optional: true, Degradation: "保留决策中的任务标识，暂停核对和采纳带任务的决策"},
 			{ID: searchCapabilityID, Optional: true, Degradation: "工作台证据不可用，请明确改选笔记范围"},
 			{ID: capRSSHTMLToMarkdownV1, Optional: true, Degradation: "新建笔记传入 HTML 时降级为纯文本保留"},
 			{ID: capScheduleOccurrencesV1, Optional: true, Degradation: "笔记内嵌日程卡片不渲染日程列表"},

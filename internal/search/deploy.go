@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/tp-life/workbench/broker"
+
+	"dashbord/modules/hostkit/textkit"
 )
 
 // deploymentHit 是检索端的本地协议投影。实例没有连接地址，主机没有服务配置，两类结果均不接受凭据字段。
@@ -29,7 +31,7 @@ func deployProvider(b *broker.Broker) Provider {
 		// 仅限内置搜索发出本地调用，未安装或被禁用时聚合器仍可交付其他来源的结果。
 		fn: func(ctx context.Context, q SearchQuery) ([]SearchHit, error) {
 			limit := perModLimit(q)
-			if b == nil || limit < 1 || len(q.Tags) > 0 || !ModuleVisible(ctx, "deploy") {
+			if !broker.Available(b, "deploy.search.v1") || limit < 1 || len(q.Tags) > 0 || !ModuleVisible(ctx, "deploy") {
 				return nil, nil
 			}
 			raw, err := json.Marshal(map[string]any{"query": q.Term, "limit": limit, "for_ai": q.ForAI})
@@ -58,10 +60,10 @@ func deployProvider(b *broker.Broker) Provider {
 						hit.Address = ""
 					}
 					category, tab = "部署主机", "hosts"
-					sub = strings.Join(nonEmpty(hit.Group, hit.Address, hit.Status), " · ")
+					sub = strings.Join(textkit.Compact(hit.Group, hit.Address, hit.Status), " · ")
 				case "deployment":
 					category, tab = "部署实例", "deployments"
-					sub = strings.Join(nonEmpty(hit.Service, hit.Status), " · ")
+					sub = strings.Join(textkit.Compact(hit.Service, hit.Status), " · ")
 				default:
 					continue
 				}

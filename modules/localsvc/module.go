@@ -35,10 +35,11 @@ type Module struct {
 	providers  map[string]Provider
 	order      []string
 
-	mu       sync.RWMutex
-	snaps    map[string]*Snapshot
-	hist     map[string][]MetricPoint
-	hostInfo HostInfo
+	mu             sync.RWMutex
+	snaps          map[string]*Snapshot
+	hist           map[string][]MetricPoint
+	hostInfo       HostInfo
+	hostRefreshing atomic.Bool
 
 	sniff      sniffCache
 	aboutC     aboutCache
@@ -87,9 +88,11 @@ func (m *Module) Store() *Store { return m.st }
 // Migrations declares the SQLite schema for standalone workbench hosts.
 func (m *Module) Migrations() []module.Migration { return Migrations() }
 
+// newModule 接收 st（本机服务仓储）、dataDir（本机数据目录）和 r（可选执行器）。
+// 返回模块或进程管理器初始化错误。外部提供执行器时不再额外绑定设备认证。
 func newModule(st *Store, dataDir string, r Runner) (*Module, error) {
 	if r == nil {
-		r = newExecRunner(st.LocalSudoPassword)
+		r = newExecRunner(st.fillSudoInput)
 	}
 	m := &Module{
 		st:        st,
@@ -372,12 +375,30 @@ func (m *Module) host(ctx context.Context) HostInfo {
 	m.mu.RLock()
 	hi := m.hostInfo
 	m.mu.RUnlock()
-	if hi.SampledAt.IsZero() || time.Since(hi.SampledAt) > 15*time.Second {
-		hi = m.col.hostInfo(ctx)
-		m.mu.Lock()
-		m.hostInfo = hi
-		m.mu.Unlock()
+	if !hi.SampledAt.IsZero() {
+		age := time.Since(hi.SampledAt)
+		if age <= 15*time.Second {
+			return hi
+		}
+		if age <= 2*time.Minute {
+			if m.hostRefreshing.CompareAndSwap(false, true) {
+				go func() {
+					defer m.hostRefreshing.Store(false)
+					bgCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					fresh := m.col.hostInfo(bgCtx)
+					m.mu.Lock()
+					m.hostInfo = fresh
+					m.mu.Unlock()
+				}()
+			}
+			return hi
+		}
 	}
+	hi = m.col.hostInfo(ctx)
+	m.mu.Lock()
+	m.hostInfo = hi
+	m.mu.Unlock()
 	return hi
 }
 

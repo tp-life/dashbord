@@ -3,6 +3,7 @@ package projects
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,7 +23,11 @@ func submitBatch(t *testing.T, m *Module, body any) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r := chi.NewRouter()
 	m.Mount(r)
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/projects-hub/batch/v2", strings.NewReader(string(b))))
+	path := "/projects-hub/batch/v2"
+	if input, ok := body.(map[string]any); ok && input["action"] == "pull_behind" {
+		path = "/projects-hub/batch/pull"
+	}
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(b))))
 	return w
 }
 
@@ -162,19 +167,117 @@ func TestProjectBatchPull(t *testing.T) {
 	m := NewWithStore(st)
 	target := batchTarget{ID: p.ID, UpdatedAt: p.UpdatedAt, Branch: g.Branch, Head: g.HeadSHA, Upstream: g.Upstream, Behind: g.Behind}
 	body := map[string]any{"action": "pull_behind", "targets": []batchTarget{target}, "preview": true}
-	if w := submitBatch(t, m, body); w.Code != 200 || fixtureGit(t, dir, "rev-parse", "HEAD") != target.Head {
-		t.Fatal("预览失败或执行了拉取", w.Body.String())
+	preview := submitBatch(t, m, body)
+	var reply struct {
+		Results []batchItemResult `json:"results"`
 	}
+	if preview.Code != 200 || json.Unmarshal(preview.Body.Bytes(), &reply) != nil || len(reply.Results) != 1 || reply.Results[0].Pull == nil || reply.Results[0].Pull.To != next || fixtureGit(t, dir, "rev-parse", "HEAD") != target.Head {
+		t.Fatal("预览失败或执行了拉取", preview.Body.String())
+	}
+	body["preview"] = false
+	if w := submitBatch(t, m, body); !strings.Contains(w.Body.String(), `"outcome":"skipped"`) {
+		t.Fatal("未提供预览凭据仍执行", w.Body.String())
+	}
+	target.PullProof = reply.Results[0].Pull.Proof
+	body["targets"] = []batchTarget{target}
 	fixtureGit(t, dir, "switch", "-c", "elsewhere")
 	body["preview"] = false
-	if w := submitBatch(t, m, body); w.Code != 200 || !strings.Contains(w.Body.String(), errBatchChanged.Error()) || fixtureGit(t, dir, "rev-parse", "HEAD") != target.Head {
+	if w := submitBatch(t, m, body); w.Code != 200 || !strings.Contains(w.Body.String(), errBatchChanged.Error()) || !strings.Contains(w.Body.String(), `"outcome":"skipped"`) || fixtureGit(t, dir, "rev-parse", "HEAD") != target.Head {
 		t.Fatal("未拦截实际分支漂移", w.Body.String())
 	}
 	fixtureGit(t, dir, "switch", "main")
-	if w := submitBatch(t, m, body); w.Code != 200 || !strings.Contains(w.Body.String(), `"ok":true`) || fixtureGit(t, dir, "rev-parse", "HEAD") != next {
+	if w := submitBatch(t, m, body); w.Code != 200 || !strings.Contains(w.Body.String(), `"outcome":"success"`) || fixtureGit(t, dir, "rev-parse", "HEAD") != next {
 		t.Fatal("本地快进失败", w.Body.String())
 	}
 	if w := submitBatch(t, m, body); w.Code != http.StatusConflict {
 		t.Fatal("未拒绝重复提交", w.Body.String())
+	}
+}
+
+// TestBatchArchiveReceipt 接收 t（测试上下文），无返回值。范围漂移、待登记误报为未执行或重复补登记均导致失败。
+func TestBatchArchiveReceipt(t *testing.T) {
+	wb, st := openTestProjectsStore(t)
+	m := NewWithStore(st)
+	p, err := st.CreateProject(Project{Name: "批量归档回执"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 子项独立写入不要求修改父项目版本。用户确认时，旧的预览数量也必须参与检查。
+	target := map[string]any{"id": p.ID, "updated_at": p.UpdatedAt, "expected_tasks": 0, "expected_milestones": 0}
+	req := map[string]any{"action": "archive", "targets": []any{target}, "preview": true}
+	if w := submitBatch(t, m, req); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if _, err = st.CreateTask(Task{ProjectID: p.ID, Title: "预览后创建"}); err != nil {
+		t.Fatal(err)
+	}
+	req["preview"] = false
+	if w := submitBatch(t, m, req); w.Code != 409 {
+		t.Fatal("未拒绝旧影响数量", w.Body.String())
+	}
+	if got, err := st.GetProject(p.ID); err != nil || got.Archived {
+		t.Fatal("预览过期仍写入", err)
+	}
+	target["expected_tasks"] = 1
+	if err = wb.ClearOutbox(SyncModProjects); err != nil {
+		t.Fatal(err)
+	}
+	// 临时回调接收模块、类型、标识和墓碑标记，固定返回账本错误。项目写入已经提交，不能只靠客户端重试恢复。
+	wb.SetSyncHook(func(string, string, string, bool) error { return errors.New("内部账本故障") })
+	w := submitBatch(t, m, req)
+	wb.SetSyncHook(nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"outcome":"pending_sync"`) || strings.Contains(w.Body.String(), "内部账本故障") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if got, err := st.GetProject(p.ID); err != nil || !got.Archived {
+		t.Fatal("本机归档未提交", err)
+	}
+	if err = st.requireRemovalReceipts(); err == nil {
+		t.Fatal("未确认登记时不应导出")
+	}
+	for range 2 {
+		if err = NewStore(wb).recoverRecycles(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := wb.ListSyncOutbox(SyncModProjects)
+	if err != nil || len(rows) != 1 || rows[0].EntityID != p.ID || rows[0].Deleted {
+		t.Fatalf("补登记范围错误 %+v %v", rows, err)
+	}
+}
+
+// TestBatchPullUpstreamReplacement 接收 t（临时仓库与数据库上下文），无返回值。
+// 同一分支上游被替换为另一条同样领先一个提交的历史时，旧预览必须失效，禁止只靠落后数量核对。
+func TestBatchPullUpstreamReplacement(t *testing.T) {
+	dir := newFixtureRepo(t)
+	base := fixtureGit(t, dir, "rev-parse", "HEAD")
+	fixtureGit(t, dir, "switch", "-c", "topic")
+	fixtureGit(t, dir, "commit", "--allow-empty", "-m", "first")
+	fixtureGit(t, dir, "switch", "main")
+	fixtureGit(t, dir, "branch", "--set-upstream-to=topic", "main")
+	g, err := gitStatus(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "Upstream", LocalDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.SetProjectGit(p.ID, &g.GitSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	target := batchTarget{ID: p.ID, UpdatedAt: p.UpdatedAt, Branch: g.Branch, Head: g.HeadSHA, Upstream: g.Upstream, Behind: g.Behind}
+	preview, err := inspectPull(t.Context(), p, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.PullProof = preview.Proof
+	fixtureGit(t, dir, "switch", "topic")
+	fixtureGit(t, dir, "commit", "--amend", "--allow-empty", "-m", "second")
+	fixtureGit(t, dir, "switch", "main")
+	result := NewWithStore(st).batchPullOne(t.Context(), target, p.Name)
+	if result.Outcome != "skipped" || fixtureGit(t, dir, "rev-parse", "HEAD") != base {
+		t.Fatal("合入了未经批准的上游", result)
 	}
 }

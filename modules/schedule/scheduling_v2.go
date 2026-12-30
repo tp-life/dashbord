@@ -58,12 +58,19 @@ func (m *Module) handleListTimeBlocks(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"time_blocks": list})
 }
 
+// handleCreateTimeBlock 接收 w（响应流）与 r（新建时间块），无返回值。外部身份只能通过授权协议登记，禁止手工覆盖原块。
 func (m *Module) handleCreateTimeBlock(w http.ResponseWriter, r *http.Request) {
 	var in TimeBlock
 	if err := decodeBody(w, r, &in); err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if in.ExternalSource != "" || in.ExternalRef != "" {
+		httpx.WriteErr(w, http.StatusBadRequest, errors.New("外部任务请从来源模块安排"))
+		return
+	}
+	// 手工新建只能领取新身份，避免客户端指定已存在的标识而覆盖其他来源的块。
+	in.ID = ""
 	// 如果关联了待办且未填标题，自动沿用待办标题；绝不改写原待办的截止时间（Q7/Q10）。
 	if in.Title == "" && in.TodoID != "" {
 		if td, err := m.st.GetScheduleTodo(in.TodoID); err == nil {
@@ -83,6 +90,7 @@ func (m *Module) handleCreateTimeBlock(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, saved)
 }
 
+// handleUpdateTimeBlock 接收 w（响应流）与 r（时间块更新），无返回值。外部引用不可替换，时间调整冲突时保留原块。
 func (m *Module) handleUpdateTimeBlock(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	old, err := m.st.GetTimeBlock(id)
@@ -97,6 +105,20 @@ func (m *Module) handleUpdateTimeBlock(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.PlanDate == "" && !in.StartAt.IsZero() {
 		in.PlanDate = in.StartAt.In(m.effectivePlanningLocation()).Format("2006-01-02")
+	}
+	if in.ExternalSource != old.ExternalSource || in.ExternalRef != old.ExternalRef {
+		httpx.WriteErr(w, http.StatusConflict, errors.New("不能修改时间块来源"))
+		return
+	}
+	if old.ExternalSource != "" {
+		saved, err := m.updateReferenceBlock(r.Context(), *old, in)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusConflict, err)
+			return
+		}
+		m.changed("调整关联执行时间块")
+		httpx.WriteJSON(w, http.StatusOK, saved)
+		return
 	}
 	saved, err := m.st.UpdateTimeBlock(id, in)
 	if err != nil {
@@ -130,8 +152,8 @@ func (m *Module) handleSplitTimeBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		SplitAt       *time.Time `json:"split_at,omitempty"`
-		GapMinutes    int        `json:"gap_minutes,omitempty"`
+		SplitAt    *time.Time `json:"split_at,omitempty"`
+		GapMinutes int        `json:"gap_minutes,omitempty"`
 	}
 	_ = decodeBody(w, r, &in)
 	dur := blk.EndAt.Sub(blk.StartAt)
@@ -273,7 +295,61 @@ func (m *Module) handleMergeTimeBlocks(w http.ResponseWriter, r *http.Request) {
 
 // ---------------------------------------------------------------- Phase 4: Scheduling Engine (Availability, Plan Preview/Apply, Conflict Diff)
 
+// buildDayScheduleInputs 接收规划日期，返回日界、可用窗口、忙碌区间、已安排任务、策略或读取错误。
+// 保持原日计划按规划日期筛选时间块的语义。外部预约另用事务按实际重叠时间重新检查。
 func (m *Module) buildDayScheduleInputs(planDate string) (dayStart, dayEnd time.Time, windows, fixedBusy []domain.Interval, existingBlocks []domain.ExistingBlock, policy domain.SchedulePolicy, err error) {
+	dayStart, dayEnd, windows, policy, err = m.dayWindowPolicy(planDate)
+	if err != nil {
+		return
+	}
+	evs, lerr := m.st.ListScheduleEvents()
+	if lerr != nil {
+		err = fmt.Errorf("读取日程忙闲失败: %w", lerr)
+		return
+	}
+	fixedBusy = eventBusyIntervals(evs, dayStart, dayEnd)
+	// 3. 收集本日已有执行时间块。
+	blocks, berr := m.st.ListTimeBlocksByDate(planDate)
+	if berr != nil {
+		err = fmt.Errorf("读取执行时间块失败: %w", berr)
+		return
+	}
+	for _, b := range blocks {
+		if b.Status == "released" {
+			continue
+		}
+		existingBlocks = append(existingBlocks, domain.ExistingBlock{
+			ID: b.ID, TodoID: b.TodoID, Title: b.Title,
+			Start: b.StartAt, End: b.EndAt, Locked: b.Locked, ManagedMode: b.ManagedMode,
+		})
+	}
+
+	return
+}
+
+// eventBusyIntervals 接收日程列表与当地日界，返回当天实际忙碌区间，无错误。全天和重复事件与手动安排共用相同避让规则。
+func eventBusyIntervals(evs []ScheduleEvent, dayStart, dayEnd time.Time) (fixedBusy []domain.Interval) {
+	loc := dayStart.Location()
+	for i := range evs {
+		if !evs[i].IsBusy() {
+			continue
+		}
+		dur := evs[i].EndAt.Sub(evs[i].StartAt)
+		for _, st := range Overlapping(&evs[i], dayStart, dayEnd, loc) {
+			if evs[i].AllDay {
+				fixedBusy = append(fixedBusy, domain.Interval{Start: dayStart, End: dayEnd})
+			} else {
+				fixedBusy = append(fixedBusy, domain.Interval{Start: st, End: st.Add(dur)})
+			}
+		}
+	}
+
+	return
+}
+
+// dayWindowPolicy 接收日程所属日期，返回本地日界、工作窗口、排程策略或日期及设置错误。
+// 在占用时间块的写事务前读取宿主设置，避免单连接数据库内嵌套打开查询。
+func (m *Module) dayWindowPolicy(planDate string) (dayStart, dayEnd time.Time, windows []domain.Interval, policy domain.SchedulePolicy, err error) {
 	loc := m.effectivePlanningLocation()
 	dayStart, err = time.ParseInLocation("2006-01-02", planDate, loc)
 	if err != nil {
@@ -281,8 +357,14 @@ func (m *Module) buildDayScheduleInputs(planDate string) (dayStart, dayEnd time.
 	}
 	dayEnd = dayStart.AddDate(0, 0, 1)
 
-	scfg, _ := m.st.GetScheduleSettings()
-	pcfg, _ := m.st.GetPlannerSettings()
+	scfg, err := m.st.GetScheduleSettings()
+	if err != nil {
+		return
+	}
+	pcfg, err := m.st.GetPlannerSettings()
+	if err != nil {
+		return
+	}
 
 	// 1. 决定本日类型（单日覆盖 > 法定调休工作日 > 每周模板）。
 	isWork := IsWorkday(dayStart)
@@ -324,42 +406,6 @@ func (m *Module) buildDayScheduleInputs(planDate string) (dayStart, dayEnd time.
 				End:   dayStart.Add(time.Duration(w.EndMinute) * time.Minute),
 			})
 		}
-	}
-
-	// 2. 收集本日全部忙碌固定日程（A10 修复：即使关闭 AI 日程授权，本地排程仍避让全部忙碌日程！）。
-	evs, lerr := m.st.ListScheduleEvents()
-	if lerr != nil {
-		err = fmt.Errorf("读取日程忙闲失败: %w", lerr)
-		return
-	}
-	for i := range evs {
-		if !evs[i].IsBusy() {
-			continue
-		}
-		dur := evs[i].EndAt.Sub(evs[i].StartAt)
-		for _, st := range Overlapping(&evs[i], dayStart, dayEnd, loc) {
-			if evs[i].AllDay {
-				fixedBusy = append(fixedBusy, domain.Interval{Start: dayStart, End: dayEnd})
-			} else {
-				fixedBusy = append(fixedBusy, domain.Interval{Start: st, End: st.Add(dur)})
-			}
-		}
-	}
-
-	// 3. 收集本日已有执行时间块。
-	blocks, berr := m.st.ListTimeBlocksByDate(planDate)
-	if berr != nil {
-		err = fmt.Errorf("读取执行时间块失败: %w", berr)
-		return
-	}
-	for _, b := range blocks {
-		if b.Status == "released" {
-			continue
-		}
-		existingBlocks = append(existingBlocks, domain.ExistingBlock{
-			ID: b.ID, TodoID: b.TodoID, Title: b.Title,
-			Start: b.StartAt, End: b.EndAt, Locked: b.Locked, ManagedMode: b.ManagedMode,
-		})
 	}
 
 	utilPct, bufMin, maxBlk, minBlk, _, defEst, snapMin, _ := scfg.EffectiveSchedulePolicy(budgetMin)
@@ -628,11 +674,11 @@ type QuickParseResult struct {
 }
 
 var (
-	reQuickEstMin   = regexp.MustCompile(`预计\s*(\d+)\s*(小时|h|H|分钟|分|m|M)`)
-	reQuickDur      = regexp.MustCompile(`(\d+)\s*(小时|分钟)`)
-	reQuickTimeCN   = regexp.MustCompile(`(上午|早上|下午|晚上)?\s*([0-9一二三四五六七八九十两]{1,3})\s*(?:点|:|：)\s*(\d{1,2}|半)?`)
-	reQuickHashTag  = regexp.MustCompile(`#([^\s#]+)`)
-	reQuickRemindD  = regexp.MustCompile(`提前\s*(\d+)\s*(天|小时|分钟)提醒`)
+	reQuickEstMin  = regexp.MustCompile(`预计\s*(\d+)\s*(小时|h|H|分钟|分|m|M)`)
+	reQuickDur     = regexp.MustCompile(`(\d+)\s*(小时|分钟)`)
+	reQuickTimeCN  = regexp.MustCompile(`(上午|早上|下午|晚上)?\s*([0-9一二三四五六七八九十两]{1,3})\s*(?:点|:|：)\s*(\d{1,2}|半)?`)
+	reQuickHashTag = regexp.MustCompile(`#([^\s#]+)`)
+	reQuickRemindD = regexp.MustCompile(`提前\s*(\d+)\s*(天|小时|分钟)提醒`)
 )
 
 // ParseQuickEntry 执行确定性的本地快捷录入解析，确保自建清单上下文、优先级、估时、提醒与计划日/截止分离。

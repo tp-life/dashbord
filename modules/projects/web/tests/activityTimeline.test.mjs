@@ -1,0 +1,66 @@
+/** 多来源分页只用事件投影和不透明位置，独立于浏览器、持久存储及服务端。 */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { orderedActivity, timelinePage } from '../src/activityTimeline.ts'
+
+/** 接收 prefix（来源代号）与 start（纳秒偏移），返回按时间倒序的二十项及其模拟位置。无外部错误。 */
+function sample(prefix, start) {
+  const items = Array.from({ length: 20 }, (_, i) => ({
+    id: prefix + i, title: prefix, at: '2026-12-30T10:00:00.' + String(start - 2 * i).padStart(9, '0') + 'Z',
+  }))
+  return { items, after: items.map(item => 'after-' + item.id) }
+}
+
+/** 无参数及返回值。两来源在同一毫秒交错，若任一来源跨过尚未展示的行则断言失败。 */
+test('混合页只推进实际展示的来源前缀', () => {
+  const task = sample('T', 100)
+  const note = sample('N', 99)
+  const receipt = sample('R', 50)
+  const sources = ['task', 'note', 'receipt']
+  const first = timelinePage(sources, { task: '', note: '', receipt: '' }, { task, note, receipt })
+  assert.equal(first.rows.length, 20)
+  assert.deepEqual(first.next, { task: 'after-T9', note: 'after-N9', receipt: '' })
+  const second = timelinePage(sources, first.next, {
+    task: { items: task.items.slice(10) }, note: { items: note.items.slice(10) }, receipt,
+  })
+  assert.deepEqual(second.next, { receipt: '' })
+  assert.equal(new Set([...first.rows, ...second.rows].map(([key]) => key)).size, 40)
+  const third = timelinePage(sources, second.next, { receipt })
+  assert.equal(third.next, undefined)
+  assert.equal(third.rows[0][1].item.id, 'R0')
+})
+
+/** 无参数及返回值。迟到或失败的来源不得挤掉可用结果，缺失行游标时不得用整页末项冒充。 */
+test('未完成查询、失败来源和旧服务的位置分别处理', () => {
+  const sources = ['task', 'note']
+  const positions = { task: '', note: '' }
+  const task = { ...sample('T', 100), next: 'full' }
+  assert.equal(timelinePage(sources, positions, { task }).next, undefined)
+  const failed = timelinePage(sources, positions, { task, note: null })
+  assert.deepEqual(failed.failed, ['note'])
+  assert.deepEqual(failed.next, { task: 'full' })
+  const older = timelinePage(sources, positions, { task: { ...task, after: undefined }, note: sample('N', 99) })
+  assert.equal(older.unsupported, true)
+  assert.equal(older.next, undefined)
+})
+
+/** 无参数及返回值。重复通知只展示一次，同一提交在不同项目分别可见，同时刻的顺序遵从服务端。 */
+test('去重保留项目归属和稳定顺序', () => {
+  const item = sample('A', 100).items[0]
+  const other = { ...item, project: 'second' }
+  const result = orderedActivity(['commit'], { commit: { items: [other, other, item] } })
+  assert.deepEqual(result.map(([, entry]) => entry.item), [other, item])
+})
+
+
+/** 无参数、无返回值。同一任务的多个关联独立出现，重复的同一条关联不应重复占用时间线位置。 */
+test('研发时间线按来源和事件身份去重', () => {
+  const item = { project: 'p', task: 't', title: '确认', at: '2026-12-30T10:00:00Z' }
+  const branch = { ...item, id: 't:branch:' + 'a'.repeat(64) }
+  const run = { ...item, id: 't:ci:' + 'b'.repeat(64) }
+  const review = { ...item, id: 't:review:' + 'c'.repeat(64) }
+  const rows = orderedActivity(['development', 'review'], {
+    development: { items: [branch, run, branch] }, review: { items: [review] },
+  })
+  assert.deepEqual(rows.map(([, selection]) => selection.item.id), [branch.id, run.id, review.id])
+})

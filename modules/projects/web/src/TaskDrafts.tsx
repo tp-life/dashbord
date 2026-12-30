@@ -1,7 +1,8 @@
 /** 项目页集中管理资料与计划草稿。重新联网只检查身份，只有用户主动提交才发送计划正文。 */
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { authLostEvent } from '@workbench/shell'
-import { planApi, projectsApi, PRIORITY_LABEL, STATUS_LABEL, type HubProject, type Milestone, type MilestoneInput, type Task, type TaskInput } from './api'
+import { planApi, projectsApi, PRIORITY_LABEL, STATUS_LABEL, type HubProject, type Iteration, type IterationInput, type Requirement, type RequirementInput, type ProjectSummary, type Milestone, type MilestoneInput, type Task, type TaskInput } from './api'
+import { taskTypeLabel } from './taskTypes'
 import { operationId } from './taskRequests'
 import type { TaskPosition } from './taskPosition'
 import { api, Dialog, Notice, useShell } from './runtime'
@@ -22,7 +23,7 @@ type SubmitMilestone = (project: string, input: MilestoneInput, operation: strin
 const onlineMilestone: SubmitMilestone = (project, input, operation, original) => original
   ? planApi.updateMilestone(original, input)
   : planApi.createMilestone(project, input, operation)
-type SubmitPosition = (project: string, position: TaskPosition, card: Task, anchor?: Task) => Promise<void>
+type SubmitPosition = (project: string, position: TaskPosition, card: Task, anchor?: Task, labels?: { from_name: string; to_name: string }) => Promise<void>
 
 /** 接收项目与原位置请求，返回在线更新的完成状态。未装配草稿的页面仍由看板处理冲突及断线。 */
 const onlinePosition: SubmitPosition = async (project, position) => { await planApi.positionTask(project, position) }
@@ -33,10 +34,11 @@ const onlineProfile: SubmitProfile = async (original, values) => {
   const patch = projectPatch(original, values)
   return Object.keys(patch).length ? projectsApi.meta(original.id, patch) : original
 }
+type SubmitRequirement = (project: string, input: RequirementInput, operation: string, original?: Requirement) => Promise<Requirement>
 export const PlanSubmission = createContext<{
-  submit: SubmitMilestone; pending: MilestoneDraft[]; move: SubmitPosition; profile: SubmitProfile
+  iteration: typeof planApi.saveIteration; requirement: SubmitRequirement; submit: SubmitMilestone; pending: MilestoneDraft[]; move: SubmitPosition; profile: SubmitProfile
 }>({
-  submit: onlineMilestone, pending: [], move: onlinePosition, profile: onlineProfile,
+  iteration: planApi.saveIteration, requirement: planApi.saveRequirement, submit: onlineMilestone, pending: [], move: onlinePosition, profile: onlineProfile,
 })
 
 /** 接收项目标识、任务输入、操作号与可选原任务，返回在线保存结果。未装配草稿服务的宿主保留原来的失败处理。 */
@@ -65,9 +67,11 @@ function message(err: unknown, fallback: string) {
 }
 
 /** 接收 projects（当前项目列表或尚未加载）和 reload（资料确认后的重读回调），返回项目内的提交函数及草稿提示。鉴权失败立即隐藏密文内容。 */
-export function useTaskDrafts(projects: HubProject[] | null, reload: () => Promise<void>) {
+export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => Promise<void>) {
   const { notify, confirm } = useShell()
   const access = useRef<DraftAccess | null>(null)
+  // 导航只取得已核对的工作台身份摘要。草稿密钥和加密能力始终留在本组件内。
+  const [workspaceScope, setWorkspaceScope] = useState<string | null>(null)
   const locked = useRef(false)
   const initializing = useRef<Promise<void> | null>(null)
   const session = useRef(0)
@@ -99,6 +103,7 @@ export function useTaskDrafts(projects: HubProject[] | null, reload: () => Promi
     session.current++
     scan.current++
     locked.current = true
+    setWorkspaceScope('')
     access.current = null
     setEntries([])
     setOpen(false)
@@ -124,6 +129,7 @@ export function useTaskDrafts(projects: HubProject[] | null, reload: () => Promi
         const next = access.current ?? await draftAccess(reply)
         if (seq !== session.current) return
         access.current = next
+        setWorkspaceScope(next.scope)
         await refresh()
       } catch (err) {
         if (seq !== session.current) return
@@ -175,7 +181,7 @@ export function useTaskDrafts(projects: HubProject[] | null, reload: () => Promi
   }, [lock, refresh])
 
   /** 接收 current（授权身份）、draft（固定操作）及 prior（手动续办快照），返回已核对的项目计划记录。失败保留原始密文。 */
-  async function send(current: DraftAccess, draft: PlanDraft, prior?: DraftEntry): Promise<Task | Milestone | PositionReply | ProjectReply> {
+  async function send(current: DraftAccess, draft: PlanDraft, prior?: DraftEntry): Promise<Task | Milestone | Requirement | Iteration | PositionReply | ProjectReply> {
     const op = draft.operation_id
     if (sending.current.has(op)) throw new Error('本次提交尚未结束')
     sending.current.add(op)
@@ -207,13 +213,28 @@ export function useTaskDrafts(projects: HubProject[] | null, reload: () => Promi
       const body = 'patch' in draft ? projectBody(draft) : 'position' in draft ? positionBody(draft) : draft
       const options = { method: 'POST', body: JSON.stringify(body), timeoutMs: 15000 }
       type Receipt = { scope: string; operation_id: string }
-      let saved: Task | Milestone | PositionReply | ProjectReply
+      let saved: Task | Milestone | Requirement | Iteration | PositionReply | ProjectReply
       if ('patch' in draft) {
         saved = confirmedProject(draft, await api<ProjectReply>(root + '/projects', options))
       } else if ('position' in draft) {
         saved = confirmedPosition(draft, await api<PositionReply>(root + '/positions', options))
       } else if ('task_id' in draft) {
         saved = confirmedTask(draft, await api<Receipt & { task: Task }>(root + '/tasks', options))
+      } else if ('iteration_id' in draft) {
+        const reply = await api<Receipt & { iteration: Iteration }>(root + '/iterations', options)
+        const item = reply.iteration
+        if (reply.scope !== draft.scope || reply.operation_id !== draft.operation_id || !item?.id ||
+            item.project_id !== draft.project_id || (draft.iteration_id && item.id !== draft.iteration_id) ||
+            item.title !== draft.input.title.trim() || item.start !== draft.input.start || item.cadence !== draft.input.cadence ||
+            (item.cadence === 'custom' && item.end !== draft.input.end)) throw new Error('无法核对迭代回执')
+        saved = item
+      } else if ('requirement_id' in draft) {
+        const reply = await api<Receipt & { requirement: Requirement }>(root + '/requirements', options)
+        // 工作区、操作和原目标均须匹配，错误回执不能触发本机草稿删除。
+        if (reply.scope !== draft.scope || reply.operation_id !== draft.operation_id ||
+            !reply.requirement?.id || reply.requirement.project_id !== draft.project_id ||
+            (draft.requirement_id && reply.requirement.id !== draft.requirement_id)) throw new Error('无法核对需求回执')
+        saved = reply.requirement
       } else {
         saved = confirmedMilestone(draft, await api<Receipt & { milestone: Milestone }>(root + '/milestones', options))
       }
@@ -251,6 +272,36 @@ export function useTaskDrafts(projects: HubProject[] | null, reload: () => Promi
     return saved
   }
 
+  /** 接收项目、迭代输入、操作号和原记录，返回确认记录。只在用户提交时入库，失败保留加密草稿。 */
+  const iteration = async (project: string, input: IterationInput, operation: string, original?: Iteration): Promise<Iteration> => {
+    if (!access.current && initializing.current) await initializing.current
+    if (locked.current) throw new Error('工作区已锁定，请刷新')
+    if (!project || (original && (!original.updated_at || original.project_id !== project))) throw new Error('请重新读取原迭代')
+    const current = access.current
+    if (!current) return planApi.saveIteration(project, input, operation, original)
+    const saved = await send(current, {
+      scope: current.scope, operation_id: operation, project_id: project, iteration_id: original?.id ?? '',
+      expected_updated_at: original?.updated_at ?? null, input,
+    })
+    if (!('cadence' in saved)) throw new Error('迭代回执类型不符')
+    return saved
+  }
+
+  /** 接收项目、需求输入、操作号和可选原记录，返回已确认的需求。断线或冲突时保留本机密文等待手动续办。 */
+  const requirement: SubmitRequirement = async (project, input, operation, original) => {
+    if (!access.current && initializing.current) await initializing.current
+    if (locked.current) throw new Error('工作区已锁定，请刷新')
+    if (!project || (original && (!original.updated_at || original.project_id !== project))) throw new Error('请重新读取原需求')
+    const current = access.current
+    if (!current) return planApi.saveRequirement(project, input, operation, original)
+    const saved = await send(current, {
+      scope: current.scope, operation_id: operation, project_id: project, requirement_id: original?.id ?? '',
+      expected_updated_at: original?.updated_at ?? null, input,
+    })
+    if (!('task_links' in saved)) throw new Error('需求回执类型不符')
+    return saved
+  }
+
   /** 接收项目、里程碑输入、操作号与可选原版本，返回保存结果或身份、归属、版本错误。 */
   const submitMilestone: SubmitMilestone = async (project, input, operation, original) => {
     if (!access.current && initializing.current) await initializing.current
@@ -267,7 +318,7 @@ export function useTaskDrafts(projects: HubProject[] | null, reload: () => Promi
   }
 
   /** 接收项目标识、位置意图、移动卡片及可选锚点，返回提交 Promise。失败留在本机，不重新计算落点。 */
-  const move: SubmitPosition = async (project, position, card, anchor) => {
+  const move: SubmitPosition = async (project, position, card, anchor, labels) => {
     if (!access.current && initializing.current) await initializing.current
     if (locked.current) throw new Error('工作区已锁定，请刷新')
     if (card.project_id !== project || card.id !== position.id || anchor?.id !== position.anchor_id ||
@@ -276,7 +327,7 @@ export function useTaskDrafts(projects: HubProject[] | null, reload: () => Promi
     if (!current) return onlinePosition(project, position, card, anchor)
     await send(current, {
       scope: current.scope, project_id: project, operation_id: operationId(), position,
-      input: { title: card.title, number: card.number, anchor_number: anchor?.number },
+      input: { ...labels, title: card.title, number: card.number, anchor_number: anchor?.number },
     })
   }
 
@@ -314,6 +365,8 @@ export function useTaskDrafts(projects: HubProject[] | null, reload: () => Promi
       }
       window.dispatchEvent(new Event(confirmedEvent))
       if ('changed' in saved) notify(`看板位置已确认，涉及 ${saved.changed} 条任务`)
+      else if ('cadence' in saved) notify('迭代「' + saved.title + '」已确认')
+      else if ('task_links' in saved) notify('需求「' + saved.title + '」已确认')
       else notify('number' in saved ? `任务 #${saved.number} 已确认` : `里程碑「${saved.title}」已确认`)
     } catch (err) {
       if (current === access.current) setError(message(err, '提交未确认，草稿已保留'))
@@ -363,7 +416,7 @@ export function useTaskDrafts(projects: HubProject[] | null, reload: () => Promi
           const parent = entries.find(row => dependsOn(d, row.draft))
           const children = isNewMilestone(d) ? entries.filter(row => dependsOn(row.draft, d)).length : 0
           const action = 'patch' in d ? '修改项目资料' : 'position' in d ? `移动任务 #${d.input.number}` : 'task_id' in d
-            ? (d.task_id ? '修改任务' : '新建任务') : (d.milestone_id ? '修改里程碑' : '新建里程碑')
+            ? (d.task_id ? '修改任务' : '新建任务') : 'iteration_id' in d ? (d.iteration_id ? '修改迭代' : '新建迭代') : 'requirement_id' in d ? (d.requirement_id ? '修改需求' : '新建需求') : (d.milestone_id ? '修改里程碑' : '新建里程碑')
           const project = projects?.find(p => p.id === d.project_id)
           return <article className="ui-card space-y-2 p-3 text-[13px]" key={d.operation_id}>
             <div className="text-muted">{project?.name || '原项目暂不可用'} · {action} · {new Date(entry.savedAt).toLocaleString()}</div>
@@ -381,11 +434,24 @@ export function useTaskDrafts(projects: HubProject[] | null, reload: () => Promi
     </Dialog>}
   </>
   const pending = entries.map(row => row.draft).filter(isNewMilestone)
-  return { submit, inbox, plan: { submit: submitMilestone, pending, move, profile } }
+  return { submit, inbox, workspaceScope, plan: { iteration, requirement, submit: submitMilestone, pending, move, profile } }
 }
 
 /** 接收 draft（本机草稿），返回该操作的核对信息，无异常。移动仅展示当时的任务编号与相对位置。 */
 function DraftDetails({ draft }: { draft: PlanDraft }) {
+  if ('iteration_id' in draft) {
+    const input = draft.input
+    const names = { week: '单周', fortnight: '双周', month: '月度', custom: '自定义' }
+    return <p className="text-muted">{names[input.cadence]} · {input.start} 起{input.cadence === 'custom' && ' 至 ' + input.end}</p>
+  }
+  if ('requirement_id' in draft) {
+    const { background, proposal, criteria, conclusion, task_ids } = draft.input
+    return <div className="space-y-1 whitespace-pre-wrap break-words text-muted">
+      <p>背景 · {background || '未填写'}</p><p>方案或资料 · {proposal || '未填写'}</p>
+      <p>验收条件 · {criteria || '未填写'}</p><p>验收结论 · {conclusion || '未填写'}</p>
+      <p>关联任务 · {task_ids.join('、') || '无'}</p>
+    </div>
+  }
   if ('patch' in draft) {
     const p = draft.patch
     return <div className="space-y-1 break-words text-muted">
@@ -402,12 +468,26 @@ function DraftDetails({ draft }: { draft: PlanDraft }) {
   if ('position' in draft) {
     const { from, to, after } = draft.position
     const anchor = draft.input.anchor_number
-    return <p className="text-muted">{STATUS_LABEL[from]} → {STATUS_LABEL[to]} · {anchor
-      ? `任务 #${anchor} ${after ? '之后' : '之前'}` : '列尾'}</p>
+    return <p className="text-muted">{draft.input.from_name || STATUS_LABEL[from]} → {draft.input.to_name || STATUS_LABEL[to]} · {anchor
+      ? `任务 #${anchor} ${after ? '之后' : '之前'}` : '列尾'}{draft.position.override_reason && ' · 越过原因 ' + draft.position.override_reason}</p>
   }
-  const state = 'task_id' in draft ? `${STATUS_LABEL[draft.input.status]} · ${PRIORITY_LABEL[draft.input.priority]}`
-    : (draft.input.done ? '已完成' : '未完成')
+  const state = 'task_id' in draft ? `${draft.task_id && !draft.input.task_type ? '保留原类型' : taskTypeLabel(draft.input.task_type)} · ${draft.input.end_reason ? '已取消' : STATUS_LABEL[draft.input.status]} · ${PRIORITY_LABEL[draft.input.priority]}`
+    : (draft.input.done ? '已验收' : '待验收') + (draft.input.weight !== undefined ? ' · 权重 ' + draft.input.weight : '')
   return <>
+    {'task_id' in draft && draft.input.iteration_id !== undefined && <p className="break-words text-muted">迭代 · {draft.input.iteration_id || '待规划'}</p>}
+    {'task_id' in draft && draft.input.dependency_edit && <p className="break-words text-muted">
+      前置任务 · {draft.input.dependency_edit.task_ids.join('、') || '无'}
+      {draft.input.dependency_edit.blocked && ' · 阻塞'}{draft.input.dependency_edit.waiting && ' · 等待'}
+      {draft.input.dependency_edit.override_reason && ' · 越过原因 ' + draft.input.dependency_edit.override_reason}
+    </p>}
+    {'task_id' in draft && draft.input.development_edit !== undefined && <p className="break-all text-muted">研发关联 · {draft.input.development_edit.join('、') || '全部解除'}</p>}
+    {'task_id' in draft && draft.input.work && <div className="space-y-1 break-words text-muted">
+      {draft.input.work.timing && <p>排程 · {draft.input.work.timing.minutes || '未估算'} 分钟 · 最早开始 {draft.input.work.timing.earliest ? new Date(draft.input.work.timing.earliest).toLocaleString() : '不限'}</p>}
+      <p>父任务 · {draft.input.work.parent_task_id || '无'} · {draft.input.work.estimate || '未估算'}{draft.input.work.estimate ? ' 点' : ''}</p>
+      <p>验收结果 · {draft.input.work.acceptance || '未填写'}</p>
+      {Object.entries(draft.input.work.checklist ?? {}).map(([id, item]) => !item.deleted && <p key={id}>{item.done ? '已勾选' : '未勾选'} · {item.text}</p>)}
+      {!!draft.input.confirm_unfinished?.length && <p>已确认例外 · {draft.input.confirm_unfinished.map(item => item.text).join('、')}</p>}
+    </div>}
     {draft.input.description && <p className="whitespace-pre-wrap break-words">{draft.input.description}</p>}
     <div className="text-muted">{state} · {draft.input.due_at ? new Date(draft.input.due_at).toLocaleString() : '无截止日期'}</div>
   </>

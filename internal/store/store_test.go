@@ -1,3 +1,4 @@
+// 宿主数据库与业务模块的启动顺序、历史配置及持久化往返场景。
 package store_test
 
 import (
@@ -6,10 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/crypto"
 
 	"dashbord/internal/store"
 	deploymodel "dashbord/modules/deploy/model"
+	deploystore "dashbord/modules/deploy/store"
 	modprojects "dashbord/modules/projects"
 )
 
@@ -25,6 +28,16 @@ func migrateTestProjects(t *testing.T, st *store.Store) {
 	if err := wb.MigrateModule("projects", (&modprojects.Module{}).Migrations()); err != nil {
 		t.Fatal(err)
 	}
+	// 模拟项目注册的密文升级。只在所有者启动后执行，不能依靠宿主建库隐式处理。
+	if err := modprojects.RepairLegacyConfig(wb.DB(), wb.Cipher()); err != nil {
+		t.Fatal(err)
+	}
+	// 只有明确装配项目的夹具才能解析发布配置。使用同一只读能力核对调用者，不在宿主伪造投影。
+	b := broker.New(nil, nil)
+	if err := st.ProjectsStore().ProvideDeploymentReader(b); err != nil {
+		t.Fatal(err)
+	}
+	st.SetModuleBroker(b)
 }
 
 // TestStoreCRUDAndRebootDetection 接收 t（*testing.T）核对主机持久化与重启识别，无返回值，数据异常则失败。
@@ -41,8 +54,19 @@ func TestStoreCRUDAndRebootDetection(t *testing.T) {
 	defer st.Close()
 	migrateTestProjects(t, st)
 
-	// Builtin init scripts seeded
-	scripts, err := st.DeployStore().ListInitScripts()
+	// 仅注册项目时旧表仍在，不能因此写入机器脚本。单次只读查询不需要锁或事务。
+	ds := st.DeployStore()
+	if scripts, err := ds.ListInitScripts(); err != nil || len(scripts) != 0 {
+		t.Fatalf("部署注册前出现内置脚本或读取失败 %v", err)
+	}
+	// 模拟部署注册的迁移和初始化顺序。每一步都由所有者控制事务，启动期间没有并发请求。
+	if err := ds.WB().MigrateModule("deploy", deploystore.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ds.PrepareDeploymentData(); err != nil {
+		t.Fatal(err)
+	}
+	scripts, err := ds.ListInitScripts()
 	if err != nil || len(scripts) < 5 {
 		t.Fatalf("expected >=5 builtin init scripts, got %d (err=%v)", len(scripts), err)
 	}
@@ -123,7 +147,11 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 	defer st.Close()
 	migrateTestProjects(t, st)
 
-	// Create 2-hop jump chain: bastion -> mid -> private
+	// 多实例写入依赖部署的待登记表，临时宿主需在写入前完成所有者迁移。
+	if err := st.DeployStore().WB().MigrateModule("deploy", deploystore.Migrations()); err != nil {
+		t.Fatal(err)
+	}
+	// 两级跳板依次创建，下面检查链路中的失效引用和环。
 	bastion, err := st.DeployStore().CreateHost(deploymodel.HostInput{
 		Name: "Bastion", Host: "1.2.3.4", Port: 22, Username: "ubuntu", AuthType: "password", Password: "p1",
 	})
@@ -242,6 +270,8 @@ func TestJumpHostChainValidationAndMultiInstance(t *testing.T) {
 	}
 }
 
+// TestProjectEnvVarsSurviveRestartAndRecoverLegacyEncryption 接收 t（*testing.T），无返回值。
+// 检查项目注册后能读取历次重启的环境配置，修复失败、密文叠加或意外出站均终止测试。
 func TestProjectEnvVarsSurviveRestartAndRecoverLegacyEncryption(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "test.db")
@@ -277,12 +307,13 @@ func TestProjectEnvVarsSurviveRestartAndRecoverLegacyEncryption(t *testing.T) {
 	}
 	_ = st.Close()
 
-	// 1. Reopen multiple times (simulating recompiling/restarting dashbord): env vars must stay intact.
+	// 重复装配项目时，已经规范化的配置不得被二次加密。
 	for i := 0; i < 2; i++ {
 		st, err = store.Open(dbPath, cipher)
 		if err != nil {
 			t.Fatalf("store.Open restart %d: %v", i+1, err)
 		}
+		migrateTestProjects(t, st)
 		got, err := st.ProjectsStore().GetProject(p.ID)
 		if err != nil {
 			t.Fatalf("GetProject restart %d: %v", i+1, err)
@@ -297,9 +328,7 @@ func TestProjectEnvVarsSurviveRestartAndRecoverLegacyEncryption(t *testing.T) {
 		_ = st.Close()
 	}
 
-	// 2. Simulate pre-fix bug states in SQLite:
-	//    - pLegacy: "enc:<ct>" written by modules/projects before aligning on "enc:v1:"
-	//    - pDouble: "enc:v1:<ct2>" wrapping "enc:<ct1>" produced by migrateEncryptSensitiveColumns on a prior restart
+	// 在隔离的单连接库注入历史前缀和双层密文。两条样本彼此独立，不需要额外的跨行事务。
 	st, err = store.Open(dbPath, cipher)
 	if err != nil {
 		t.Fatal(err)
@@ -339,12 +368,17 @@ func TestProjectEnvVarsSurviveRestartAndRecoverLegacyEncryption(t *testing.T) {
 	_ = st.ClearOutbox("projects")
 	_ = st.Close()
 
-	// Reopen: migrateEncryptSensitiveColumns must repair both rows in-place to single-layer "enc:v1:" without emitting outbox.
+	// 宿主打开后仍保留旧值。只有装配项目才会修复，修复不能生成出站登记。
 	st, err = store.Open(dbPath, cipher)
 	if err != nil {
 		t.Fatalf("store.Open repair: %v", err)
 	}
 	defer st.Close()
+	var before string
+	if err := st.ProjectsStore().DB().QueryRow(`SELECT default_env_vars_json FROM projects_items WHERE id=?`, pLegacy.ID).Scan(&before); err != nil || before != "enc:"+envCT {
+		t.Fatalf("项目注册前历史密文发生变化或读取异常 %v", err)
+	}
+	migrateTestProjects(t, st)
 
 	for _, tc := range []struct {
 		label string
@@ -364,7 +398,7 @@ func TestProjectEnvVarsSurviveRestartAndRecoverLegacyEncryption(t *testing.T) {
 		if err != nil || len(gotScripts) != 1 || len(gotScripts[0].Env) != 1 || gotScripts[0].Env[0].Value != "run-val" {
 			t.Fatalf("%s failed to recover scripts: %+v (err=%v)", tc.label, gotScripts, err)
 		}
-		// Verify DB column is now canonical single-layer "enc:v1:" (decrypting once yields JSON directly).
+		// 单键查询核对底层存储格式，避免兼容读取掩盖重复加密。
 		var rawEnv, rawScripts string
 		if err := st.ProjectsStore().DB().QueryRow(`SELECT default_env_vars_json, scripts_json FROM projects_items WHERE id=?`, tc.id).Scan(&rawEnv, &rawScripts); err != nil {
 			t.Fatal(err)

@@ -46,7 +46,7 @@ func TestProjectMCPDisclosure(t *testing.T) {
 	}
 	b := broker.New(nil, nil, nil)
 	notes.NewWithStore(ns, dir).RegisterCapabilities(b)
-	search.New(search.DefaultProviders(st, nil, b)...).RegisterCapabilities(b)
+	search.New(search.DefaultProviders(nil, nil, b)...).RegisterCapabilities(b)
 	graph := refs.New(st, nil)
 	graph.RegisterCapabilities(b)
 	projects.NewWithStore(ps).RegisterCapabilities(b)

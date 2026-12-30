@@ -62,19 +62,23 @@ type SharedPathRule struct {
 
 // Artifact 已经归档的产物，项目标识只作关联。
 type Artifact struct {
-	ID         string            `json:"id"`
-	ProjectID  string            `json:"project_id"`
-	Version    string            `json:"version"`
-	Arch       string            `json:"arch"`
-	SourceType string            `json:"source_type"`
-	FilePath   string            `json:"file_path"`
-	SizeBytes  int64             `json:"size_bytes"`
-	SHA256     string            `json:"sha256"`
-	Manifest   map[string]string `json:"manifest"`
-	GitCommit  string            `json:"git_commit"`
-	Notes      string            `json:"notes"`
-	Pinned     bool              `json:"pinned"`
-	CreatedAt  time.Time         `json:"created_at"`
+	// 构建摘要随本机文件记录保留。保护原因与引用数每次查询时重算，不能作为删除授权。
+	BuildDigest string            `json:"build_digest,omitempty"`
+	Protection  string            `json:"protection,omitempty"`
+	References  int               `json:"references"`
+	ID          string            `json:"id"`
+	ProjectID   string            `json:"project_id"`
+	Version     string            `json:"version"`
+	Arch        string            `json:"arch"`
+	SourceType  string            `json:"source_type"`
+	FilePath    string            `json:"file_path"`
+	SizeBytes   int64             `json:"size_bytes"`
+	SHA256      string            `json:"sha256"`
+	Manifest    map[string]string `json:"manifest"`
+	GitCommit   string            `json:"git_commit"`
+	Notes       string            `json:"notes"`
+	Pinned      bool              `json:"pinned"`
+	CreatedAt   time.Time         `json:"created_at"`
 }
 
 // ConfigFile 实例共享目录下的配置文件，内容按凭据处理。
@@ -122,13 +126,21 @@ type CaddyConfig struct {
 
 // Deployment 部署实例聚合，关联项目与主机的展示字段不参与同步。
 type Deployment struct {
-	ID                 string           `json:"id"`
-	ProjectID          string           `json:"project_id"`
-	HostID             string           `json:"host_id"`
-	InstanceName       string           `json:"instance_name"`
-	ProjectName        string           `json:"project_name,omitempty"`
-	ProjectSlug        string           `json:"project_slug,omitempty"`
-	ProjectServiceType string           `json:"project_service_type,omitempty"`
+	// SyncPending 由本机仓储读取时计算，客户端提交的值没有写入权限，也不会进入同步正文。
+	SyncPending  bool   `json:"sync_pending,omitempty"`
+	ID           string `json:"id"`
+	ProjectID    string `json:"project_id"`
+	HostID       string `json:"host_id"`
+	InstanceName string `json:"instance_name"`
+	// 环境的名称和风险经部署仓储解析，仅标识随远端实例同步。缺失或不可用时均需人工确认。
+	EnvironmentID      string `json:"environment_id,omitempty"`
+	EnvironmentName    string `json:"environment_name,omitempty"`
+	EnvironmentRisk    string `json:"environment_risk,omitempty"`
+	ProjectName        string `json:"project_name,omitempty"`
+	ProjectSlug        string `json:"project_slug,omitempty"`
+	ProjectServiceType string `json:"project_service_type,omitempty"`
+	// HostMissing 只描述当前主机目录中的解析结果，不能随项目同步或覆盖历史发布状态。
+	HostMissing        bool             `json:"host_missing,omitempty"`
 	HostName           string           `json:"host_name,omitempty"`
 	HostAddress        string           `json:"host_address,omitempty"`
 	HostStatus         string           `json:"host_status,omitempty"`
@@ -154,12 +166,14 @@ type Deployment struct {
 	CaddyEnabled       bool             `json:"caddy_enabled"`
 	CaddyConfig        CaddyConfig      `json:"caddy_config"`
 	LocalServiceID     string           `json:"local_service_id,omitempty"`
-	CurrentRelease     string           `json:"current_release"`
-	RuntimeStatus      string           `json:"runtime_status"`
-	LastStatusMsg      string           `json:"last_status_msg"`
-	LastDeployedAt     *time.Time       `json:"last_deployed_at"`
-	CreatedAt          time.Time        `json:"created_at"`
-	UpdatedAt          time.Time        `json:"updated_at"`
+	// 当前确认版本只共享内容标识，异机不能借此推断本地存在文件或获得执行权。
+	CurrentArtifactSHA256 string     `json:"current_artifact_sha256,omitempty"`
+	CurrentRelease        string     `json:"current_release"`
+	RuntimeStatus         string     `json:"runtime_status"`
+	LastStatusMsg         string     `json:"last_status_msg"`
+	LastDeployedAt        *time.Time `json:"last_deployed_at"`
+	CreatedAt             time.Time  `json:"created_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
 }
 
 // cleanRelativeSharedPath 将 raw（路径字符串）清理成共享相对路径，返回结果和是否可用。拒绝目录穿越及部署保留文件。

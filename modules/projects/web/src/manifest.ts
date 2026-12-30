@@ -25,6 +25,7 @@ export const projectsManifest: ModuleFrontendManifest = {
     { id: 'projects.plan.sections', kind: 'panel', title: '项目计划附加区', description: '项目计划看板下方由其他模块提供的区块（关联的个人待办等）' },
   ],
   consumes: [
+    { id: 'codelab.open_project_file.v1', optional: true, layer: 'frontend', degradation: '保留提交文件浏览、历史、行来源与编辑器定位' },
     { id: 'notes.create.v1', optional: true, layer: 'backend', degradation: '禁用在项目详情页一键新建关联笔记' },
     { id: 'notes.append.v1', optional: true, layer: 'backend', degradation: '禁用向项目关联笔记追加内容' },
     { id: 'notes.search.v1', optional: true, layer: 'backend', degradation: '项目关联笔记选择器不可用' },

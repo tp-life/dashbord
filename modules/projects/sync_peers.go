@@ -86,7 +86,7 @@ func (a *registeredProjectsAdapter) receiptBody(ctx context.Context, records []s
 	owners := map[[2]string]string{}
 	for _, r := range records {
 		switch r.EntityType {
-		case "group", "project", "task", "milestone", "release_plan":
+		case "group", "project", "task", "iteration", "requirement", "milestone", "release_plan", "run_profile", "workflow":
 		default:
 			continue
 		}

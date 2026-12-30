@@ -99,51 +99,62 @@ type NoteBody struct {
 	Content string `json:"content"`
 }
 
-// CreateReq is CreateV1's request.
+// CreateReq 描述创建请求。要求核对时必须给出固定标识，且不允许覆盖已有内容。
 type CreateReq struct {
-	ID        string `json:"id,omitempty"`
-	ParentID  string `json:"parent_id,omitempty"`
-	Title     string `json:"title"`
-	Markdown  string `json:"markdown,omitempty"`
-	HTML      string `json:"html,omitempty"`
-	SourceURL string `json:"source_url,omitempty"`
-	Overwrite bool   `json:"overwrite,omitempty"`
-	Source    string `json:"source,omitempty"`
+	VerifyCreate bool   `json:"verify_create,omitempty"`
+	ID           string `json:"id,omitempty"`
+	ParentID     string `json:"parent_id,omitempty"`
+	Title        string `json:"title"`
+	Markdown     string `json:"markdown,omitempty"`
+	HTML         string `json:"html,omitempty"`
+	SourceURL    string `json:"source_url,omitempty"`
+	Overwrite    bool   `json:"overwrite,omitempty"`
+	Source       string `json:"source,omitempty"`
 	// Icon is a new note's icon (an emoji); an overwrite keeps the existing one.
 	Icon string `json:"icon,omitempty"`
 }
 
 // Note is a note as CreateV1 returns it (the notes module's full note JSON).
 type Note struct {
-	ID            string     `json:"id"`
-	ParentID      string     `json:"parent_id"`
-	Title         string     `json:"title"`
-	Icon          string     `json:"icon"`
-	Content       string     `json:"content"`
-	Pinned        bool       `json:"pinned"`
-	SortOrder     int        `json:"sort_order"`
-	AIExclude     bool       `json:"ai_exclude"`
-	Tags          []string   `json:"tags"`
-	Locked        bool       `json:"locked"`
-	Unlocked      bool       `json:"unlocked,omitempty"`
-	Excerpt       string     `json:"excerpt,omitempty"`
-	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
-	TrashBatch    string     `json:"trash_batch,omitempty"`
-	TrashDevice   string     `json:"trash_device,omitempty"`
-	RevisionCount int        `json:"revision_count,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	// 仅在调用方要求并成功核对创建时返回，旧调用保持原有响应形状。
+	VerifiedCreate bool       `json:"verified_create,omitempty"`
+	ID             string     `json:"id"`
+	ParentID       string     `json:"parent_id"`
+	Title          string     `json:"title"`
+	Icon           string     `json:"icon"`
+	Content        string     `json:"content"`
+	Pinned         bool       `json:"pinned"`
+	SortOrder      int        `json:"sort_order"`
+	AIExclude      bool       `json:"ai_exclude"`
+	Tags           []string   `json:"tags"`
+	Locked         bool       `json:"locked"`
+	Unlocked       bool       `json:"unlocked,omitempty"`
+	Excerpt        string     `json:"excerpt,omitempty"`
+	DeletedAt      *time.Time `json:"deleted_at,omitempty"`
+	TrashBatch     string     `json:"trash_batch,omitempty"`
+	TrashDevice    string     `json:"trash_device,omitempty"`
+	RevisionCount  int        `json:"revision_count,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
-// AppendReq is AppendV1's request.
+// AppendReq 是追加请求。带版本时只允许向用户读取的那一版追加，旧调用方未提供时仍按原有方式追加。
 type AppendReq struct {
-	NoteID    string `json:"note_id"`
-	Markdown  string `json:"markdown,omitempty"`
-	HTML      string `json:"html,omitempty"`
-	SourceURL string `json:"source_url,omitempty"`
+	// 条件追加把正文放在独立字段中。旧提供者无法识别时只会看到空正文，避免静默降级成无条件写入。
+	Conditional *ConditionalAppend `json:"conditional,omitempty"`
+	NoteID      string             `json:"note_id"`
+	Markdown    string             `json:"markdown,omitempty"`
+	HTML        string             `json:"html,omitempty"`
+	SourceURL   string             `json:"source_url,omitempty"`
 }
 
-// AppendRes is AppendV1's response: never the note's existing content.
+// ConditionalAppend 将预期版本和正文绑定为一条命令，缺失版本时禁止退回普通追加。
+type ConditionalAppend struct {
+	ExpectedUpdatedAt time.Time `json:"expected_updated_at"`
+	Markdown          string    `json:"markdown"`
+}
+
+// AppendRes 只返回追加回执，不能据此读取已有正文。
 type AppendRes struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`

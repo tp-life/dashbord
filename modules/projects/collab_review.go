@@ -1,0 +1,276 @@
+// 评审用例在当前进程中签发一次性确认，进程重启后只能回平台核查，不从备份重放外部副作用。
+package projects
+
+import (
+	"context"
+	"crypto/rand"
+	"dashbord/modules/projects/domain/repository"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+)
+
+// reviewInput 将用户看到的选择和单次确认分开。查询回执只需要票据，不能触发远程调用。
+type reviewInput struct {
+	repository.ReviewIntent
+	Ticket string `json:"ticket"`
+}
+
+// reviewReceipt 区分明确拒绝、尚在执行和结果未知，网络中断不能等价为写入失败。
+type reviewReceipt struct {
+	Outcome string `json:"outcome"`
+	Message string `json:"message"`
+}
+
+// reviewEntry 只保留项目和编号、单向摘要及无正文的回执，凭据与用户评论不入账。
+type reviewEntry struct {
+	project, digest string
+	number          int
+	expires         time.Time
+	result          reviewReceipt
+}
+
+// reviewLedger 仅在领用、查询、完成时加锁。平台 I/O 期间不占用该锁或 SQLite 事务。
+type reviewLedger struct {
+	mu      sync.Mutex
+	entries map[string]reviewEntry
+}
+
+// issue 接收 project（项目标识）、n（请求编号）、digest（批准摘要），返回随机票据或容量错误。
+// 过期回执可以回收，进行中的票据即使超时仍不能被第二次认领。
+func (l *reviewLedger) issue(project string, n int, digest string) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	if l.entries == nil {
+		l.entries = make(map[string]reviewEntry)
+	}
+	for k, e := range l.entries {
+		if e.result.Outcome != "running" && !now.Before(e.expires) {
+			delete(l.entries, k)
+		}
+	}
+	if len(l.entries) >= 1024 {
+		return "", errors.New("待确认的评审过多，请稍后再试")
+	}
+	ticket := rand.Text()
+	l.entries[ticket] = reviewEntry{project: project, number: n, digest: digest, expires: now.Add(5 * time.Minute), result: reviewReceipt{"ready", "尚未执行"}}
+	return ticket, nil
+}
+
+// read 按 project（项目）、n（编号）、key（票据）查询，claim（布尔值）决定是否领用。
+// 返回记录副本、是否首次领用和错误。状态判断与领用不可分开，否则两次确认可能同时发出评论。
+func (l *reviewLedger) read(project string, n int, key string, claim bool) (reviewEntry, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.entries[key]
+	if !ok || e.project != project || e.number != n || e.result.Outcome != "running" && !time.Now().Before(e.expires) {
+		return reviewEntry{}, false, errors.New("确认已过期或来源不符，若曾提交请先在平台核对")
+	}
+	if !claim || e.result.Outcome != "ready" {
+		return e, false, nil
+	}
+	e.result = reviewReceipt{"running", "正在核对或提交，请稍后查询"}
+	l.entries[key] = e
+	return e, true, nil
+}
+
+// finish 接收 key（票据）和 result（终态），无返回值。只允许进行中的记录转换一次，重复完成不会覆盖原回执。
+func (l *reviewLedger) finish(key string, result reviewReceipt) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.entries[key]
+	if e.result.Outcome == "running" {
+		e.result = result
+		e.expires = time.Now().Add(30 * time.Minute)
+		l.entries[key] = e
+	}
+}
+
+// handleReviewAction 接收 w（响应流）及 r（用户请求），按步骤返回预览、执行结果或只读回执，无返回值。
+// 读取项目只用短查询。确认时持有项目操作名额，跨网络不持数据库事务，发送前再检查配置和可见性。
+func (m *Module) handleReviewAction(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id, step := chi.URLParam(r, "id"), chi.URLParam(r, "step")
+	// 建单没有平台编号，内部以零隔离票据。已有评审路由不允许通过传入零复用建单权限。
+	n := 0
+	if raw := chi.URLParam(r, "number"); raw != "" {
+		number, err := strconv.Atoi(raw)
+		if err != nil || number <= 0 {
+			writeErr(w, 400, errors.New("评审编号无效"))
+			return
+		}
+		n = number
+	}
+	if n > 0 && (step == "lines" || step == "policy") {
+		m.handleReviewRead(w, r, id, n, step)
+		return
+	}
+	if step != "preview" && step != "confirm" && step != "receipt" {
+		writeErr(w, 400, errors.New("评审编号或步骤无效"))
+		return
+	}
+	var in reviewInput
+	if !decode(w, r, &in) {
+		return
+	}
+	if step != "receipt" && (n == 0 && (in.Action != "create" || in.Anchor != nil || in.Proposal == nil || in.Head != "" || in.Object != "") || n > 0 && (in.Action == "create" || in.Proposal != nil)) {
+		writeErr(w, 400, errors.New("评审操作与目标不一致"))
+		return
+	}
+	if step != "preview" {
+		e, _, err := m.reviews.read(id, n, in.Ticket, false)
+		if err != nil {
+			writeErr(w, 409, err)
+			return
+		}
+		if step == "receipt" || e.result.Outcome != "ready" {
+			writeJSON(w, 200, e.result)
+			return
+		}
+	}
+	p, err := m.st.GetProject(id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	// 总时限覆盖身份、版本、写入与回读。超时后不自动重试，即使客户端没有收到响应。
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if step == "preview" {
+		plan, err := m.inspectReview(ctx, p, n, in.ReviewIntent)
+		if err != nil {
+			writeErr(w, 409, err)
+			return
+		}
+		plan.preview.Ticket, err = m.reviews.issue(id, n, plan.digest)
+		if err != nil {
+			writeErr(w, 429, err)
+			return
+		}
+		writeJSON(w, 200, plan.preview)
+		return
+	}
+	release, ok := m.acquireProjectOp(w, p, "提交平台评审")
+	if !ok {
+		return
+	}
+	defer release()
+	e, first, err := m.reviews.read(id, n, in.Ticket, true)
+	if err != nil {
+		writeErr(w, 409, err)
+		return
+	}
+	if !first {
+		writeJSON(w, 200, e.result)
+		return
+	}
+	result := m.executeReview(ctx, p, n, in.ReviewIntent, e)
+	m.reviews.finish(in.Ticket, result)
+	writeJSON(w, 200, result)
+}
+
+// executeReview 接收 ctx（限时上下文）、p（项目）、n（请求编号）、in（选择）及 e（已认领批准）。
+// 返回脱敏回执。平台可能在响应中断前已完成写入，因此仅确定的拒绝允许直接回到编辑步骤。
+func (m *Module) executeReview(ctx context.Context, p *Project, n int, in repository.ReviewIntent, e reviewEntry) reviewReceipt {
+	plan, err := m.inspectReview(ctx, p, n, in)
+	if err != nil {
+		return reviewReceipt{"rejected", err.Error()}
+	}
+	if plan.digest != e.digest {
+		return reviewReceipt{"rejected", "账号、内容、检查、保护规则或远端版本已变化，请刷新并重新核对"}
+	}
+	current, err := m.st.GetProject(p.ID)
+	if err != nil || current.Archived || !current.UpdatedAt.Equal(p.UpdatedAt) || m.resolveProjectRemote(ctx, current) != plan.remote || !time.Now().Before(e.expires) || ctx.Err() != nil {
+		return reviewReceipt{"rejected", "项目配置或确认已失效，未发送评审"}
+	}
+	method, endpoint, body := plan.request(n, in)
+	var payload any = body
+	if n == 0 {
+		method, endpoint, payload = http.MethodPost, plan.detailURL, plan.proposalPayload(in.Body)
+	}
+	if in.Action == "inline" {
+		method, endpoint, payload = http.MethodPost, plan.inlineEndpoint(), plan.inlinePayload(in.Body)
+	}
+	if method == "" {
+		return reviewReceipt{"rejected", "平台不支持该操作"}
+	}
+	raw, status, err := m.platformRequest(ctx, plan.remote, method, endpoint, payload, true)
+	switch status {
+	case 429:
+		return reviewReceipt{"rejected", "平台限流，稍后请重新预览"}
+	case 409, 412:
+		return reviewReceipt{"rejected", "平台版本冲突，请刷新后重新核对"}
+	case 400, 401, 403, 404, 405, 422:
+		return reviewReceipt{"rejected", "平台拒绝操作，请核对权限、保护规则或平台能力"}
+	}
+	if n == 0 {
+		if err == nil && (status == 201 || status == 200) {
+			if number := m.createdReview(ctx, plan, in, raw); number > 0 {
+				return reviewReceipt{"done", "平台已创建 #" + strconv.Itoa(number)}
+			}
+		}
+		return reviewReceipt{"unknown", "未能核对新请求的编号、内容或版本，请先在平台确认是否已创建"}
+	}
+	if err == nil && status >= 200 && status < 300 && status != 202 && m.reviewAccepted(ctx, plan, in, raw) {
+		return reviewReceipt{"done", "平台已确认操作"}
+	}
+	return reviewReceipt{"unknown", "无法确认平台结果，请打开平台核对，切勿直接重发"}
+}
+
+// reviewAccepted 接收 ctx（剩余时限）、plan（核验身份）、in（已批准选择）及 raw（响应字节）。
+// 返回是否已证实成功。空响应、异步结果或无法核对的对象均交由用户核查，合并及关闭须回读同一对象。
+func (m *Module) reviewAccepted(ctx context.Context, plan reviewPlan, in repository.ReviewIntent, raw []byte) bool {
+	if in.Action == "inline" {
+		return plan.acceptedInline(in, raw)
+	}
+	if in.Action == "merge" || in.Action == "close" {
+		var d reviewDetail
+		if m.reviewRead(ctx, plan.remote, plan.detailURL, &d) != nil || strconv.FormatInt(d.ID, 10) != in.Object {
+			return false
+		}
+		head := d.Head.SHA
+		if plan.remote.Provider == GitProviderGitLab {
+			head = d.SHA
+		}
+		if head != in.Head {
+			return false
+		}
+		merged := d.Merged || d.MergedAt != nil || d.State == "merged"
+		if in.Action == "merge" {
+			return merged
+		}
+		return d.State == "closed" && !merged
+	}
+	var reply struct {
+		ID           int64
+		Body, State  string
+		User, Author reviewUser
+		Commit       string                      `json:"commit_id"`
+		ApprovedBy   []struct{ User reviewUser } `json:"approved_by"`
+	}
+	if json.Unmarshal(raw, &reply) != nil {
+		return false
+	}
+	if in.Action == "comment" {
+		who := reply.User.ID
+		if plan.remote.Provider == GitProviderGitLab {
+			who = reply.Author.ID
+		}
+		return reply.ID > 0 && who == plan.actor && reply.Body == in.Body
+	}
+	if plan.remote.Provider == GitProviderGitLab {
+		for _, a := range reply.ApprovedBy {
+			if a.User.ID == plan.actor {
+				return true
+			}
+		}
+		return false
+	}
+	return reply.ID > 0 && reply.User.ID == plan.actor && reply.State == "APPROVED" && reply.Commit == in.Head
+}

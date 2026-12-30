@@ -68,3 +68,31 @@ func TestSubtreeProjection(t *testing.T) {
 		t.Fatal("锁定祖先后仍返回目录", err)
 	}
 }
+
+// TestAssistantSubtreeEvidence 接收 t（*testing.T），无返回值。授权前读取正文、继承保护失效或目录越界时失败。
+func TestAssistantSubtreeEvidence(t *testing.T) {
+	wb, st := openTestNotesStore(t)
+	ctx := t.Context()
+	// 单条语句构造父子关系，测试库独占，无需写锁。模拟随后父级权限改变，不能缓存首次授权。
+	if _, err := wb.DB().Exec(`INSERT INTO notes_pages(id,parent_id,title,content,created_at,updated_at) VALUES
+      ('root',NULL,'上级','',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+      ('doc','root','本次标题','授权正文',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+	q := subtreeRequest{ID: "doc", ForAI: true}
+	if got, err := st.visibleSubtree(ctx, q); err != nil || got.Evidence == nil || got.Evidence.Content != nil || got.Evidence.Title != "" {
+		t.Fatal("候选读取越界", err)
+	}
+	q.Body = true
+	if got, err := st.visibleSubtree(ctx, q); err != nil || got.Evidence == nil || got.Evidence.Content == nil || *got.Evidence.Content != "授权正文" {
+		t.Fatal("已选资料缺失", err)
+	}
+	for _, sql := range []string{"UPDATE notes_pages SET ai_exclude=1 WHERE id='root'", "UPDATE notes_pages SET ai_exclude=0,lock_iter=1 WHERE id='root'"} {
+		if _, err := wb.DB().Exec(sql); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := st.visibleSubtree(ctx, q); err != nil || got.Status != "denied" || got.Evidence != nil || got.Root != nil {
+			t.Fatal("继承保护失效", err)
+		}
+	}
+}

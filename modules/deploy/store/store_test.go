@@ -1,3 +1,4 @@
+// 部署仓储使用独立单连接数据库和本模块声明的测试端口，不加载其他业务模块。
 package deploystore
 
 import (
@@ -47,8 +48,8 @@ func openFixture(t *testing.T) *fixture {
 			}
 			return &p, nil
 		},
-        // 接收 id（密钥标识），只允许夹具预置的 k1，返回是否存在，无错误。
-        ManagedKeyExists:func(id string)(bool,error){return id=="k1",nil},
+		// 接收 id（密钥标识），只允许夹具预置的 k1，返回是否存在，无错误。
+		ManagedKeyExists: func(id string) (bool, error) { return id == "k1", nil },
 		ManagedKey: func(id string) (ManagedKey, bool) {
 			// A real vault lookup runs its own query.
 			var n int
@@ -72,6 +73,19 @@ func TestHostsDeploymentsAndHooks(t *testing.T) {
 	}
 	if h1.SSHKeyName != "vault-k1" || h1.KeyContent != "PEM" || h1.ManagedKeyPassphrase != "pp" {
 		t.Fatalf("managed key not resolved: %+v", h1)
+	}
+	// 编辑主机只保留托管标识。一次单行查询核对密文列，无并发写入，无需事务。
+	edit := HostInput{Name: "edge", Host: h1.Host, Username: "root", AuthType: "managed_key", SSHKeyID: "k1"}
+	if _, err = f.st.UpdateHost(h1.ID, edit); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err = f.st.db.QueryRow("SELECT key_content_enc FROM hosts WHERE id=?", h1.ID).Scan(&stored); err != nil || stored != "" {
+		t.Fatal("编辑主机时复制了托管私钥", err)
+	}
+	edit.SSHKeyID = "missing"
+	if _, err = f.st.UpdateHost(h1.ID, edit); err == nil {
+		t.Fatal("新绑定缺失的密钥仍被接受")
 	}
 	h2, err := f.st.CreateHost(HostInput{Name: "core", Host: "10.0.0.2", Username: "root", JumpHostID: h1.ID})
 	if err != nil {
@@ -141,7 +155,13 @@ func TestHostsDeploymentsAndHooks(t *testing.T) {
 	}
 
 	if err := f.st.DeleteHost(h1.ID); err == nil {
-		t.Fatal("deleting a jump host in use must fail")
+		t.Fatal("不能删除仍被引用的跳板机")
+	}
+	if err := f.st.DeleteHost(h2.ID); err == nil || len(f.deleted) != 0 {
+		t.Fatal("机器仍有部署时应拒绝删除且不发送删除事件")
+	}
+	if err := f.st.DeleteDeployment(d.ID); err != nil {
+		t.Fatal(err)
 	}
 	if err := f.st.DeleteHost(h2.ID); err != nil {
 		t.Fatal(err)

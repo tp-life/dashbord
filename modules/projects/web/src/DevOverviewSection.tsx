@@ -1,27 +1,42 @@
-/** 研发概览只读取项目列表及限量计划摘要。运行状态和请求控制器留在内存，不产生偏好、同步或备份。 */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+/** 研发概览展示项目列表、限量计划摘要与独立的本机风险提示。运行状态和请求控制器留在内存，不产生偏好、同步或备份。 */
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, CheckSquare, Download, Flag, GitBranch, Loader2 } from 'lucide-react'
 import { canPull } from './batchTargets'
+import { ProjectBatchReceipt } from './ProjectBatchReceipt'
 import { useProjectBatch } from './useProjectBatch'
 import { Card, Pill, useLiveEvent } from './runtime'
-import { isDirty, isOverdue, planApi, relTime, STATUS_LABEL, type DevelopmentSummary, type HubProject } from './api'
+import { isDirty, isOverdue, planApi, relTime, STATUS_LABEL, type DevelopmentSummary, type ProjectSummary } from './api'
 import { dueLabel } from './PlanTab'
 import { projectColor } from './visual'
+import { AgendaCard } from './ProjectAgenda'
+import { ProjectPortfolio } from './ProjectPortfolio'
+import { DeferredSection } from './DeferredSection'
+import { ResumeCard } from './ResumeCard'
+import type { Visit } from './projectVisits'
 
 /**
- * 接收未归档的项目列表、列表刷新函数和项目、任务、列表导航回调，返回可独立使用的研发概览。
+ * 接收项目快照、风险卡片、浏览器访问记录、部署和本机服务可用标记及列表刷新和导航回调，返回可独立使用的研发概览。
  * 项目列表和计划摘要独立加载，任何一项请求失败时仍显示另一项，并允许单独重试。
  */
 export function DevOverviewSection({
-  projects, onReload, onOpenProject, onOpenProjects, onOpenTasks,
+  projects, stale, risks, visits, canDeploy, canUseServices, onReload, onOpenProject, onOpenProjects, onOpenTasks, onToday, onMilestones, onGroup,
 }: {
-  projects: HubProject[] | null
+  stale: boolean
+  risks?: ReactNode
+  projects: ProjectSummary[] | null
+  visits: Visit[]
+  canDeploy: boolean
+  canUseServices: boolean
   onReload: () => Promise<void>
   onOpenProject: (id: string, ref?: string) => void
   onOpenProjects: () => void
   onOpenTasks: () => void
+  onToday: () => void
+  onMilestones: () => void
+  onGroup: (id: string) => void
 }) {
-  const { run, busy: pulling } = useProjectBatch()
+  const batch = useProjectBatch()
+  const { run, busy: pulling } = batch
   const [summary, setSummary] = useState<DevelopmentSummary | null>(null)
   const [failed, setFailed] = useState(false)
   const pending = useRef<AbortController | null>(null)
@@ -35,7 +50,13 @@ export function DevOverviewSection({
     setFailed(false)
     planApi.development(request.signal).then(
       (data) => { if (!request.signal.aborted) setSummary(data) },
-      () => { if (!request.signal.aborted) setFailed(true) },
+      /** 接收 error（请求失败原因），无返回值。断网可保留旧摘要，鉴权失效必须立即清除任务标题。 */
+      (error: unknown) => {
+        if (request.signal.aborted) return
+        const status = (error as { status?: number })?.status
+        if (status === 401 || status === 403) setSummary(null)
+        setFailed(true)
+      },
     )
   }, [])
 
@@ -53,12 +74,21 @@ export function DevOverviewSection({
     timer.current = setTimeout(load, 350)
   })
 
+  // 只在当前可见集合中定位，已归档、已回收或属于其他工作台的记录不能占据继续工作入口。
+  const resume = useMemo(() => {
+    const byID = new Map(projects?.map(p => [p.id, p] as const))
+    for (const visit of visits) {
+      const project = byID.get(visit.id)
+      if (project && !project.archived) return { visit, project }
+    }
+    return null
+  }, [projects, visits])
   const tasks = summary?.tasks ?? []
   const milestones = summary?.milestones ?? []
 
   const attention = useMemo(() => {
     // 以项目快照计算显示优先级。先提示读取失败和冲突，再展示修改和分支差异，无状态的项目不参与。
-    const score = (p: HubProject) => {
+    const score = (p: ProjectSummary) => {
       const g = p.git
       if (!g) return 0
       let s = 0
@@ -79,7 +109,13 @@ export function DevOverviewSection({
   }, [projects])
 
   // 概览只展示前六项，不能将未展示的仓库顺带拉取。
-  const pullable = attention.filter(canPull)
+  const pullable = stale ? [] : attention.filter(canPull)
+  const currentPull = useRef<ProjectSummary[]>([])
+  useLayoutEffect(() => {
+    // 概览排序变化也可能挤掉原先可见的仓库。离开时清空范围，宿主中留存的旧确认框必须失效。
+    currentPull.current = pullable
+    return () => { currentPull.current = [] }
+  }, [pullable])
 
   return (
     <div className="space-y-3">
@@ -87,7 +123,7 @@ export function DevOverviewSection({
         <h2 className="text-[15px] font-semibold text-ink">继续工作</h2>
         <div className="flex flex-wrap items-center gap-2">
           {pullable.length > 0 && (
-            <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" disabled={pulling} onClick={() => void run('pull_behind', pullable, onReload)}>
+            <button type="button" className="ui-btn h-7 px-2.5 text-[12px]" disabled={pulling || !batch.canPull} onClick={() => void run('pull_behind', pullable, onReload, () => currentPull.current, `概览展示 ${attention.length} 个 · 排除 ${attention.length - pullable.length} 个 · 本次拉取 ${pullable.length} 个`)}>
               {pulling ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
               拉取落后仓库 ({pullable.length})
             </button>
@@ -100,6 +136,17 @@ export function DevOverviewSection({
           </button>
         </div>
       </div>
+
+      <ProjectBatchReceipt batch={batch} visible={pullable} current={() => currentPull.current} reload={onReload} />
+
+      {resume && (
+        <ResumeCard key={JSON.stringify([resume.visit.id, resume.visit.ref, resume.visit.at])}
+          {...resume} canDeploy={canDeploy} canUseServices={canUseServices} onOpen={onOpenProject} />
+      )}
+
+      {risks}
+
+      <AgendaCard view="today" onOpen={onOpenProject} onExpand={onToday} />
 
       {failed && (
         <div role="alert" className="flex items-center gap-3 text-[13px] text-tone-warn">
@@ -114,7 +161,7 @@ export function DevOverviewSection({
           {tasks.map((task) => {
             const overdue = isOverdue(task)
             return (
-              <button type="button" key={task.id} onClick={() => onOpenProject(task.project_id, `task:${task.id}`)}
+              <button type="button" key={task.id} data-project-key-item onClick={() => onOpenProject(task.project_id, `task:${task.id}`)}
                 className="flex w-full items-center gap-3 border-b border-hairline-soft px-4 py-2.5 text-left text-[13px] last:border-b-0 hover:bg-surface">
                 <Pill tone={task.status === 'doing' ? 'info' : 'neutral'}>{STATUS_LABEL[task.status]}</Pill>
                 <span className="min-w-0 flex-1 truncate font-medium text-ink">{task.title}</span>
@@ -138,7 +185,7 @@ export function DevOverviewSection({
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => onOpenProject(p.id)}
+                  data-project-key-item onClick={() => onOpenProject(p.id)}
                   className="flex w-full items-center gap-2.5 border-b border-hairline-soft px-4 py-2.5 text-left last:border-b-0 hover:bg-surface"
                 >
                   <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted" />
@@ -164,8 +211,8 @@ export function DevOverviewSection({
             title={`近期里程碑 · ${milestones.length}`}
             flush
             actions={
-              <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={onOpenTasks}>
-                全部任务
+              <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={onMilestones}>
+                全部里程碑
               </button>
             }
           >
@@ -177,7 +224,7 @@ export function DevOverviewSection({
                 <button
                   key={m.id}
                   type="button"
-                  onClick={() => onOpenProject(m.project_id, `milestone:${m.id}`)}
+                  data-project-key-item onClick={() => onOpenProject(m.project_id, `milestone:${m.id}`)}
                   className="block w-full border-b border-hairline-soft px-4 py-2.5 text-left last:border-b-0 hover:bg-surface"
                 >
                   <div className="flex items-center gap-2 text-[13px]">
@@ -195,7 +242,7 @@ export function DevOverviewSection({
                       <div className="h-full rounded-full" style={{ width: `${pct}%`, background: overdue ? 'var(--color-tone-error-bright)' : c.fg }} />
                     </div>
                     <span className="font-mono text-[11px] text-muted">
-                      {m.done_tasks}/{m.total_tasks}
+                      {m.total_tasks ? m.done_tasks + '/' + m.total_tasks : '暂无任务'}
                     </span>
                   </div>
                 </button>
@@ -203,6 +250,13 @@ export function DevOverviewSection({
             })}
           </Card>
         )}
+      </div>
+
+      <div className="grid min-w-0 gap-3 lg:grid-cols-2">
+        {!!projects?.length && <DeferredSection>
+          <ProjectPortfolio projects={projects} onReload={onReload} onGroup={onGroup} />
+        </DeferredSection>}
+        <DeferredSection><AgendaCard view="recent" onOpen={onOpenProject} /></DeferredSection>
       </div>
     </div>
   )

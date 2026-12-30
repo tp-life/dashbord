@@ -380,7 +380,7 @@ func (s *Server) handleHostOpsSnapshot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ParseOpsSnapshot(out, sudoUsed))
 }
 
-// POST /api/hosts/{id}/ops/service
+// handleHostOpsService 接收 w（响应）与 r（主机服务控制请求），无返回值。非法目标或连接失败时返回对应错误，停服失败也保留撤权。
 func (s *Server) handleHostOpsService(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "id")
 	var body struct {
@@ -404,6 +404,12 @@ func (s *Server) handleHostOpsService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 运维页可直接停止同一受管服务，先撤权并等待已发出的自动命令，再执行手动操作。
+	if kind == "systemd" && (action == "stop" || action == "restart") {
+		finish := s.recovery.interrupt("", recoveryUnit{hostID, strings.TrimSuffix(name, ".service")})
+		defer finish()
+		defer s.notifyInspection()
+	}
 	host, err := s.Store.GetHost(hostID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, errors.New("未找到目标机器"))

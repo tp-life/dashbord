@@ -1,3 +1,4 @@
+/** 宿主组合全域检索与可选远程命令，业务数据只经授权投影访问。 */
 import {
   AlertTriangle,
   Bookmark,
@@ -8,12 +9,10 @@ import {
   FileText,
   Flame,
   FolderKanban,
-  FolderOpen,
   GitBranch,
   Globe,
   GraduationCap,
   Images,
-  Monitor,
   Network,
   Rss,
   Server,
@@ -25,16 +24,12 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import { api } from '../api'
 import { openLink, type UiLink } from '@workbench/shell'
-import type { ShellCommandSearch } from '@workbench/shell'
-import { openWorkspace } from '@workbench-modules/remoteaccess/api'
-import type { DeviceView } from '@workbench-modules/remoteaccess/types'
+import type { ShellCommand, ShellCommandSearch } from '@workbench/shell'
 
-/**
- * Unified ⌘K backend search provider (GET /api/search).
- * Fans out concurrently in Go across all 18 enabled modules (with per-module timeout isolation),
- * supporting @module aliases (e.g. @proj, @book, @gh, @warn) and #tag filters in one HTTP request.
- */
+/** 聚合端仅依赖内核命令和稳定标识，不接收远程设备档案、连接配置或私有类型。 */
+type RemoteCommandsV1 = (query: string, signal: AbortSignal) => Promise<{ commands: ShellCommand[], covered: string[] }>
 
+/** 全域检索的最小导航消息，由宿主按来源重建链接。 */
 interface GlobalSearchHit {
   entity: {
     module: string
@@ -56,6 +51,7 @@ interface GlobalSearchResponse {
   term: string
   hits: GlobalSearchHit[]
   timed_out_modules?: string[]
+  failed_modules?: string[]
 }
 
 const MODULE_ICONS: Record<string, LucideIcon> = {
@@ -79,34 +75,28 @@ const MODULE_ICONS: Record<string, LucideIcon> = {
   network: Network,
 }
 
+/** 接收 hit（GlobalSearchHit），返回对应的图标，未知来源使用默认图标，无异常。 */
 function iconForHit(hit: GlobalSearchHit): LucideIcon {
   if (hit.entity.module === 'schedule' && hit.entity.type === 'todo') return CheckSquare
   return MODULE_ICONS[hit.entity.module] || FileText
 }
 
-/** 按当前访问权限读取设备，不跨账号或功能停用缓存授权结果。signal 为可选取消信号，失败返回空列表。 */
-async function fetchRemoteAccessDevices(signal?: AbortSignal): Promise<DeviceView[]> {
-  try {
-    const res = await api<{ devices?: DeviceView[] }>('/api/remote-access/devices', { signal })
-    return Array.isArray(res?.devices) ? res.devices : []
-  } catch {
-    return []
-  }
-}
-
-function jumpRemoteAccess(deviceId: string, purpose: 'terminal' | 'desktop' | 'files') {
-  openWorkspace({ deviceId, purpose })
-}
-
-export const FALLBACK_SEARCHES: Partial<Record<string, ShellCommandSearch>> = {
-  global: async (query, signal) => {
+/**
+ * 接收 remote（可选 RemoteCommandsV1 插槽），返回宿主的命令检索表，无装配错误。
+ * 缺少来源时保留普通检索与网络节点，不能绕过模块直接读取远程设备接口。
+ */
+export function createFallbackSearches(remote?: RemoteCommandsV1): Partial<Record<string, ShellCommandSearch>> {
+  /** 接收 query（string）和 signal（AbortSignal），返回异步命令列表。聚合接口失败交由命令面板处理。 */
+  const global: ShellCommandSearch = async (query, signal) => {
     const q = query.trim()
     if (!q) return []
-    const [r, raDevices] = await Promise.all([
+    const [r, extra] = await Promise.all([
       api<GlobalSearchResponse>(`/api/search?q=${encodeURIComponent(q)}&limit=36`, { signal }),
-      fetchRemoteAccessDevices(signal),
+      remote?.(q, signal).catch(() => undefined),
     ])
-    const items = (r.hits || []).map((hit) => {
+    if (signal.aborted) return []
+    // hit（GlobalSearchHit）只包含已授权的显示字段与导航目标，返回标准命令，不预取业务详情。
+    const items: ShellCommand[] = (r.hits || []).map((hit) => {
       const tagStr = (hit.tags || []).slice(0, 3).map((t) => `#${t}`).join(' ')
       const sub = [hit.subtitle, tagStr].filter(Boolean).join(' · ')
       return {
@@ -126,66 +116,22 @@ export const FALLBACK_SEARCHES: Partial<Record<string, ShellCommandSearch>> = {
       }
     })
 
-    // 远程访问直达命令：无需先访问「组网」页即可从 ⌘K 按名称/别名/IP 直接发起终端、桌面或文件管理（严格遵循中转授权过滤）
-    const ql = q.toLowerCase()
-    const matchedDevices = raDevices
-      .filter((d) => {
-        if (!d.relay_authorized) return false
-        const hay = `${d.display_name} ${d.host_name} ${d.alias || ''} ${d.dns_name || ''} ${d.primary_ip || ''} ${(d.ips || []).join(' ')} ${(d.tags || []).join(' ')}`.toLowerCase()
-        return hay.includes(ql)
-      })
-      .slice(0, 6)
-
-    // 避免与后端 /api/search 返回的同一节点 network/peer 条目重复展示。
-    const coveredTargets = new Set<string>()
-    for (const dev of matchedDevices) {
-      if (dev.identity?.target_key) coveredTargets.add(dev.identity.target_key)
-      if (dev.primary_ip) coveredTargets.add(dev.primary_ip)
-    }
+    // 只有插槽已经贡献动作的设备才需要隐藏重复的通用网络命令。
+    const coveredTargets = new Set(extra?.covered || [])
     const dedupedItems = items.filter((it) => {
       if (!it.id.startsWith('global.network.peer.')) return true
       const rawId = it.id.slice('global.network.peer.'.length)
       return !coveredTargets.has(rawId)
     })
 
-    for (const dev of matchedDevices) {
-      const sub = `${dev.primary_ip || dev.host_name} · ${dev.online ? '在线' : '离线'} · ${dev.os || 'unknown'}`
-      dedupedItems.unshift(
-        {
-          id: `ra.files.${dev.id}`,
-          category: '远程访问',
-          title: `文件 · ${dev.display_name}`,
-          sub,
-          icon: FolderOpen,
-          module: 'network',
-          run: () => jumpRemoteAccess(dev.id, 'files'),
-        },
-        {
-          id: `ra.desktop.${dev.id}`,
-          category: '远程访问',
-          title: `远程桌面 · ${dev.display_name}`,
-          sub,
-          icon: Monitor,
-          module: 'network',
-          run: () => jumpRemoteAccess(dev.id, 'desktop'),
-        },
-        {
-          id: `ra.terminal.${dev.id}`,
-          category: '远程访问',
-          title: `快速终端 · ${dev.display_name}`,
-          sub,
-          icon: Terminal,
-          module: 'network',
-          run: () => jumpRemoteAccess(dev.id, 'terminal'),
-        },
-      )
-    }
-
+    if (extra) dedupedItems.unshift(...extra.commands)
+    // 命令面板只有可执行项，将部分结果提示附在已有操作下，避免制造无动作的占位命令。
+    const incomplete = [...(r.timed_out_modules || []), ...(r.failed_modules || [])]
     dedupedItems.push({
       id: `global.copilot.ask`,
       category: '副驾驶',
       title: `问全域知识副驾驶：「${q}」`,
-      sub: '跨 18 个模块只读检索并综合分析 (⌘J)',
+      sub: incomplete.length ? `部分来源暂不可用（${incomplete.join('、')}）` : '跨模块只读检索并综合分析 (⌘J)',
       icon: Sparkles,
       module: 'copilot',
       run: () => {
@@ -193,5 +139,6 @@ export const FALLBACK_SEARCHES: Partial<Record<string, ShellCommandSearch>> = {
       },
     })
     return dedupedItems
-  },
+  }
+  return { global }
 }

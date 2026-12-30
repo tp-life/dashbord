@@ -1,3 +1,4 @@
+// 旗舰同步目录与历史分区装配的集成场景。只使用临时宿主和空数据库。
 package main
 
 import (
@@ -59,11 +60,8 @@ type refreshEntry struct {
 	Payload any    `json:"payload,omitempty"`
 }
 
-// TestSyncCatalogMatchesPreRegistrySnapshot wires the sync engine the way main does (business
-// modules through App.SyncModules and their declared syncer.MetaProvider, host-owned modules
-// through registerHostSync) and requires the settings catalog and the live-refresh events published
-// after a remote merge to equal the snapshot frozen before the service-registry refactor
-// (testdata/sync_catalog.golden.json, Phase 2C).
+// TestSyncCatalogMatchesPreRegistrySnapshot 接收 t（*testing.T），无返回值。
+// 核对所有者、历史实例端口、设置目录和合入事件。注册、只读查询或快照不符均终止本用例。
 func TestSyncCatalogMatchesPreRegistrySnapshot(t *testing.T) {
 	st := openStore(t)
 	wb, err := st.WorkbenchStore()
@@ -101,11 +99,30 @@ func TestSyncCatalogMatchesPreRegistrySnapshot(t *testing.T) {
 
 	eng := syncer.New(st, dir)
 	eng.Events = bus
-	for _, sm := range app.SyncModules() {
+	modules := app.SyncModules()
+	bindProjectPartitions(modules)
+	var hosts, projectsFound int
+	for _, sm := range modules {
+		switch sm.Adapter.Module() {
+		case store.SyncModHosts:
+			hosts++
+			if sm.ModuleID != "deploy" {
+				t.Fatalf("机器通道所有者错误 %s", sm.ModuleID)
+			}
+		case store.SyncModProjects:
+			projectsFound++
+			// 未勾选机器通道也应能查询历史实例。只按不存在的主键读一次，无并发写入或锁需求。
+			if rec, err := sm.Adapter.ExportEntity(t.Context(), "deployment", "missing", wbsyncer.ExportOpts{}); err != nil || rec != nil {
+				t.Fatalf("历史实例分区装配异常 %v", err)
+			}
+		}
 		eng.RegisterModule(sm.Adapter, sm.Meta, sm.Refresh)
 	}
+	if hosts != 1 || projectsFound != 1 {
+		t.Fatalf("同步声明数量异常，机器 %d，项目 %d", hosts, projectsFound)
+	}
 	registerHostSync(eng, st, wb, proxyd.New(), tailscale.New(st, runner), wbconnectors.New(connectorStore(st), bus), app.PrefSpecs())
-	// Modules contribute their "preferences" items; with the host's they keep the former order.
+	// 按声明顺序核对宿主和模块贡献的偏好实体，项目列表视图是独立集合。
 	var prefIDs []string
 	for _, sp := range syncadapters.NewPreferencesAdapter(st, app.PrefSpecs()...).Specs() {
 		id := sp.ID
@@ -114,7 +131,7 @@ func TestSyncCatalogMatchesPreRegistrySnapshot(t *testing.T) {
 		}
 		prefIDs = append(prefIDs, id)
 	}
-	if got, want := strings.Join(prefIDs, ","), "ssh_key,git_account,cloudflare,ai,github,notes_image_store,workbench_layout,sidebar_order,weekly_review,mcp_prefs,briefing_prefs,neutts_voice,schedule_settings,planner_settings,ai_user_profile,remote_access_prefs"; got != want {
+	if got, want := strings.Join(prefIDs, ","), "ssh_key,git_account,cloudflare,ai,github,notes_image_store,workbench_layout,sidebar_order,weekly_review,mcp_prefs,briefing_prefs,neutts_voice,schedule_settings,planner_settings,ai_user_profile,remote_access_prefs,projects_list_view,projects_shortcut,projects_display_option"; got != want {
 		t.Fatalf("preferences items:\n got %s\nwant %s", got, want)
 	}
 

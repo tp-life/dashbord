@@ -14,6 +14,10 @@ func Groups(kind string) []Group {
 	switch kind {
 	case "task":
 		return taskGroups
+	case "iteration":
+		return iterationGroups
+	case "requirement":
+		return requirementGroups
 	case "milestone":
 		return milestoneGroups
 	case "group":
@@ -28,16 +32,44 @@ func Groups(kind string) []Group {
 // 状态、完成时间、关闭依据及列内位置共同决定卡片的工作流状态，不能把另一列的排序位置套到当前列。
 // 截止时间、全天标记与提前提醒同样构成完整的时间意图，显式清空也属于一次修改。
 var taskGroups = []Group{
+	{"plan_span", []string{"plan_span"}},
+	{"issue", []string{"issue"}},
+	{"issue_labels", []string{"issue_labels"}},
+	{"iteration_id", []string{"iteration_id"}},
+	{"development", []string{"development", "deliveries", "previous_numbers"}},
+	{"dependencies", []string{"dependencies"}},
+	{"dependency_overrides", []string{"dependency_overrides"}},
+	{"blocked", []string{"blocked"}},
+	{"waiting", []string{"waiting"}},
+	{"parent_task_id", []string{"parent_task_id"}},
+	{"estimate", []string{"estimate"}},
+	{"source_todo", []string{"source_todo"}},
+	{"timing", []string{"timing"}},
+	{"acceptance", []string{"acceptance"}},
+	{"checklist", []string{"checklist"}},
+	{"task_type", []string{"task_type"}},
 	{"title", []string{"title"}},
 	{"description", []string{"description"}},
 	{"priority", []string{"priority"}},
 	{"milestone", []string{"milestone_id"}},
 	{"schedule", []string{"due_at", "all_day", "remind_minutes"}},
-	{"workflow", []string{"status", "sort_order", "done_at", "closed_by_commit"}},
+	{"workflow", []string{"status", "end_reason", "sort_order", "done_at", "closed_by_commit", "column_id", "return_column_id", "return_semantic"}},
+}
+
+// 周期和首尾日必须作为整体取舍。关闭清单独立于名称，避免改名丢掉另一端已经确认的决定。
+var iterationGroups = []Group{
+	{"title", []string{"title"}}, {"period", []string{"cadence", "start", "end"}}, {"ending", []string{"ending"}},
+}
+
+// 需求按独立文本域合并，关联由逐任务的版本单独决议，项目身份永远不可编辑。
+var requirementGroups = []Group{
+	{"title", []string{"title"}}, {"background", []string{"background"}}, {"proposal", []string{"proposal"}},
+	{"criteria", []string{"criteria"}}, {"conclusion", []string{"conclusion"}}, {"task_links", []string{"task_links"}},
 }
 
 // 里程碑的手动完成开关不依赖标题、任务数量或截止日期。
 var milestoneGroups = []Group{
+	{"weight", []string{"weight"}},
 	{"title", []string{"title"}},
 	{"description", []string{"description"}},
 	{"schedule", []string{"due_at", "remind_minutes"}},
@@ -54,8 +86,14 @@ var projectGroups = []Group{
 	{"tags", []string{"tags"}},
 	{"links", []string{"links"}},
 	{"note", []string{"note_id"}},
+	// 两个集合都独立逐项合并，复用历史资料组的摘要槽。空模板库不改变旧摘要，也不让老账本丢失其他组的时钟。
+	{"knowledge", []string{"knowledge", "brief_templates"}},
 	{"pinned", []string{"pinned"}},
+	// 项目外发限制单独合并，另一台设备编辑简介或调整置顶不能改变授权边界。
+	{"ai_policy", []string{"ai_policy"}},
 	{"archived", []string{"archived"}},
+	{"stage", []string{"stage"}},
+	{"columns", []string{"columns"}},
 	{"repository", []string{"repo_remote", "github_repo", "default_branch", "git_account_id"}},
 	{"scripts", []string{"scripts"}},
 	{"delivery", []string{"slug", "kind", "service_type", "build_command", "artifact_mappings", "ignore_patterns", "shared_paths", "default_remote_dir", "default_exec_start", "post_extract_cmd", "keep_releases", "default_docker_config", "default_env_vars"}},

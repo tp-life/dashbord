@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import type { Tone } from './runtime'
-import { isRemoteRef, type HubProject } from './api'
+import { isRemoteRef, type HubProject, type ProjectSummary } from './api'
 
 /*
  * Colour helpers for the 项目 module: an identity colour per project (avatar) and state-tinted
@@ -47,8 +47,8 @@ export function ProjectAvatar({ project, size = 32, dim }: { project: Pick<HubPr
   )
 }
 
-/** One overall state for a project row: errors first, then pending work, then clean. */
-export function projectTone(p: HubProject, stats?: { total: number; running: number; bad: number }): Tone {
+/** 接收 p（项目摘要）与可选 stats（运行统计），返回列表颜色状态。未知统计不推断为异常，无错误。 */
+export function projectTone(p: ProjectSummary, stats?: { total: number; running: number; bad: number }): Tone {
   const g = p.git
   if (p.archived) return 'neutral'
   if (isRemoteRef(p)) {

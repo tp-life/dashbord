@@ -3,6 +3,7 @@ package deploystore
 
 import (
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -13,6 +14,8 @@ import (
 
 // DeploymentSyncRow 仅携带配置与最近发布元数据。构建参数、环境变量、配置文件和认证信息受凭据开关控制。
 type DeploymentSyncRow struct {
+	// 空指针来自未支持环境的旧端，不能覆盖已确认的分配。非空的空串表示用户主动解除。
+	EnvironmentID      *string          `json:"environment_id,omitempty"`
 	ID                 string           `json:"id"`
 	ProjectID          string           `json:"project_id"`
 	HostID             string           `json:"host_id"`
@@ -37,9 +40,11 @@ type DeploymentSyncRow struct {
 	HealthCheckTimeout int              `json:"health_check_timeout"`
 	CaddyEnabled       bool             `json:"caddy_enabled"`
 	CaddyConfig        CaddyConfig      `json:"caddy_config"`
-	CurrentRelease     string           `json:"current_release"`
-	LastDeployedAt     *time.Time       `json:"last_deployed_at,omitempty"`
-	CreatedAt          time.Time        `json:"created_at"`
+	// 当前确认版本只共享内容标识，异机不能借此推断本地存在文件或获得执行权。
+	CurrentArtifactSHA256 string     `json:"current_artifact_sha256,omitempty"`
+	CurrentRelease        string     `json:"current_release"`
+	LastDeployedAt        *time.Time `json:"last_deployed_at,omitempty"`
+	CreatedAt             time.Time  `json:"created_at"`
 }
 
 const deploymentSyncCols = `id, project_id, host_id, instance_name, remote_dir, process_mode,
@@ -47,7 +52,7 @@ const deploymentSyncCols = `id, project_id, host_id, instance_name, remote_dir, 
 	shared_dirs_json, shared_paths_json, docker_config_json,
 	legacy_check_cmd, legacy_start_cmd, legacy_stop_cmd, legacy_log_path,
 	health_check_type, health_check_target, health_check_timeout,
-	caddy_enabled, caddy_config_json, current_release, last_deployed_at, created_at`
+	caddy_enabled, caddy_config_json, current_release, last_deployed_at, created_at, environment_id,current_artifact_sha256`
 
 // scanDeploymentSyncRow 接受游标 sc（scanner），返回规范化实例。缺失、解密或解析失败均需报告，防止空配置覆盖已有凭据。
 func (s *Store) scanDeploymentSyncRow(sc scanner) (*DeploymentSyncRow, error) {
@@ -61,7 +66,7 @@ func (s *Store) scanDeploymentSyncRow(sc scanner) (*DeploymentSyncRow, error) {
 		&sharedDirsJSON, &sharedPathsJSON, &dockerJSON,
 		&r.LegacyCheckCmd, &r.LegacyStartCmd, &r.LegacyStopCmd, &r.LegacyLogPath,
 		&r.HealthCheckType, &r.HealthCheckTarget, &r.HealthCheckTimeout,
-		&caddyEnabled, &caddyJSON, &r.CurrentRelease, &lastDeployed, &r.CreatedAt,
+		&caddyEnabled, &caddyJSON, &r.CurrentRelease, &lastDeployed, &r.CreatedAt, &r.EnvironmentID, &r.CurrentArtifactSHA256,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -130,7 +135,13 @@ func (s *Store) deploymentRowsForSync(db deploymentRows) ([]DeploymentSyncRow, e
 
 // GetDeploymentForSync 按 id（string）只读查询一条记录，无额外锁。返回可同步实例，缺失、本机实例及解码失败均返回错误。
 func (s *Store) GetDeploymentForSync(id string) (*DeploymentSyncRow, error) {
-	r, err := s.scanDeploymentSyncRow(s.db.QueryRow(`SELECT `+deploymentSyncCols+` FROM deployments WHERE id=?`, id))
+	return s.deploymentForSync(s.db, id)
+}
+
+// deploymentForSync 接收 src（removalReader，数据库或当前裁决事务）、id（string，实例标识）。
+// 返回便携配置或查询错误。单条只读查询在裁决时复用事务，防止判定完成后另一写入替换原件。
+func (s *Store) deploymentForSync(src removalReader, id string) (*DeploymentSyncRow, error) {
+	r, err := s.scanDeploymentSyncRow(src.QueryRow(`SELECT `+deploymentSyncCols+` FROM deployments WHERE id=?`, id))
 	if err != nil {
 		return nil, err
 	}
@@ -144,11 +155,20 @@ func (s *Store) GetDeploymentForSync(id string) (*DeploymentSyncRow, error) {
 // 返回读取、加密或写入错误。远端弱引用允许项目稍后出现，保留其稳定 ID，不触发本机服务和出站。
 // 查询旧凭据和写入共用事务，防止并发编辑的本机值被旧快照覆盖。
 func (s *Store) SyncUpsertDeployment(r DeploymentSyncRow, includeSecrets bool) error {
+	finishOperation, windowErr := s.BeginDeploymentOperation()
+	if windowErr != nil {
+		return windowErr
+	}
+	defer finishOperation()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	// 在同一事务检查本机待办，避免旧合入越过配置提交与账本标脏之间的窗口。
+	if err = requireDeploymentReceipts(tx); err != nil {
+		return err
+	}
 	if err := s.upsertDeployment(tx, r, includeSecrets); err != nil {
 		return err
 	}
@@ -172,6 +192,12 @@ func (s *Store) upsertDeployment(tx *sql.Tx, r DeploymentSyncRow, includeSecrets
 		return err
 	}
 
+	if !validCurrentDigest(r.CurrentRelease, r.CurrentArtifactSHA256) {
+		return errors.New("部署版本的产物摘要无效")
+	}
+	if r.EnvironmentID != nil && *r.EnvironmentID != "" && !validEnvironmentID(*r.EnvironmentID) {
+		return errEnvironmentChanged
+	}
 	if r.HealthCheckType == "" {
 		r.HealthCheckType = "none"
 	}
@@ -246,10 +272,11 @@ func (s *Store) upsertDeployment(tx *sql.Tx, r DeploymentSyncRow, includeSecrets
 			legacy_check_cmd, legacy_start_cmd, legacy_stop_cmd, legacy_log_path,
 			health_check_type, health_check_target, health_check_timeout,
 			caddy_enabled, caddy_config_json, local_service_id, current_release, runtime_status, last_status_msg,
-			last_deployed_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'unknown', '', ?, ?, ?)
+			last_deployed_at, created_at, updated_at, environment_id,current_artifact_sha256
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'unknown', '', ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			project_id=excluded.project_id, host_id=excluded.host_id,
+   environment_id=CASE WHEN deployments.project_id=excluded.project_id THEN COALESCE(excluded.environment_id,deployments.environment_id) ELSE excluded.environment_id END,
 			instance_name=excluded.instance_name, remote_dir=excluded.remote_dir,
 			process_mode=excluded.process_mode, service_name=excluded.service_name,
 			exec_start=excluded.exec_start, run_user=excluded.run_user, auto_start=excluded.auto_start,
@@ -261,19 +288,58 @@ func (s *Store) upsertDeployment(tx *sql.Tx, r DeploymentSyncRow, includeSecrets
 			health_check_type=excluded.health_check_type, health_check_target=excluded.health_check_target,
 			health_check_timeout=excluded.health_check_timeout,
 			caddy_enabled=excluded.caddy_enabled, caddy_config_json=excluded.caddy_config_json,
-			current_release=excluded.current_release, last_deployed_at=excluded.last_deployed_at,
+			current_artifact_sha256=CASE WHEN excluded.current_artifact_sha256='' AND deployments.current_release=excluded.current_release
+    AND deployments.project_id=excluded.project_id AND deployments.host_id=excluded.host_id
+    THEN deployments.current_artifact_sha256 ELSE excluded.current_artifact_sha256 END,
+   current_release=excluded.current_release, last_deployed_at=excluded.last_deployed_at,
 			updated_at=excluded.updated_at
 	`, r.ID, r.ProjectID, r.HostID, strings.TrimSpace(r.InstanceName), strings.TrimSpace(r.RemoteDir),
 		r.ProcessMode, strings.TrimSpace(r.ServiceName), r.ExecStart, strings.TrimSpace(r.RunUser), boolToInt(r.AutoStart),
 		envEnc, cfgEnc, string(sharedDirsJSON), string(sharedPathsJSON), string(dockerJSON),
 		r.LegacyCheckCmd, r.LegacyStartCmd, r.LegacyStopCmd, r.LegacyLogPath,
 		r.HealthCheckType, r.HealthCheckTarget, r.HealthCheckTimeout,
-		boolToInt(r.CaddyEnabled), caddyEnc, r.CurrentRelease, lastDeployed, r.CreatedAt.UTC(), now)
+		boolToInt(r.CaddyEnabled), caddyEnc, r.CurrentRelease, lastDeployed, r.CreatedAt.UTC(), now, r.EnvironmentID, r.CurrentArtifactSHA256)
 	return err
 }
 
-// SyncDeleteDeployment 按 id（string）应用墓碑，返回数据库错误。单条条件删除不触碰本机实例，无需额外锁或出站。
+// SyncDeleteDeployment 接收 id（string，实例标识），返回待登记或数据库错误。
+// 只处理远端实例。事务内复核本机待办，避免检查结束后出现本机编辑却仍按原基线删除。
 func (s *Store) SyncDeleteDeployment(id string) error {
-	_, err := s.db.Exec(`DELETE FROM deployments WHERE id=? AND trim(host_id)<>?`, id, LocalHostID)
+	finishOperation, windowErr := s.BeginDeploymentOperation()
+	if windowErr != nil {
+		return windowErr
+	}
+	defer finishOperation()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = requireDeploymentReceipts(tx); err != nil {
+		return err
+	}
+	if err = deleteSyncedDeployment(tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// deleteSyncedDeployment 接收 tx（*sql.Tx，已核对待办的事务）和 id（string，远端实例标识），返回删除错误。
+// 仅在当前合入事务内移除远端目标，同标识本机实例保留。重复墓碑允许命中零行。
+func deleteSyncedDeployment(tx *sql.Tx, id string) error {
+	_, err := tx.Exec("DELETE FROM deployments WHERE id=? AND trim(host_id)<>?", id, LocalHostID)
 	return err
+}
+
+// validCurrentDigest 接收 version（已确认版本）、digest（SHA-256 字符串），返回格式是否有效，无异常。
+// 旧版和无归档交付允许缺失摘要。有摘要时必须能关联实际版本，禁止把未知数据当作包体来源。
+func validCurrentDigest(version, digest string) bool {
+	if digest == "" {
+		return true
+	}
+	if version == "" || len(digest) != 64 || strings.ToLower(digest) != digest {
+		return false
+	}
+	_, err := hex.DecodeString(digest)
+	return err == nil
 }

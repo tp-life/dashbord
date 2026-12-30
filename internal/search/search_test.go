@@ -1,31 +1,15 @@
+// 全域检索测试仅使用本地协议样本，不依赖其他模块的表、仓储或测试工具。
 package search
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/tp-life/workbench/crypto"
-
-	"dashbord/internal/store"
+	"github.com/tp-life/workbench/module"
 )
 
-func openTestStore(t *testing.T) *store.Store {
-	t.Helper()
-	dir := t.TempDir()
-	cip, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
-	if err != nil {
-		t.Fatalf("cipher: %v", err)
-	}
-	st, err := store.Open(filepath.Join(dir, "dashbord.db"), cip)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	return st
-}
-
+// TestParseQuery 接收 t（*testing.T），无返回值。别名解析和标签过滤错误时失败。
 func TestParseQuery(t *testing.T) {
 	q := ParseQuery("@proj @warn #backend deploy bug", nil, nil, 20)
 	if q.Term != "deploy bug" {
@@ -39,6 +23,7 @@ func TestParseQuery(t *testing.T) {
 	}
 }
 
+// TestTimeoutCircuitBreaker 接收 t（*testing.T），无返回值。迟到结果泄漏或影响快速来源时失败。
 func TestTimeoutCircuitBreaker(t *testing.T) {
 	fast := funcProvider{
 		id: "fast",
@@ -73,32 +58,39 @@ func TestTimeoutCircuitBreaker(t *testing.T) {
 	}
 }
 
+// indexFixture 仅描述检索协议的独立输入输出，不复制来源实现。
+type indexFixture struct {
+	module.Module
+	owner, match, reply string
+}
+
+// ID 无参数，返回测试来源标识，无错误。
+func (f indexFixture) ID() string { return f.owner }
+
+// SearchIndexV1 接收上下文、关键词、标签、上限和授权标志，按关键词返回固定 JSON 样本，无错误。
+func (f indexFixture) SearchIndexV1(_ context.Context, term string, _ []string, _ int, _ bool) ([]byte, error) {
+	if term != f.match {
+		return []byte("[]"), nil
+	}
+	return []byte(f.reply), nil
+}
+
+// TestDefaultProvidersAcrossModules 接收 t（*testing.T），无返回值，组装、隔离、权限或导航错误时失败。
 func TestDefaultProvidersAcrossModules(t *testing.T) {
-	st := openTestStore(t)
-	db := st.DB()
-	now := time.Now().UTC().Format(time.RFC3339)
-
-	// Seed a warning, a project, a book, a practice card, and a local service.
-	if _, err := db.Exec(`INSERT INTO warnings (id, text, detail, level, status, scenes, source_kind, source_note_id, created_at, updated_at)
-		VALUES ('w1', '不要盲目重构', '先跑通回归测试', 'high', 'active', '[]', '', '', ?, ?)`, now, now); err != nil {
-		t.Fatalf("insert warning: %v", err)
+	sources := []module.Module{
+		indexFixture{owner: "warnings", match: "重构", reply: `[{"kind":"warning","id":"w1","title":"不要盲目重构","link":{"module":"other"}}]`},
+		indexFixture{owner: "books", match: "DDIA", reply: `[{"kind":"book","id":"b1","title":"DDIA"}]`},
+		indexFixture{owner: "local", match: "Redis", reply: `[{"kind":"service","id":"ls1","title":"Redis Dev"}]`},
+		indexFixture{owner: "rss", match: "Redis", reply: `{}`},
 	}
-	if _, err := db.Exec(`INSERT INTO books (id, file_sha256, format, file_name, size, title, author, status, tags, added_at, updated_at)
-		VALUES ('b1', 'sha1', 'epub', 'ddia.epub', 1024, 'DDIA 数据密集型应用', 'Martin Kleppmann', 'reading', '["architecture"]', ?, ?)`, now, now); err != nil {
-		t.Fatalf("insert book: %v", err)
-	}
-	if _, err := db.Exec(`INSERT INTO local_services (id, name, group_name, kind, notes, created_at, updated_at)
-		VALUES ('ls1', 'Redis Dev', 'infra', 'process', '本地缓存', ?, ?)`, now, now); err != nil {
-		t.Fatalf("insert local_service: %v", err)
-	}
-
-	m := New(DefaultProviders(st, func(context.Context) []NetworkPeer {
+	// 读取网络节点的样本只返回宿主投影，无外部连接。
+	m := New(DefaultProviders(sources, func(context.Context) []NetworkPeer {
 		return []NetworkPeer{{ID: "peer1", HostName: "mac-studio", IP: "100.64.0.1", Online: true}}
 	})...)
 
-	// 1. Cross-module search for warning.
+	// 回复中伪造的链接不得改变跳转来源。
 	res := m.Search(context.Background(), ParseQuery("@warn 重构", nil, nil, 20))
-	if len(res.Hits) != 1 || res.Hits[0].Entity.Module != "warnings" || res.Hits[0].Entity.ID != "w1" {
+	if len(res.Hits) != 1 || res.Hits[0].Entity.Module != "warnings" || res.Hits[0].Entity.ID != "w1" || res.Hits[0].Link.Module != "warnings" {
 		t.Fatalf("warning search failed: %+v", res.Hits)
 	}
 
@@ -108,15 +100,15 @@ func TestDefaultProvidersAcrossModules(t *testing.T) {
 		t.Fatalf("缺少项目能力仍返回结果: %+v", res.Hits)
 	}
 
-	// 3. Book search.
+	// 书籍别名保持兼容。
 	res = m.Search(context.Background(), ParseQuery("@book DDIA", nil, nil, 20))
 	if len(res.Hits) != 1 || res.Hits[0].Entity.Module != "books" {
 		t.Fatalf("book search failed: %+v", res.Hits)
 	}
 
-	// 4. Cold-start local & network search.
+	// 单个来源返回畸形响应时，仍可显示本机服务和网络节点。
 	res = m.Search(context.Background(), ParseQuery("Redis", nil, nil, 20))
-	if len(res.Hits) != 1 || res.Hits[0].Entity.Module != "local" {
+	if len(res.Hits) != 1 || res.Hits[0].Entity.Module != "local" || len(res.FailedModules) != 1 || res.FailedModules[0] != "rss" {
 		t.Fatalf("local search failed: %+v", res.Hits)
 	}
 	res = m.Search(context.Background(), ParseQuery("@net mac-studio", nil, nil, 20))

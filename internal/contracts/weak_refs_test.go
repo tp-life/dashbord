@@ -67,6 +67,10 @@ func newWeakRefsEnv(t *testing.T) weakRefsEnv {
 	if err := wb.MigrateModule("projects", (&projects.Module{}).Migrations()); err != nil {
 		t.Fatal(err)
 	}
+	// 真实业务库由临时宿主提供。注册前串行安装部署所有者的版本，防止待办与恢复保护读到旧版表。
+	if err := wb.MigrateModule("deploy", (&deploy.Server{}).Migrations()); err != nil {
+		t.Fatal(err)
+	}
 	app, _ := moduletest.NewHost(t, "weakrefs", workbench.WithExistingStore(wb), workbench.WithHostSchema(), workbench.WithFeatures(
 		features.Feature{ID: "notes", Title: "笔记", DefaultEnabled: true},
 		features.Feature{ID: "schedule", Title: "日程", DefaultEnabled: true},
@@ -75,6 +79,8 @@ func newWeakRefsEnv(t *testing.T) weakRefsEnv {
 		features.Feature{ID: "rss", Title: "阅读", DefaultEnabled: true},
 	))
 	st.SetPublisher(app.Bus().Publish)
+	// 部署通过实际工作台上的项目提供者解析引用，沿用开关和调用者检查。
+	st.SetModuleBroker(app.Broker())
 
 	local, err := localsvc.NewWithStore(st.LocalServicesStore(), filepath.Join(dir, "local"))
 	if err != nil {

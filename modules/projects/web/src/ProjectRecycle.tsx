@@ -1,10 +1,10 @@
 /** 项目批次操作只保留当前窗口的预览，切换目标、服务端冲突或窗口关闭时必须重新查询。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { RecycledGroups, type GroupController } from './ProjectGroups'
+import { RecycledGroups, useProjectGroups, type GroupController } from './ProjectGroups'
 import { ReferenceImpact, type ReferenceImpactData } from './ReferenceImpact'
 import { Loader2, RotateCcw, Trash2 } from 'lucide-react'
 import { RecycleRow } from './RecycleRow'
-import { api, Dialog, Notice, useLiveEvent, useShell } from './runtime'
+import { api, Dialog, Notice, Page, PageHeader, useLiveEvent, useShell } from './runtime'
 
 /** 被回收项目的分页摘要。批次只用于辨别目标，不能代替服务端预检。 */
 interface RecycledProject {
@@ -23,7 +23,11 @@ interface ProjectImpact {
   token: string
   batch?: string
   tasks: number
+  iterations?: number
+  requirements: number
   milestones: number
+  workflows?: number
+  profiles?: number
   plans: number
   scripts: number
   pending: number
@@ -109,8 +113,8 @@ export function ProjectBatchDialog({ id, batch, onClose, onDone }: {
         <div className="space-y-3 text-sm">
           <p className="break-words font-medium">{value.name}{value.archived && ' · 已归档'}</p>
           <div className="grid grid-cols-2 gap-2 rounded-lg border border-line p-3">
-            <span>{value.tasks} 个任务</span><span>{value.milestones} 个里程碑</span>
-            <span>{value.plans} 个版本计划</span><span>{value.scripts} 个自定义脚本</span>
+            <span>{value.requirements ?? 0} 个需求</span><span>{value.iterations ?? 0} 个迭代</span><span>{value.tasks} 个任务</span><span>{value.milestones} 个里程碑</span>
+            <span>{value.workflows ?? 0} 个工作流版本</span><span>{value.profiles ?? 0} 个运行配置版本</span><span>{value.plans} 个版本计划</span><span>{value.scripts} 个自定义脚本</span>
           </div>
           {value.independent > 0 && <p>{value.independent} 项已单独回收，恢复项目时仍留在计划回收站。</p>}
           {value.changed > 0 && <p>回收后有 {value.changed} 项增减或归属变化，按当前状态恢复，保留后续修改。</p>}
@@ -125,12 +129,12 @@ export function ProjectBatchDialog({ id, batch, onClose, onDone }: {
   )
 }
 
-/** 接收 groups（分组控制器）与 onReload（重新加载全部项目的异步回调），返回回收站入口和按需加载的分页列表。加载失败可重试。 */
-export function ProjectRecycle({ onReload, groups }: { onReload: () => Promise<void>; groups: GroupController }) {
+/** 接收 groups（分组控制器）、inline（是否内嵌）与 onReload（重新加载全部项目的异步回调），返回回收站入口和按需加载的分页列表。加载失败可重试。 */
+export function ProjectRecycle({ onReload, groups, inline = false }: { onReload: () => Promise<void>; groups: GroupController; inline?: boolean }) {
   const { notify } = useShell()
   const writing = useRef(false)
   const [saving, setSaving] = useState(false)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(inline)
   const [target, setTarget] = useState<RecycledProject>()
   const [rows, setRows] = useState<RecycledProject[]>([])
   const [error, setError] = useState('')
@@ -152,7 +156,14 @@ export function ProjectRecycle({ onReload, groups }: { onReload: () => Promise<v
       setRows(previous => after ? [...previous, ...page.items] : page.items)
       setMore(page.more)
     } catch (e) {
-      if (!control.signal.aborted) setError(e instanceof Error ? e.message : '回收站读取失败')
+      if (control.signal.aborted) return
+      // 暂时断网可以继续展示旧数据。权限撤销时必须清掉当前工作区缓存的名称和标识。
+      const status = (e as { status?: number })?.status
+      if (status === 401 || status === 403) {
+        setRows([])
+        setMore(false)
+      }
+      setError(e instanceof Error ? e.message : '回收站读取失败')
     } finally {
       if (!control.signal.aborted) setLoading(false)
     }
@@ -190,27 +201,42 @@ export function ProjectRecycle({ onReload, groups }: { onReload: () => Promise<v
   }
 
   const busy = loading || saving || groups.busy
+  const content = (
+    <div className={inline ? 'space-y-3' : 'max-h-[55vh] space-y-3 overflow-y-auto'} aria-busy={busy}>
+      <RecycledGroups model={groups} disabled={busy} />
+      {error && <Notice tone="error">{error} <button className="ui-btn" type="button" disabled={busy} onClick={() => void load()}>重试</button></Notice>}
+      {rows.map(row => <RecycleRow key={row.id + '/' + row.batch} project={row.id} kind="project" id={row.id}
+        batch={row.batch} title={row.name} at={row.recycled_at} expires={row.expires_at} disabled={busy}
+        onCleanup={confirmation => void cleanup(row, confirmation)}>
+        <button type="button" className="ui-btn shrink-0" disabled={busy} onClick={() => setTarget(row)}>
+          <RotateCcw className="h-3.5 w-3.5" /> 预览恢复
+        </button>
+      </RecycleRow>)}
+      {loading ? <p role="status">正在加载…</p> : more ? <button type="button" className="ui-btn w-full" disabled={busy} onClick={() => void load(rows[rows.length - 1])}>加载更多</button>
+        : !rows.length && !error && <p className="py-6 text-center text-sm text-muted">没有已回收的项目</p>}
+    </div>
+  )
+  // 独立页面与原有弹窗使用同一套分页和批次预检。恢复后留在页面重读，不能直接复用上次的确认令牌。
+  const preview = target && <ProjectBatchDialog id={target.id} batch={target.batch} onClose={() => setTarget(undefined)}
+    onDone={() => { setTarget(undefined); setOpen(inline); void onReload() }} />
+  if (inline) return <>{content}{preview}</>
   return <>
     <button type="button" className="ui-btn" onClick={() => { setRows([]); setMore(false); setOpen(true) }}>
       <Trash2 className="h-3.5 w-3.5" /> 项目回收站
     </button>
-    {target ? <ProjectBatchDialog id={target.id} batch={target.batch} onClose={() => setTarget(undefined)}
-      onDone={() => { setTarget(undefined); setOpen(false); void onReload() }} /> : open &&
+    {target ? preview : open &&
       <Dialog title="项目回收站" description="单独回收的任务和里程碑可在各项目的计划看板中恢复。"
         onClose={() => { if (!writing.current && !groups.busy) setOpen(false) }} footer={<button type="button" disabled={saving || groups.busy} className="ui-btn" onClick={() => setOpen(false)}>关闭</button>}>
-        <div className="max-h-[55vh] space-y-3 overflow-y-auto" aria-busy={busy}>
-          <RecycledGroups model={groups} disabled={busy} />
-          {error && <Notice tone="error">{error} <button className="ui-btn" type="button" disabled={busy} onClick={() => void load()}>重试</button></Notice>}
-          {rows.map(row => <RecycleRow key={row.id + '/' + row.batch} project={row.id} kind="project" id={row.id}
-            batch={row.batch} title={row.name} at={row.recycled_at} expires={row.expires_at} disabled={busy}
-            onCleanup={confirmation => void cleanup(row, confirmation)}>
-            <button type="button" className="ui-btn shrink-0" disabled={busy} onClick={() => setTarget(row)}>
-              <RotateCcw className="h-3.5 w-3.5" /> 预览恢复
-            </button>
-          </RecycleRow>)}
-          {loading ? <p role="status">正在加载…</p> : more ? <button type="button" className="ui-btn w-full" disabled={busy} onClick={() => void load(rows[rows.length - 1])}>加载更多</button>
-            : !rows.length && !error && <p className="py-6 text-center text-sm text-muted">没有已回收的项目</p>}
-        </div>
+        {content}
       </Dialog>}
   </>
+}
+
+/** 接收 onReload（项目目录重读函数），返回独立回收站页面。目录和项目组分别报告错误，无额外写入。 */
+export function ProjectRecyclePage({ onReload }: { onReload: () => Promise<void> }) {
+  const groups = useProjectGroups(onReload)
+  return <Page>
+    <PageHeader title="项目回收站" description="查看已回收的项目和项目组。单独回收的任务与里程碑可在所属项目的计划页恢复。" />
+    <ProjectRecycle onReload={onReload} groups={groups} inline />
+  </Page>
 }

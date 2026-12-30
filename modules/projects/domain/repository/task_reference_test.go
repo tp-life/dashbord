@@ -13,3 +13,17 @@ func TestTaskNumbers(t *testing.T) {
 		t.Fatalf("解析到意外任务号 %v", got)
 	}
 }
+
+// TestDeliveryIntent 接收 t（文本用例环境），无返回值。跨行提升、截断编号、混用动作或旧议题语法触发请求时失败。
+func TestDeliveryIntent(t *testing.T) {
+	for message, want := range map[string]string{
+		"fixes #12": "", "closes task:123": "", "closes task:12a": "", "https://example.org/fixes task:12": "",
+		"prefixes task:12": "", "fixes\ntask:12": "", "task:12": "", "Fixes TASK:12.": "fixes",
+		"closes task:12 and fixes task:123": "closes", "fixes task:12 closes task:12": "",
+		"fixes task:12\nFIXES task:12": "fixes",
+	} {
+		if got := DeliveryIntent(message, 12); got != want {
+			t.Errorf("提交 %q 得到 %q，预期 %q", message, got, want)
+		}
+	}
+}

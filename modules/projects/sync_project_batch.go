@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"dashbord/modules/projects/domain/lifecycle"
+	"dashbord/modules/projects/domain/profile"
 	"dashbord/modules/projects/domain/script"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
@@ -62,6 +63,12 @@ func retainRecycled(rec syncer.ChangeRecord, base *wbstore.SyncState, opts synce
 // 返回合入回执或错误。把基线判断和正文写入放在同一个 SQLite 事务中，不能在读写间覆盖本机刚完成的恢复。
 func (a *ProjectsAdapter) applyProjectVersion(ctx context.Context, rec syncer.ChangeRecord, remote projectPayload, base *wbstore.SyncState, opts syncer.ApplyOpts, patch legacyPatch) (syncer.ApplyResult, error) {
 	var zero syncer.ApplyResult
+	if err := remote.Columns.Validate(); err != nil {
+		return zero, err
+	}
+	if !profile.ValidStage(remote.Stage) {
+		return zero, profile.ErrStage
+	}
 	if err := remote.Recycle.Validate(); err != nil {
 		return zero, err
 	}
@@ -98,9 +105,9 @@ func (a *ProjectsAdapter) applyProjectVersion(ctx context.Context, rec syncer.Ch
 			return zero, err
 		}
 	}
-	// 无账本的全新设备可以直接接收旧项目。只有本机存在组关联且旧格式缺少目标时才保守合并，
+	// 无账本的全新设备可以直接接收旧项目。本机存在阶段或组关联且旧格式缺少目标时保守合并，
 	// 避免重建同步账本时将旧版缺字段误认为解绑。带完整字段证明的明确解绑不走旧版路径。
-	if base == nil && (row == nil || local.GroupID == "" || remote.GroupID != "") {
+	if base == nil && (row == nil || (local.GroupID == "" || remote.GroupID != "") && (local.Stage == "" || remote.Stage != "") && (local.Columns == nil || remote.Columns != nil)) {
 		patch = nil
 	}
 	if rec.Deleted && row != nil && (local.Recycle != nil || outdatedRemoval(rec, base)) {
@@ -134,6 +141,10 @@ func (a *ProjectsAdapter) applyProjectVersion(ctx context.Context, rec syncer.Ch
 		var children bool
 		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM projects_tasks WHERE project_id=?1)
    OR EXISTS(SELECT 1 FROM projects_milestones WHERE project_id=?1)
+   OR EXISTS(SELECT 1 FROM projects_iterations WHERE project_id=?1)
+   OR EXISTS(SELECT 1 FROM projects_requirements WHERE project_id=?1)
+   OR EXISTS(SELECT 1 FROM projects_workflows WHERE project_id=?1)
+ OR EXISTS(SELECT 1 FROM projects_run_profiles WHERE project_id=?1)
    OR EXISTS(SELECT 1 FROM projects_release_plans WHERE project_id=?1)`, rec.EntityID).Scan(&children); err != nil {
 			return zero, err
 		}
@@ -149,6 +160,7 @@ func (a *ProjectsAdapter) applyProjectVersion(ctx context.Context, rec syncer.Ch
 		if err = tx.Commit(); err != nil {
 			return zero, err
 		}
+		a.st.aiRuns.cancel(rec.EntityID)
 		a.st.notifyDeleted(rec.EntityID, true)
 		return res, nil
 	}
@@ -183,6 +195,17 @@ func (a *ProjectsAdapter) applyProjectVersion(ctx context.Context, rec syncer.Ch
 	}
 	// 只核对实际选中的命令组。旧端只改其他字段且合并仍保留本机命令时，允许独立改动到达。
 	// 在原事务中判断，拦截旧端抹去稳定标识的整组写回，不影响明确选择历史快照的恢复操作。
+	// 先恢复旧端未携带的规则再计算规范摘要，避免数据库实际保留了限制而账本记录成空值。
+	// 资料只按标识与子项版本合并，不能跟随任一端的项目正文胜负。先合并再计算摘要以避免回环。
+	chosen.Knowledge = local.Knowledge.Merge(remote.Knowledge)
+	// 模板按内容标识独立合并，不能由项目正文的整条胜负决定。先合并再计算账本摘要，避免收敛后反复上传。
+	chosen.BriefTemplates = local.BriefTemplates.Merge(remote.BriefTemplates)
+	if chosen.AIPolicy == "" {
+		chosen.AIPolicy = local.AIPolicy
+	}
+	if raw == nil && res.Conflict != nil && (local.AIPolicy == "disabled" || remote.AIPolicy == "disabled") {
+		chosen.AIPolicy = "disabled"
+	}
 	if err := script.CheckUpgrade(scriptIdentities(local.Scripts), scriptIdentities(chosen.Scripts)); err != nil {
 		return zero, err
 	}
@@ -214,6 +237,10 @@ func (a *ProjectsAdapter) applyProjectVersion(ctx context.Context, rec syncer.Ch
 		}
 		if err = tx.Commit(); err != nil {
 			return zero, err
+		}
+		// 仅在提交后取消旧授权，避免同步事务失败却打断用户操作。
+		if chosen.AIPolicy != local.AIPolicy || chosen.Recycle != nil {
+			a.st.aiRuns.cancel(rec.EntityID)
 		}
 		res.Applied, res.NotifyChange = true, true
 	}

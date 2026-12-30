@@ -53,7 +53,7 @@ func TestRebuildAndBidirectionalQuery(t *testing.T) {
 		case "market-v2.references.v1":
 			return json.RawMessage(`{"links":[]}`), nil
 		case "projects.references.v1":
-			return json.RawMessage(`[{"id":"p1","name":"Dashbord v4","note_id":"n1"}]`), nil
+			return json.RawMessage(`[{"id":"p1","name":"Dashbord v4","ai_allowed":true,"note_id":"n1"}]`), nil
 		case "notes.list.v1":
 			return json.RawMessage(`{"notes":[{"id":"n1","title":"架构总览","locked":false,"ai_exclude":false}]}`), nil
 		default:
@@ -209,7 +209,7 @@ func TestLiveProjectLinks(t *testing.T) {
 	// 接收上下文与能力名（string），返回当前项目的最小 JSON 样本。未声明能力模拟缺席。
 	idx.read = func(_ context.Context, id string) (json.RawMessage, error) {
 		if id == "projects.references.v1" {
-			return json.RawMessage(`[{"id":"p","name":"项目甲"}]`), nil
+			return json.RawMessage(`[{"id":"p","name":"项目甲","ai_allowed":true}]`), nil
 		}
 		return nil, context.Canceled
 	}
@@ -256,5 +256,35 @@ func TestLiveProjectLinks(t *testing.T) {
 	b, err = idx.QueryRelated(t.Context(), instance)
 	if err != nil || len(b.Outbound)+len(b.Inbound) != 0 {
 		t.Fatalf("失效根对象 %+v %v", b, err)
+	}
+}
+
+// TestProjectAIReferences 接收 t（*testing.T），无返回值。旧版缺失策略不得视为允许，人工反查不受限制。
+func TestProjectAIReferences(t *testing.T) {
+	idx := &Index{}
+	// 输入上下文与能力标识，返回本地协议样本与空错误，无存储操作。
+	idx.read = func(context.Context, string) (json.RawMessage, error) {
+		return json.RawMessage(`[{"id":"legacy"},{"id":"blocked","ai_allowed":false},{"id":"allowed","ai_allowed":true}]`), nil
+	}
+	if got := idx.projects(t.Context(), true); len(got) != 1 || got["allowed"].ID == "" {
+		t.Fatal("项目反查未按当前授权过滤")
+	}
+	if got := idx.projects(t.Context(), false); len(got) != 3 {
+		t.Fatal("普通项目反查丢失")
+	}
+}
+
+// TestSharedKnowledgeLinks 接收 t（*testing.T），无返回值。使用纯消息样本校验多项目反向查询和主树重复项合并，错误即终止。
+func TestSharedKnowledgeLinks(t *testing.T) {
+	projects := map[string]projectMeta{"a": {ID: "a", NoteID: "shared", Knowledge: []string{"shared", "other"}}, "b": {ID: "b", Knowledge: []string{"shared"}}}
+	response := RelatedResponse{Entity: search.EntityRef{Module: "notes", Type: "note", ID: "shared"}}
+	projectNoteLinks(&response, projects)
+	if len(response.Inbound) != 2 || response.Inbound[0].Entity.ID != "a" || response.Inbound[1].Entity.ID != "b" {
+		t.Fatal("多项目反向引用不完整")
+	}
+	project := RelatedResponse{Entity: response.Inbound[0].Entity}
+	projectNoteLinks(&project, projects)
+	if len(project.Outbound) != 2 || project.Outbound[1].Entity.ID != "other" {
+		t.Fatal("主笔记与资料重复计数")
 	}
 }

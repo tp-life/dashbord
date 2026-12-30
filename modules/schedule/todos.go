@@ -420,7 +420,8 @@ func (m *Module) handleReorderTodos(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// handlePromoteTodo promotes a personal todo into a formal project task exclusively via CapabilityBroker (`projects.create_task.v1`).
+// handlePromoteTodo 接收 w（响应流）和 r（待办标识、目标及保留策略），无返回值。转入失败保留原待办。
+// 传递稳定标识和分钟估算，响应丢失可由同一来源重试。两侧分属独立事务，不跨模块持锁。
 func (m *Module) handlePromoteTodo(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	todo, err := m.st.GetScheduleTodo(id)
@@ -472,6 +473,8 @@ func (m *Module) handlePromoteTodo(w http.ResponseWriter, r *http.Request) {
 		status = "done"
 	}
 	payload, _ := json.Marshal(map[string]any{
+		"source_todo":    todo.ID,
+		"work":           map[string]any{"timing": map[string]int{"minutes": todo.EstMinutes}},
 		"project_id":     in.ProjectID,
 		"milestone_id":   in.MilestoneID,
 		"title":          todo.Title,
@@ -492,17 +495,41 @@ func (m *Module) handlePromoteTodo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 旧能力可能忽略来源字段，收到无法核对的回执时保留本地待办，避免删除唯一的关联依据。
+	var receipt struct {
+		ID      string `json:"id"`
+		Project string `json:"project_id"`
+		Work    struct {
+			Source string `json:"source_todo"`
+		} `json:"work"`
+	}
+	encoded, err := json.Marshal(rawRes)
+	if err != nil || json.Unmarshal(encoded, &receipt) != nil || receipt.ID == "" || receipt.Project != in.ProjectID || receipt.Work.Source != todo.ID {
+		httpx.WriteErr(w, http.StatusConflict, errors.New("无法核对任务来源，已保留待办，请先查看项目看板"))
+		return
+	}
+	// 消息调用期间可能发生本机或远端编辑。先核对来源版本，避免归档或删除用户刚补充的内容。
+	current, err := m.st.GetScheduleTodo(todo.ID)
+	if err != nil || !current.UpdatedAt.Equal(todo.UpdatedAt) {
+		httpx.WriteErr(w, http.StatusConflict, errors.New("项目已接收任务，原待办有变化，请核对后处理"))
+		return
+	}
 	deletedID := ""
 	if in.ArchiveTodo {
 		archived := *todo
 		archived.Done = true
 		archived.Repeat = RepeatNone
 		archived.RepeatUntil = nil
-		_, _ = m.st.UpdateScheduleTodo(todo.ID, archived)
+		_, err = m.st.UpdateScheduleTodo(todo.ID, archived)
 	} else if !in.KeepTodo {
-		if err := m.st.DeleteScheduleTodo(todo.ID); err == nil {
+		err = m.st.DeleteScheduleTodo(todo.ID)
+		if err == nil {
 			deletedID = todo.ID
 		}
+	}
+	if err != nil {
+		httpx.WriteErr(w, http.StatusConflict, errors.New("项目任务已保存，原待办处理失败，请核对后重试"))
+		return
 	}
 
 	m.todosChanged("待办转为项目任务：" + todo.Title)

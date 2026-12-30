@@ -52,12 +52,19 @@ func openHostStore(t *testing.T) *store.Store {
 	if err := wb.MigrateModule("projects", (&projects.Module{}).Migrations()); err != nil {
 		t.Fatal(err)
 	}
+	// 真实业务库由临时宿主提供。注册前串行安装部署所有者的版本，防止待办与恢复保护读到旧版表。
+	if err := wb.MigrateModule("deploy", (&deploy.Server{}).Migrations()); err != nil {
+		t.Fatal(err)
+	}
 	return st
 }
 
 // TestLocalDeploySupervisedProcessAndRollback 接收 t（测试对象），无返回值。真实注册后发布、回滚、控制或清理失败即报错。
 func TestLocalDeploySupervisedProcessAndRollback(t *testing.T) {
 	host := openHostStore(t)
+	// 项目投影跟随该宿主的真实注册。进程能力在后面单独切换，不应隐式取得其他宿主的项目凭据。
+	app, _ := moduletest.NewHost(t, "deploy", workbench.WithFeatures())
+	host.SetModuleBroker(app.Broker())
 	st := host.DeployRecords()
 	dataDir := t.TempDir()
 
@@ -73,8 +80,7 @@ func TestLocalDeploySupervisedProcessAndRollback(t *testing.T) {
 		ArtifactsDir: filepath.Join(dataDir, "artifacts"),
 	}
 	// 与旗舰一致，先注册部署再注册可选提供方，不手工注入进程控制器。
-	app, _ := moduletest.NewHost(t, "deploy", workbench.WithFeatures())
-	if err := app.Register(deploy.NewServer(st, eng), localMod); err != nil {
+	if err := app.Register(deploy.NewServer(st, eng), projects.NewWithStore(host.ProjectsStore()), localMod); err != nil {
 		t.Fatal(err)
 	}
 	if eng.ProcessCtrl == nil {
@@ -385,6 +391,17 @@ func TestLocalDeploymentAuthority(t *testing.T) {
 	local.RegisterCapabilities(b)
 	ctx := context.Background()
 	caller := broker.BuiltinCaller("deploy")
+	// 设备认证仅接受由原生执行器创建的写入口。即便调用者有部署权限，序列化请求也不能取得口令。
+	const sudoInput = "local.sudo_input.v1"
+	if _, err := b.Call(ctx, caller, sudoInput, json.RawMessage(`{}`)); err == nil {
+		t.Fatal("本机认证不能通过通用接口调用")
+	}
+	if _, err := b.CallLocal(ctx, caller, sudoInput, json.RawMessage(`{}`)); !errors.Is(err, broker.ErrCapabilityDenied) {
+		t.Fatalf("原生认证应拒绝伪造的输入 %v", err)
+	}
+	if _, err := b.CallLocal(ctx, broker.BuiltinCaller("other"), sudoInput, nil); !errors.Is(err, broker.ErrCapabilityDenied) {
+		t.Fatalf("未授权调用者应被拒绝 %v", err)
+	}
 	raw := json.RawMessage(fmt.Sprintf(`{"op":"remove","project_id":"owner","service_id":%q}`, svc.ID))
 	if _, err := b.Call(ctx, caller, monitor.DeploymentProcessV1, raw); err == nil {
 		t.Fatal("通用接口不应获得本机执行权")

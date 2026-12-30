@@ -4,6 +4,7 @@ package refs
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 
@@ -156,13 +157,20 @@ func projectNoteLinks(res *RelatedResponse, projects map[string]projectMeta) {
 	root := res.Entity
 	switch root.Module + ":" + root.Type {
 	case "projects:project":
-		if id := projects[root.ID].NoteID; id != "" {
+		p := projects[root.ID]
+		// 同一篇可能同时成为主笔记和独立资料。合并导航项，避免双向引用计数随主树切换重复。
+		seen := map[string]bool{}
+		for _, id := range append([]string{p.NoteID}, p.Knowledge...) {
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
 			res.Outbound = append(res.Outbound, RelatedItem{Entity: search.EntityRef{Module: "notes", Type: "note", ID: id}, Relation: "linked_note"})
 		}
 	case "notes:note":
 		var ids []string
 		for _, p := range projects {
-			if p.NoteID == root.ID {
+			if p.linksNote(root.ID) {
 				ids = append(ids, p.ID)
 			}
 		}
@@ -174,4 +182,9 @@ func projectNoteLinks(res *RelatedResponse, projects map[string]projectMeta) {
 			res.Inbound = append(res.Inbound, RelatedItem{Entity: search.EntityRef{Module: "projects", Type: "project", ID: id}, Relation: "linked_note"})
 		}
 	}
+}
+
+// linksNote 接收笔记稳定标识（string），返回是否属于主笔记或当前有效资料，无错误。只使用所有者本次返回的可见关系。
+func (p projectMeta) linksNote(id string) bool {
+	return id != "" && (p.NoteID == id || slices.Contains(p.Knowledge, id))
 }

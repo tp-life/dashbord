@@ -1,3 +1,4 @@
+// 宿主组合场景验证项目与部署分区的多设备收敛、备份和凭据隔离。
 package adapters_test
 
 import (
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/syncer"
 
 	"dashbord/internal/events"
@@ -53,7 +55,12 @@ func assertBuildArgsHidden(t *testing.T, d *testDevice, kind, id string) {
 func newProjectsTestDevice(t *testing.T, be syncer.Backend, name string, mods map[string]bool) *testDevice {
 	t.Helper()
 	d := newTestDevice(t, be, name, mods)
-	// Registered like the App does: with the catalog entry and refresh events projects declares.
+	// 每台设备提供独立的项目只读能力。同步只传引用，交互式创建实例仍必须由本机项目核对。
+	b := broker.New(nil, nil)
+	if err := d.st.ProjectsStore().ProvideDeploymentReader(b); err != nil {
+		t.Fatal(err)
+	}
+	d.st.SetModuleBroker(b)
 	pm := modprojects.NewWithStore(d.st.ProjectsStore())
 	meta := pm.SyncMeta()
 	d.eng.RegisterModule(newProjectsAdapter(t, d.st), &meta, pm.SyncRefreshEvents())
@@ -347,6 +354,8 @@ func TestProjectsTodoPromoteCrossModuleSync(t *testing.T) {
 	}
 }
 
+// TestProjectsOfflineTaskNumberCollisionAndSlugDisambiguation 接收 t（双设备同步环境），无返回值。
+// 编号、历史归属或别名发生分歧时失败。只通过宿主注册的公开仓储和同步入口观察两端结果。
 func TestProjectsOfflineTaskNumberCollisionAndSlugDisambiguation(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	mods := map[string]bool{store.SyncModProjects: true}
@@ -368,7 +377,7 @@ func TestProjectsOfflineTaskNumberCollisionAndSlugDisambiguation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Offline: BOTH devices create a new task in proj -> BOTH get local number #2!
+	// 双端离线创建，初始展示号相同，稳定标识保持独立。
 	tA, err := devA.st.ProjectsStore().CreateTask(modprojects.Task{ProjectID: proj.ID, Title: "A离线任务"})
 	if err != nil {
 		t.Fatal(err)
@@ -381,7 +390,7 @@ func TestProjectsOfflineTaskNumberCollisionAndSlugDisambiguation(t *testing.T) {
 		t.Fatalf("expected colliding local task numbers #2/#2, got %d/%d", tA.Number, tB.Number)
 	}
 
-	// Offline: BOTH devices also create distinct projects with the same slug "dup-app".
+	// 同时创建别名相同但归属不同的两个项目。
 	pA, err := devA.st.ProjectsStore().CreateProject(modprojects.Project{Name: "Dup A", Slug: "dup-app", Kind: modprojects.ProjectKindCode})
 	if err != nil {
 		t.Fatal(err)
@@ -391,7 +400,7 @@ func TestProjectsOfflineTaskNumberCollisionAndSlugDisambiguation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Sync A -> B -> A -> B so any renumbering/slug disambiguation propagates everywhere.
+	// 两端依次读取对方操作，并回传重新分配后的标识。
 	for _, d := range []*testDevice{devA, devB, devA, devB} {
 		if _, err := d.eng.RunSync(ctx, nil); err != nil {
 			t.Fatal(err)
@@ -407,6 +416,11 @@ func TestProjectsOfflineTaskNumberCollisionAndSlugDisambiguation(t *testing.T) {
 	gotAB, _ := devB.st.ProjectsStore().GetTask(tA.ID)
 	gotBA, _ := devA.st.ProjectsStore().GetTask(tB.ID)
 	gotBB, _ := devB.st.ProjectsStore().GetTask(tB.ID)
+	for _, row := range []*modprojects.Task{gotAA, gotAB, gotBA, gotBB} {
+		if row.Number != 2 && (row.Work == nil || len(row.Work.PreviousNumbers) != 1 || row.Work.PreviousNumbers[0] != 2) {
+			t.Fatal("改号后丢失双端共用的原始编号", row)
+		}
+	}
 	if gotAA.Number != gotAB.Number || gotBA.Number != gotBB.Number || gotAA.Number == gotBA.Number {
 		t.Fatalf("task numbers failed to converge uniquely: A=(%d,%d) B=(%d,%d)", gotAA.Number, gotBA.Number, gotAB.Number, gotBB.Number)
 	}
@@ -714,8 +728,8 @@ func TestProjectsPinnedLinksAndScriptEnvCredentialsSync(t *testing.T) {
 	}
 }
 
-// TestProjectsSyncDeployments 用 t（*testing.T）验证部署同步、凭据隔离和删除归属。
-// 无返回值。项目墓碑不得生成部署墓碑，显式移除部署和删除主机仍验证原有行为。
+// TestProjectsSyncDeployments 用 t（*testing.T）验证部署环境、实例同步、凭据隔离和删除归属。
+// 无返回值。只有明确删除实例才产生部署墓碑，项目和主机操作均须保留其他设备的部署。
 func TestProjectsSyncDeployments(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	mods := map[string]bool{store.SyncModProjects: true, store.SyncModHosts: true}
@@ -800,8 +814,25 @@ func TestProjectsSyncDeployments(t *testing.T) {
 
 	// 主机与项目使用真实适配器，远端动作只提交模拟的成功证据。两端不能共享本机产物或发布日志。
 	ds := devA.st.DeployStore()
+	// 由部署所有者生成独立的环境记录。远端实例只携带稳定键，本机实例即使引用同一环境也不外发。
+	env, err := ds.SaveEnvironment(ctx, delivery.Environment{ProjectID: proj.ID, Name: "灰度", Risk: "staging"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep, err = ds.AssignEnvironment(ctx, *dep, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ds.AssignEnvironment(ctx, *localDep, env); err != nil {
+		t.Fatal(err)
+	}
 	receipt, err := ds.CreateRelease(deploymodel.Release{DeploymentID: dep.ID, Action: "deploy", Status: "running"})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// 仅当前版本的内容摘要跨设备传输，B 不应因此获得本机文件登记。
+	digest := strings.Repeat("a", 64)
+	if _, err := ds.CreateArtifact(deploymodel.Artifact{ID: "local-only-artifact", ProjectID: proj.ID, Version: "build", SHA256: digest}); err != nil {
 		t.Fatal(err)
 	}
 	receipt.ArtifactID, receipt.Version = "local-only-artifact", "20261218-100000-abc123"
@@ -834,6 +865,15 @@ func TestProjectsSyncDeployments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected remote deployment on B, got err=%v", err)
 	}
+	if gotB.CurrentArtifactSHA256 != digest {
+		t.Fatal("当前版本缺少可核对的内容摘要")
+	}
+	if _, err := devB.st.DeployStore().GetArtifact(receipt.ArtifactID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("本机包登记不应复制到设备 B")
+	}
+	if gotB.EnvironmentID != env.ID || gotB.EnvironmentName != env.Name || gotB.EnvironmentRisk != env.Risk {
+		t.Fatal("部署环境与实例分配未共同到达 B")
+	}
 	if gotB.InstanceName != "primary" || gotB.RemoteDir != "/opt/dashbord/apps/webapi-primary" ||
 		gotB.CurrentRelease != "20261218-100000-abc123" || gotB.LastDeployedAt == nil {
 		t.Fatalf("unexpected deployment config/release on B: %+v", gotB)
@@ -858,6 +898,12 @@ func TestProjectsSyncDeployments(t *testing.T) {
 	}
 
 	// B sets its own local secrets and runtime state; A updates AutoStart -> B's secrets & runtime stay intact!
+	// 设备 B 只更名，设备 A 独立修改实例自启。两条记录分别合入后再复用下方零上传和备份断言。
+	renamed := env
+	renamed.Name = "区域灰度"
+	if _, err := devB.st.DeployStore().SaveEnvironment(ctx, renamed, env.Name); err != nil {
+		t.Fatal(err)
+	}
 	depBLocal := *gotB
 	depBLocal.DockerConfig.BuildArgs = []deploymodel.EnvVar{{Key: "TOKEN", Value: "build-local-B"}}
 	depBLocal.EnvVars = []deploymodel.EnvVar{{Key: "DB_PASS", Value: "local-B-secret"}}
@@ -923,6 +969,9 @@ func TestProjectsSyncDeployments(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotB, _ = devB.st.DeployStore().GetDeployment(dep.ID)
+	if gotB.CurrentArtifactSHA256 != "" {
+		t.Fatal("切换到未知版本未清除旧摘要")
+	}
 	if gotB.CurrentRelease != "20261218-110000-def456" {
 		t.Fatalf("expected new release synced to B, got %q", gotB.CurrentRelease)
 	}
@@ -944,14 +993,14 @@ func TestProjectsSyncDeployments(t *testing.T) {
 		t.Fatalf("RestoreSnapshot failed: %v", err)
 	}
 	gotC, err := devC.st.DeployStore().GetDeployment(dep.ID)
-	if err != nil || gotC.CurrentRelease != "20261218-110000-def456" || len(gotC.DockerConfig.BuildArgs) != 1 || gotC.DockerConfig.BuildArgs[0].Value != "build-secret-A" || len(gotC.EnvVars) != 1 || gotC.EnvVars[0].Value != "secret-db-A" {
+	if err != nil || gotC.EnvironmentID != env.ID || gotC.EnvironmentName != renamed.Name || gotC.EnvironmentRisk != env.Risk || gotC.CurrentRelease != "20261218-110000-def456" || len(gotC.DockerConfig.BuildArgs) != 1 || gotC.DockerConfig.BuildArgs[0].Value != "build-secret-A" || len(gotC.EnvVars) != 1 || gotC.EnvVars[0].Value != "secret-db-A" {
 		t.Fatalf("restored deployment mismatch on C: err=%v dep=%+v", err, gotC)
 	}
 	if _, err := devC.st.DeployStore().GetDeployment(localDep.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected __local__ deployment excluded from snapshot, got err=%v", err)
 	}
 
-	// Cascade delete via DeleteDeployment.
+	// 仅显式删除部署实例才向另一端传播实例墓碑。
 	dep2, err := devA.st.DeployStore().CreateDeployment(deploymodel.Deployment{
 		ProjectID:    proj.ID,
 		HostID:       host.ID,
@@ -975,7 +1024,7 @@ func TestProjectsSyncDeployments(t *testing.T) {
 		t.Fatalf("expected dep2 deleted on B after DeleteDeployment, got err=%v", err)
 	}
 
-	// Cascade delete via DeleteHost.
+	// 主机仍被部署引用时拒绝删除，再次同步也不应清理另一端的实例。
 	depHost, err := devA.st.DeployStore().CreateDeployment(deploymodel.Deployment{
 		ProjectID:    proj.ID,
 		HostID:       host.ID,
@@ -987,13 +1036,17 @@ func TestProjectsSyncDeployments(t *testing.T) {
 	}
 	_, _ = devA.eng.RunSync(ctx, nil)
 	_, _ = devB.eng.RunSync(ctx, nil)
-	if err := devA.st.DeployStore().DeleteHost(host.ID); err != nil {
-		t.Fatal(err)
+	if err := devA.st.DeployStore().DeleteHost(host.ID); err == nil {
+		t.Fatal("仍有关联实例时删除了机器")
 	}
-	_, _ = devA.eng.RunSync(ctx, nil)
-	_, _ = devB.eng.RunSync(ctx, nil)
-	if _, err := devB.st.DeployStore().GetDeployment(depHost.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("expected depHost deleted on B after DeleteHost, got err=%v", err)
+	for _, device := range []*testDevice{devA, devB} {
+		if _, err := device.eng.RunSync(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		d, err := device.st.DeployStore().GetDeployment(depHost.ID)
+		if err != nil || d.HostID != host.ID || d.HostMissing {
+			t.Fatal("拒绝删除后仍丢失机器或部署绑定", err)
+		}
 	}
 
 	// 项目删除只影响项目，不能清除任何设备上的实例或发送部署墓碑。

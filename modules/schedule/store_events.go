@@ -87,8 +87,14 @@ func scanEvent(r rowScanner) (ScheduleEvent, error) {
 	return e, nil
 }
 
+// ListScheduleEvents 无参数，返回未删除的日程或查询错误。单次游标读无需写锁。
 func (s *scheduleStore) ListScheduleEvents() ([]ScheduleEvent, error) {
-	rows, err := s.db().Query(`SELECT ` + eventCols + ` FROM schedule_events WHERE deleted_at IS NULL ORDER BY start_at`)
+	return listLiveEvents(s.db())
+}
+
+// listLiveEvents 接收连接或事务，返回活动日程及读取错误。预约时用同一事务复查，避免并发写入穿透确认。
+func listLiveEvents(db scheduleQueryer) ([]ScheduleEvent, error) {
+	rows, err := db.Query(`SELECT ` + eventCols + ` FROM schedule_events WHERE deleted_at IS NULL ORDER BY start_at`)
 	if err != nil {
 		return nil, err
 	}

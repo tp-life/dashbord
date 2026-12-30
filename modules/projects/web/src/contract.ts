@@ -68,11 +68,13 @@ export interface ProjectsNavAction {
   run: () => void
 }
 
-/** Per-project instance counts shown in 全部项目. */
+/** 项目导航插槽的运行计数。停止和未知为可选扩展，缺失时不能从异常数倒推。 */
 export interface ProjectRunStats {
   total: number
   running: number
   bad: number
+  stopped?: number
+  unknown?: number
 }
 
 /** What 部署 adds to a project's 部署 tab. */
@@ -122,6 +124,8 @@ export interface ProjectsNavSection {
   /** Projects changed (imported, removed, edited): reload what depends on them. */
   refresh?: () => void
   projectStats?: Map<string, ProjectRunStats>
+  /** 仅完整快照明确就绪时，统计中缺少项目才代表零实例。旧贡献者未提供标志时按未知处理。 */
+  projectStatsReady?: boolean
   /** The body of a project's 部署 tab. */
   deployTab?: (args: ProjectDeployTabArgs) => ReactNode
   /** The project's local services (undefined: the section has nothing for it). */

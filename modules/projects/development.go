@@ -74,15 +74,15 @@ func (s *Store) development(ctx context.Context, tomorrow time.Time) (developmen
 		return out, err
 	}
 	// 先选定五个未完成里程碑再按项目和里程碑联合匹配，防止悬空或异常跨项目标识污染进度。
-	// 两个相关计数直接从覆盖索引读取。避免连接后按里程碑重新分组，把大型计划的每条任务写入临时排序表。
+	// 按当前项目先排除取消项和有有效子项的父任务。子项可以属于其他里程碑，所以不能只在目标内部排重。
 	ms, err := tx.QueryContext(ctx, `WITH upcoming AS MATERIALIZED (
 		SELECT m.id,m.project_id,p.name,m.title,m.due_at,m.created_at
 		FROM projects_live_milestones m JOIN projects_items p ON p.id=m.project_id
 		WHERE p.archived=0 AND m.done=0
 		ORDER BY m.due_at IS NULL,m.due_at,m.created_at,m.id LIMIT 5
 	) SELECT u.id,u.project_id,u.name,u.title,u.due_at,
-		(SELECT count(*) FROM projects_live_tasks t WHERE t.milestone_id=u.id AND t.project_id=u.project_id),
-		(SELECT count(*) FROM projects_live_tasks t WHERE t.milestone_id=u.id AND t.project_id=u.project_id AND t.status='done')
+		(SELECT count(*) FROM projects_effective_tasks t WHERE t.milestone_id=u.id AND t.project_id=u.project_id),
+		(SELECT count(*) FROM projects_effective_tasks t WHERE t.milestone_id=u.id AND t.project_id=u.project_id AND t.status='done')
 	FROM upcoming u ORDER BY u.due_at IS NULL,u.due_at,u.created_at,u.id`)
 	if err != nil {
 		return out, err
@@ -112,4 +112,47 @@ func (m *Module) handleDevelopment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// listActivity 只返回每个项目最近更新的一条进行中任务。标题用于展示，不作为任务身份或写操作凭据。
+type listActivity struct {
+	ProjectID string    `json:"project_id"`
+	Title     string    `json:"title"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// projectListActivity 接收 ctx（context.Context，请求取消信号），返回列表摘要和读取错误。
+// 单条只读语句共享同一快照，无需额外事务或写锁。先对可见任务排名再回读标题，避免复制全部任务正文。
+// 同一时刻用任务标识确定次序，不能依赖 SQLite 的物理行顺序或用一个全局条数限制截掉后面的项目。
+func (s *Store) projectListActivity(ctx context.Context) ([]listActivity, error) {
+	rows, err := s.db.QueryContext(ctx, `WITH ranked AS (
+		SELECT id,row_number() OVER (PARTITION BY project_id ORDER BY updated_at DESC,id) AS position
+		FROM projects_live_tasks WHERE status='doing'
+	) SELECT t.project_id,t.title,t.updated_at FROM ranked r JOIN projects_tasks t ON t.id=r.id
+		JOIN projects_live_items p ON p.id=t.project_id WHERE r.position=1 ORDER BY t.project_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]listActivity, 0)
+	for rows.Next() {
+		var item listActivity
+		if err = rows.Scan(&item.ProjectID, &item.Title, &item.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// handleListActivity 接收 w（http.ResponseWriter）和 r（*http.Request），无返回值。
+// 摘要失败单独报告，不影响普通项目清单。禁止浏览器缓存包含任务标题的结果。
+func (m *Module) handleListActivity(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	rows, err := m.st.projectListActivity(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "暂时无法读取进行中任务"})
+		return
+	}
+	writeJSON(w, http.StatusOK, rows)
 }

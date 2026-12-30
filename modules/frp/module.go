@@ -121,6 +121,7 @@ func NewWithStore(st *Store, runner cmdkit.Runner, local LocalServices, dataDir 
 		serverLiveCache: map[string]cachedServerLive{},
 		clientLiveCache: map[string]cachedClientLive{},
 	}
+
 }
 
 func (m *Module) lockKey(key string) func() {

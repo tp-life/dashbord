@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +13,8 @@ import (
 	"github.com/google/uuid"
 )
 
+// validateJumpHost 接收 hostID 与 jumpHostID（当前机器和跳板机标识），返回循环、缺失、深度或查询错误。
+// 只读链路校验不持有事务，写入时再次核对直接引用，实际建立会话前仍需完整解析链路。
 func (s *Store) validateJumpHost(hostID, jumpHostID string) error {
 	jumpHostID = strings.TrimSpace(jumpHostID)
 	if jumpHostID == "" {
@@ -51,11 +52,13 @@ func (s *Store) validateJumpHost(hostID, jumpHostID string) error {
 // CreateHost 接收 in（HostInput，新主机资料），返回已保存的主机或校验、加密和持久化错误。
 // 托管密钥从核对到单条 INSERT 期间禁止本机删除。其他认证方式不占用绑定锁，无需跨所有者事务。
 func (s *Store) CreateHost(in HostInput) (*Host, error) {
-    if in.AuthType=="managed_key"{
-        s.hooks.ManagedKeyMu.Lock()
-        defer s.hooks.ManagedKeyMu.Unlock()
-        if err:=s.checkManagedBinding(nil,in);err!=nil{return nil,err}
-    }
+	if in.AuthType == "managed_key" {
+		s.hooks.ManagedKeyMu.Lock()
+		defer s.hooks.ManagedKeyMu.Unlock()
+		if err := s.checkManagedBinding(nil, in); err != nil {
+			return nil, err
+		}
+	}
 	now := time.Now().UTC()
 	id := uuid.NewString()
 	if in.Port <= 0 {
@@ -76,6 +79,10 @@ func (s *Store) CreateHost(in HostInput) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 托管认证只能通过标识解析。表单遗留的内联内容不能成为绕过密钥撤销的备用凭据。
+	if in.AuthType == "managed_key" {
+		in.KeyContent = ""
+	}
 	keyEnc, err := s.cipher.Encrypt(in.KeyContent)
 	if err != nil {
 		return nil, err
@@ -85,39 +92,49 @@ func (s *Store) CreateHost(in HostInput) (*Host, error) {
 		return nil, err
 	}
 
-	_, err = s.db.Exec(`
+	// 与主机删除在 SQLite 写入点互斥。若跳板刚被删除，本语句不会插入带失效目标的新机器。
+	result, err := s.db.Exec(`
 		INSERT INTO hosts (
 			id, name, group_name, host, port, username, auth_type,
 			password_enc, key_path, ssh_key_id, key_content_enc, sudo_password_enc, use_ssh_pass_for_sudo,
 			jump_host_id, via_proxy, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE ?='' OR EXISTS(SELECT 1 FROM hosts WHERE id=?)
 	`, id, strings.TrimSpace(in.Name), strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Host),
 		in.Port, strings.TrimSpace(in.Username), in.AuthType,
 		passEnc, strings.TrimSpace(in.KeyPath), strings.TrimSpace(in.SSHKeyID), keyEnc, sudoEnc, boolToInt(in.UseSSHPassForSudo),
-		jumpHostID, boolToInt(in.ViaProxy), now, now)
+		jumpHostID, boolToInt(in.ViaProxy), now, now, jumpHostID, jumpHostID)
 	if err != nil {
 		return nil, err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return nil, err
+	} else if n != 1 {
+		return nil, errors.New("跳板机已不可用，请重新选择")
 	}
 	if strings.TrimSpace(in.LocalKeyPath) != "" {
 		_ = s.SetHostLocalKeyPath(id, in.LocalKeyPath)
 	}
 	s.recordSyncChange(SyncModHosts, "host", id, false)
-	return s.GetHost(id)
+	return s.hostForDisplay(id)
 }
 
 // UpdateHost 接收 id（主机标识）与 in（HostInput，编辑结果），返回保存后的主机或授权、校验、加密与写入错误。
 // 读取旧值前获取绑定锁，避免另一条更新先解绑后删除密钥，本次仍按未改动的旧引用放行。主机资料单条更新。
 func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
-    s.hooks.ManagedKeyMu.Lock()
-    defer s.hooks.ManagedKeyMu.Unlock()
+	s.hooks.ManagedKeyMu.Lock()
+	defer s.hooks.ManagedKeyMu.Unlock()
 	if IsLocalHostID(id) {
 		return nil, errors.New("本机为内置部署目标，不可修改")
 	}
-	existing, err := s.GetHost(id)
+	// 编辑只读取主机自身存储的字段，不加载用于拨号的托管私钥和跳板链，避免改名时复制密钥库明文。
+	existing, err := s.scanHost(s.db.QueryRow(hostSelectSQL+" WHERE h.id=?", id))
 	if err != nil {
 		return nil, err
 	}
-    if err:=s.checkManagedBinding(existing,in);err!=nil{return nil,err}
+	if err := s.checkManagedBinding(existing, in); err != nil {
+		return nil, err
+	}
 	if in.Port <= 0 {
 		in.Port = 22
 	}
@@ -125,11 +142,14 @@ func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
 		in.GroupName = "默认分组"
 	}
 	jumpHostID := strings.TrimSpace(in.JumpHostID)
-	if err := s.validateJumpHost(id, jumpHostID); err != nil {
-		return nil, err
+	// 同步到达顺序可能使已有跳板暂时缺席。保留原标识时允许编辑，改变目标才重新验证。
+	if jumpHostID != existing.JumpHostID {
+		if err := s.validateJumpHost(id, jumpHostID); err != nil {
+			return nil, err
+		}
 	}
 
-	// Keep existing secrets if incoming fields are blank
+	// 空表单字段保留原凭据，显式清空以及切换到托管认证时按对应规则处理。
 	password := existing.Password
 	if in.Password != "" {
 		password = in.Password
@@ -137,7 +157,9 @@ func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
 		password = ""
 	}
 	keyContent := existing.KeyContent
-	if in.KeyContent != "" {
+	if in.AuthType == "managed_key" {
+		keyContent = ""
+	} else if in.KeyContent != "" {
 		keyContent = in.KeyContent
 	}
 	sudoPassword := existing.SudoPassword
@@ -165,24 +187,29 @@ func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
 	if strings.TrimSpace(in.Host) != existing.Host || in.Port != existing.Port {
 		hostKeyFP = ""
 	}
-	_, err = s.db.Exec(`
+	result, err := s.db.Exec(`
 		UPDATE hosts SET
 			name=?, group_name=?, host=?, port=?, username=?, auth_type=?,
 			password_enc=?, key_path=?, ssh_key_id=?, key_content_enc=?, sudo_password_enc=?, use_ssh_pass_for_sudo=?,
 			jump_host_id=?, via_proxy=?, host_key_fp=?, updated_at=?
-		WHERE id=?
+		WHERE id=? AND (?='' OR jump_host_id=? OR EXISTS(SELECT 1 FROM hosts WHERE id=?))
 	`, strings.TrimSpace(in.Name), strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Host),
 		in.Port, strings.TrimSpace(in.Username), in.AuthType,
 		passEnc, strings.TrimSpace(in.KeyPath), strings.TrimSpace(in.SSHKeyID), keyEnc, sudoEnc, boolToInt(in.UseSSHPassForSudo),
-		jumpHostID, boolToInt(in.ViaProxy), hostKeyFP, now, id)
+		jumpHostID, boolToInt(in.ViaProxy), hostKeyFP, now, id, jumpHostID, jumpHostID, jumpHostID)
 	if err != nil {
 		return nil, err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return nil, err
+	} else if n != 1 {
+		return nil, errors.New("机器或跳板已不可用，请刷新后重新选择")
 	}
 	if in.AuthType == "key_file" {
 		_ = s.SetHostLocalKeyPath(id, in.LocalKeyPath)
 	}
 	s.recordSyncChange(SyncModHosts, "host", id, false)
-	return s.GetHost(id)
+	return s.hostForDisplay(id)
 }
 
 func (s *Store) UpdateHostProbe(id string, osInfo, arch, bootTime, uptimeText string, cpu, mem, disk float64, tools InstalledTools, status, lastErr string) (*Host, error) {
@@ -300,56 +327,7 @@ func (s *Store) ResetHostKeyFP(id string) (*Host, error) {
 	return s.GetHost(id)
 }
 
-func (s *Store) DeleteHost(id string) error {
-	if IsLocalHostID(id) {
-		return errors.New("本机为内置部署目标，不可删除")
-	}
-	// Prevent silently breaking hosts that use this host as a jump bastion
-	rows, err := s.db.Query(`SELECT name FROM hosts WHERE jump_host_id=?`, id)
-	if err == nil {
-		var dependents []string
-		for rows.Next() {
-			var n string
-			if rows.Scan(&n) == nil {
-				dependents = append(dependents, n)
-			}
-		}
-		_ = rows.Close()
-		if len(dependents) > 0 {
-			return fmt.Errorf("无法删除：以下机器正通过该机作为跳板机连接（%s），请先修改它们的跳板机设置", strings.Join(dependents, "、"))
-		}
-	}
-
-	var depIDs []string
-	if dRows, dErr := s.db.Query(`SELECT id FROM deployments WHERE host_id=?`, id); dErr == nil {
-		for dRows.Next() {
-			var did string
-			if dRows.Scan(&did) == nil {
-				depIDs = append(depIDs, did)
-			}
-		}
-		_ = dRows.Close()
-	}
-
-	res, err := s.db.Exec(`DELETE FROM hosts WHERE id=?`, id)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	_, _ = s.db.Exec(`DELETE FROM deployments WHERE host_id=?`, id)
-	_, _ = s.db.Exec(`DELETE FROM host_local_overrides WHERE host_id=?`, id)
-	s.onHostDeleted(id)
-	s.recordSyncChange(SyncModHosts, "host", id, true)
-	for _, did := range depIDs {
-		s.recordSyncChange(SyncModProjects, "deployment", did, true)
-	}
-	return nil
-}
-
-// HostSyncRow holds only static, portable host configuration (runtime probes are strictly excluded).
+// HostSyncRow 仅包含可携带的静态配置，不保存本机跳板解析结果或探测状态。
 type HostSyncRow struct {
 	ID                string    `json:"id"`
 	Name              string    `json:"name"`
@@ -373,16 +351,25 @@ type HostSyncRow struct {
 // SyncUpsertHost 接收 r（HostSyncRow，远端主机）和 includeSecrets（是否接收凭据），返回加密或写入错误。
 // 与本机绑定操作串行，但远端不强制解析密钥。单条合入保留本机探活与路径，不重复登记出站。
 func (s *Store) SyncUpsertHost(r HostSyncRow, includeSecrets bool) error {
-    s.hooks.ManagedKeyMu.Lock()
-    defer s.hooks.ManagedKeyMu.Unlock()
-	existing, _ := s.getHostShallow(r.ID)
-	password := ""
-	keyContent := ""
-	sudoPassword := ""
+	s.hooks.ManagedKeyMu.Lock()
+	defer s.hooks.ManagedKeyMu.Unlock()
+	return s.upsertHost(s.db, r, includeSecrets)
+}
+
+// upsertHost 接收 dst（syncRecordWriter，数据库或恢复事务）、r（机器快照）、includeSecrets（凭据授权）。
+// 返回校验、加密或写入错误。调用者先获取绑定锁；恢复期间只使用传入的事务，避免等待占用中的单连接。
+func (s *Store) upsertHost(dst syncRecordWriter, r HostSyncRow, includeSecrets bool) error {
+	if strings.TrimSpace(r.ID) == "" || IsLocalHostID(r.ID) {
+		return errors.New("不能恢复空标识或虚拟本机档案")
+	}
+	// 关闭凭据合入时由下方单条 UPSERT 原样保留本机密文，避免先读取运行时已解析的密钥再写回主机。
+	// 旧端即使随托管标识附带了内联私钥，也不能将它保存为独立凭据。
+	var password, keyContent, sudoPassword string
 	if includeSecrets {
-		password, keyContent, sudoPassword = r.Password, r.KeyContent, r.SudoPassword
-	} else if existing != nil {
-		password, keyContent, sudoPassword = existing.Password, existing.KeyContent, existing.SudoPassword
+		password, sudoPassword = r.Password, r.SudoPassword
+		if r.AuthType != "managed_key" {
+			keyContent = r.KeyContent
+		}
 	}
 	passEnc, err := s.cipher.Encrypt(password)
 	if err != nil {
@@ -409,7 +396,7 @@ func (s *Store) SyncUpsertHost(r HostSyncRow, includeSecrets bool) error {
 	if r.AuthType == "" {
 		r.AuthType = "password"
 	}
-	_, err = s.db.Exec(`
+	_, err = dst.Exec(`
 		INSERT INTO hosts (
 			id, name, group_name, host, port, username, auth_type,
 			password_enc, key_path, ssh_key_id, key_content_enc, sudo_password_enc, use_ssh_pass_for_sudo,
@@ -418,22 +405,17 @@ func (s *Store) SyncUpsertHost(r HostSyncRow, includeSecrets bool) error {
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, group_name=excluded.group_name, host=excluded.host, port=excluded.port,
 			username=excluded.username, auth_type=excluded.auth_type,
-			password_enc=excluded.password_enc, key_path=excluded.key_path, ssh_key_id=excluded.ssh_key_id,
-			key_content_enc=excluded.key_content_enc, sudo_password_enc=excluded.sudo_password_enc,
+			password_enc=CASE WHEN ? THEN excluded.password_enc ELSE hosts.password_enc END,
+			key_path=excluded.key_path, ssh_key_id=excluded.ssh_key_id,
+			key_content_enc=CASE WHEN ? THEN excluded.key_content_enc
+                WHEN hosts.auth_type='managed_key' AND excluded.auth_type<>'managed_key' THEN ''
+                ELSE hosts.key_content_enc END,
+            sudo_password_enc=CASE WHEN ? THEN excluded.sudo_password_enc ELSE hosts.sudo_password_enc END,
 			use_ssh_pass_for_sudo=excluded.use_ssh_pass_for_sudo, jump_host_id=excluded.jump_host_id,
 			via_proxy=excluded.via_proxy, host_key_fp=excluded.host_key_fp, updated_at=excluded.updated_at
 	`, r.ID, r.Name, r.GroupName, r.Host, r.Port, r.Username, r.AuthType,
 		passEnc, r.KeyPath, r.SSHKeyID, keyEnc, sudoEnc, boolToInt(r.UseSSHPassForSudo),
-		r.JumpHostID, boolToInt(r.ViaProxy), r.HostKeyFP, r.CreatedAt.UTC(), now)
-	return err
-}
-
-// SyncDeleteHost deletes a host from sync without emitting to outbox.
-func (s *Store) SyncDeleteHost(id string) error {
-	_, _ = s.db.Exec(`UPDATE hosts SET jump_host_id='' WHERE jump_host_id=?`, id)
-	_, _ = s.db.Exec(`DELETE FROM deployments WHERE host_id=?`, id)
-	_, _ = s.db.Exec(`DELETE FROM host_local_overrides WHERE host_id=?`, id)
-	_, err := s.db.Exec(`DELETE FROM hosts WHERE id=?`, id)
+		r.JumpHostID, boolToInt(r.ViaProxy), r.HostKeyFP, r.CreatedAt.UTC(), now, includeSecrets, includeSecrets, includeSecrets)
 	return err
 }
 
@@ -450,6 +432,8 @@ const hostSelectSQL = `
 	LEFT JOIN host_local_overrides ho ON ho.host_id = h.id
 `
 
+// getHostShallow 接收 id（string，机器标识），返回单台机器的拨号资料或查询错误。
+// 单行扫描完成后才查询密钥，避免在单连接数据库中嵌套读取。
 func (s *Store) getHostShallow(id string) (*Host, error) {
 	row := s.db.QueryRow(hostSelectSQL+` WHERE h.id=?`, id)
 	h, err := s.scanHost(row)
@@ -460,38 +444,67 @@ func (s *Store) getHostShallow(id string) (*Host, error) {
 	return h, nil
 }
 
-func (s *Store) GetHost(id string) (*Host, error) {
-	if IsLocalHostID(id) {
-		return s.localHost(), nil
+// resolveJumpChain 接收 h（*Host，目标主机）和 lookup（按 string 标识读取单台主机的函数）。
+// 无返回值。链路缺失、查询失败、存在循环或超过五级时只标记不可用，绝不留下可被误用的部分链路。
+func resolveJumpChain(h *Host, lookup func(string) (*Host, error)) {
+	h.JumpChain = nil
+	h.JumpUnavailable = h.JumpHostID != ""
+	if !h.JumpUnavailable {
+		return
 	}
+	seen := map[string]bool{h.ID: true}
+	var chain []*Host
+	for next := h.JumpHostID; next != ""; {
+		if seen[next] || len(chain) >= 5 {
+			return
+		}
+		seen[next] = true
+		hop, err := lookup(next)
+		if err != nil || hop == nil {
+			return
+		}
+		// 列表中的上一行可能已解析。只复制本跳，避免复制嵌套链或让另一个目标改写原条目。
+		entry := *hop
+		entry.JumpChain = nil
+		chain = append(chain, &entry)
+		next = hop.JumpHostID
+	}
+	// 引用从目标指向最近跳板，实际连接从最外层开始。仅在全部解析后交付完整快照。
+	for i := len(chain) - 1; i >= 0; i-- {
+		h.JumpChain = append(h.JumpChain, chain[i])
+	}
+	h.JumpUnavailable = false
+}
+
+// hostForDisplay 接收 id（string，主机标识），返回保存后的展示档案或目标读取错误。
+// 允许修改仍在等待跳板同步的档案，防止保存成功却因链路缺失报告失败。
+func (s *Store) hostForDisplay(id string) (*Host, error) {
 	h, err := s.getHostShallow(id)
 	if err != nil {
 		return nil, err
 	}
-	if h.JumpHostID != "" {
-		// Resolve full jump chain outermost-first: [bastion1, bastion2, ...]
-		visited := map[string]bool{h.ID: true}
-		var rev []*Host
-		currID := h.JumpHostID
-		for depth := 0; currID != "" && depth < 5; depth++ {
-			if visited[currID] {
-				break
-			}
-			visited[currID] = true
-			hop, hopErr := s.getHostShallow(currID)
-			if hopErr != nil {
-				break
-			}
-			rev = append(rev, hop)
-			currID = hop.JumpHostID
-		}
-		for i := len(rev) - 1; i >= 0; i-- {
-			h.JumpChain = append(h.JumpChain, rev[i])
-		}
+	resolveJumpChain(h, s.getHostShallow)
+	return h, nil
+}
+
+// GetHost 接收 id（string，主机标识），返回完整连接目标或读取、链路错误。
+// 跳板不可用与目标不存在含义不同，禁止把前者作为缺少配置而回退到直连。
+func (s *Store) GetHost(id string) (*Host, error) {
+	if IsLocalHostID(id) {
+		return s.localHost(), nil
+	}
+	h, err := s.hostForDisplay(id)
+	if err != nil {
+		return nil, err
+	}
+	if h.JumpUnavailable {
+		return nil, errors.New("跳板链不可用，请先恢复或修改跳板配置")
 	}
 	return h, nil
 }
 
+// ListHosts 无参数，返回展示及同步所需的完整档案列表，查询或解密失败时返回错误。
+// 先释放行集再解析托管密钥。跳板只按同一批档案解析，失效引用不应阻断列表与备份。
 func (s *Store) ListHosts() ([]Host, error) {
 	rows, err := s.db.Query(hostSelectSQL + ` ORDER BY h.group_name ASC, h.name ASC`)
 	if err != nil {
@@ -518,34 +531,16 @@ func (s *Store) ListHosts() ([]Host, error) {
 	for i := range hosts {
 		byID[hosts[i].ID] = &hosts[i]
 	}
+	// lookup 接收 id（string，跳板标识），返回快照内主机或 nil 表示缺席，无外部查询错误。
+	lookup := func(id string) (*Host, error) { return byID[id], nil }
 	for i := range hosts {
-		if hosts[i].JumpHostID == "" {
-			continue
-		}
-		visited := map[string]bool{hosts[i].ID: true}
-		var rev []*Host
-		currID := hosts[i].JumpHostID
-		for depth := 0; currID != "" && depth < 5; depth++ {
-			if visited[currID] {
-				break
-			}
-			visited[currID] = true
-			hop, ok := byID[currID]
-			if !ok {
-				break
-			}
-			hopCopy := *hop
-			hopCopy.JumpChain = nil
-			rev = append(rev, &hopCopy)
-			currID = hop.JumpHostID
-		}
-		for j := len(rev) - 1; j >= 0; j-- {
-			hosts[i].JumpChain = append(hosts[i].JumpChain, rev[j])
-		}
+		resolveJumpChain(&hosts[i], lookup)
 	}
 	return hosts, nil
 }
 
+// scanHost 接收 sc（单行或行集扫描器），返回主机自身资料或读取错误。调用方负责行集生命周期。
+// 持有查询连接时不访问外部密钥库。连接使用的托管密钥由读取入口在释放连接后单独装配。
 func (s *Store) scanHost(sc scanner) (*Host, error) {
 	var h Host
 	var passEnc, keyEnc, sudoEnc, toolsJSON, componentsJSON string
@@ -570,6 +565,7 @@ func (s *Store) scanHost(sc scanner) (*Host, error) {
 	}
 
 	hostID := h.ID
+	// 接收 fp（首次确认的指纹），返回单行写入错误，绑定当前主机避免写错目标。
 	h.SaveHostKeyFP = func(fp string) error {
 		return s.SetHostKeyFP(hostID, fp)
 	}
@@ -599,7 +595,8 @@ func (s *Store) scanHost(sc scanner) (*Host, error) {
 		h.HasPassword = true
 		h.Password, _ = s.cipher.Decrypt(passEnc)
 	}
-	if keyEnc != "" {
+	// 旧数据可能遗留已解析的私钥副本。托管标识无法解析时必须保持不可用，不能回退到旧内联内容。
+	if keyEnc != "" && h.AuthType != "managed_key" {
 		h.HasKeyContent = true
 		h.KeyContent, _ = s.cipher.Decrypt(keyEnc)
 	}

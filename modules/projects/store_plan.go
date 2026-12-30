@@ -33,6 +33,7 @@ type Milestone struct {
 	Description string     `json:"description"`
 	DueAt       *time.Time `json:"due_at,omitempty"` // 本地到期日零点，按协调世界时保存。
 	Done        bool       `json:"done"`
+	Weight      *int       `json:"weight,omitempty"`
 	// 到期日之前的提醒分钟数，NoReminder 表示不提醒。
 	RemindMinutes int        `json:"remind_minutes"`
 	RemindedAt    *time.Time `json:"-"`
@@ -43,17 +44,33 @@ type Milestone struct {
 
 // Task 是项目计划中的单项任务，编号在项目内唯一，供提交信息引用。
 type Task struct {
+	// 根据当前可见范围派生，不能作为写授权或导出到同步载荷。
+	Gate            *board.Gate `json:"gate,omitempty"`
+	Schedulable     bool        `json:"schedulable"`
+	projectArchived bool
+	board.Location
+	// 只在可见列表中投影。父项晚到或两端离线挂接成环时保留原引用，提示用户核对，不把派生标志同步。
+	ParentUnavailable bool `json:"parent_unavailable,omitempty"`
+	// 旧端省略整个明细时保留原内容。完成确认仅在当前请求有效，不能存入便携正文。
+	// 缺省沿用旧归属，显式空串解除，避免旧表单覆盖另一端分配。
+	IterationChoice   *string               `json:"iteration_id,omitempty"`
+	DevelopmentEdit   []string              `json:"development_edit,omitempty"`
+	DependencyEdit    *board.DependencyEdit `json:"dependency_edit,omitempty"`
+	Work              *board.Work           `json:"work,omitempty"`
+	ConfirmUnfinished []board.Pending       `json:"confirm_unfinished,omitempty"`
 	// 只由仓储填充，常规表单不可伪造回收版本。
 	life        *lifecycle.State
-	ID          string     `json:"id"`
-	ProjectID   string     `json:"project_id"`
-	MilestoneID string     `json:"milestone_id"`
-	Number      int        `json:"number"`
-	Title       string     `json:"title"`
-	Description string     `json:"description"`
-	Status      string     `json:"status"`
-	Priority    int        `json:"priority"` // 0 无优先级，1 低，2 中，3 高。
-	DueAt       *time.Time `json:"due_at,omitempty"`
+	ID          string         `json:"id"`
+	ProjectID   string         `json:"project_id"`
+	MilestoneID string         `json:"milestone_id"`
+	Number      int            `json:"number"`
+	TaskType    board.TaskType `json:"task_type"`
+	Title       string         `json:"title"`
+	Description string         `json:"description"`
+	Status      string         `json:"status"`
+	EndReason   string         `json:"end_reason,omitempty"`
+	Priority    int            `json:"priority"` // 0 无优先级，1 低，2 中，3 高。
+	DueAt       *time.Time     `json:"due_at,omitempty"`
 	// 全天任务的到期值表示当地日期，按当地零点解释。
 	AllDay         bool         `json:"all_day"`
 	RemindMinutes  int          `json:"remind_minutes"`
@@ -128,14 +145,14 @@ CREATE TABLE IF NOT EXISTS projects_task_commits (
 
 // ---------------------------------------------------------------- milestones
 
-const milestoneCols = `id, project_id, title, description, due_at, done, remind_minutes, reminded_at, sort_order, created_at, updated_at`
+const milestoneCols = `id, project_id, title, description, due_at, done, remind_minutes, reminded_at, sort_order, created_at, updated_at, weight`
 
 // scanMilestone 读取 r（行扫描器）的业务字段和生命周期，返回里程碑或扫描、版本错误。
 func scanMilestone(r rowScanner) (Milestone, error) {
 	var raw string
 	var m Milestone
 	var due, reminded sql.NullTime
-	err := r.Scan(&m.ID, &m.ProjectID, &m.Title, &m.Description, &due, &m.Done, &m.RemindMinutes, &reminded, &m.SortOrder, &m.CreatedAt, &m.UpdatedAt, &raw)
+	err := r.Scan(&m.ID, &m.ProjectID, &m.Title, &m.Description, &due, &m.Done, &m.RemindMinutes, &reminded, &m.SortOrder, &m.CreatedAt, &m.UpdatedAt, &m.Weight, &raw)
 	if err == nil {
 		m.life, err = readLifecycle(raw)
 	}
@@ -248,7 +265,7 @@ func (s *Store) UpdateMilestone(id string, m Milestone) (*Milestone, error) {
 // 位置、上次提醒和生命周期由其他操作维护，补发回执时不能覆盖它们。
 func sameMilestoneInput(a, b Milestone) bool {
 	return a.ProjectID == b.ProjectID && a.Title == b.Title && a.Description == b.Description &&
-		a.Done == b.Done && a.RemindMinutes == b.RemindMinutes && sameTime(a.DueAt, b.DueAt)
+		(a.Weight == nil && b.Weight == nil || a.Weight != nil && b.Weight != nil && *a.Weight == *b.Weight) && a.Done == b.Done && a.RemindMinutes == b.RemindMinutes && sameTime(a.DueAt, b.DueAt)
 }
 
 // saveMilestone 接收 id（已分配的标识）、m（表单）、create（是否创建）和 retry（是否允许补领相同结果）。
@@ -281,6 +298,13 @@ func (s *Store) saveMilestone(id string, m Milestone, create, retry bool) (*Mile
 	if !exists && !create {
 		return nil, false, ErrNotFound
 	}
+	// 旧表单没有权重字段，须从同一事务的原记录保留。显式零是用户主动排除该目标。
+	if exists && m.Weight == nil {
+		m.Weight = old.Weight
+	}
+	if err = board.ValidateWeight(m.Weight); err != nil {
+		return nil, false, err
+	}
 	if exists && retry && sameMilestoneInput(old, m) {
 		// 上次可能在数据库提交后断线。先释放只读快照，再补登记这一行，不把重复请求当作一次编辑。
 		if err = tx.Rollback(); err != nil {
@@ -308,8 +332,8 @@ func (s *Store) saveMilestone(id string, m Milestone, create, retry bool) (*Mile
 			}
 		}
 		result, err = tx.Exec(`INSERT INTO projects_milestones (`+milestoneCols+`,recycle_pending_at)
- SELECT ?,?,?,?,?,?,?,NULL,?,?,?,? FROM projects_live_items WHERE id=?
- ON CONFLICT(id) DO NOTHING`, id, m.ProjectID, m.Title, m.Description, timeArg(m.DueAt), m.Done, m.RemindMinutes, m.SortOrder, now, now, now, m.ProjectID)
+ SELECT ?,?,?,?,?,?,?,NULL,?,?,?,?,? FROM projects_live_items WHERE id=?
+ ON CONFLICT(id) DO NOTHING`, id, m.ProjectID, m.Title, m.Description, timeArg(m.DueAt), m.Done, m.RemindMinutes, m.SortOrder, now, now, m.Weight, now, m.ProjectID)
 	} else {
 		reminded := old.RemindedAt
 		if !sameTime(old.DueAt, m.DueAt) || old.RemindMinutes != m.RemindMinutes {
@@ -318,9 +342,9 @@ func (s *Store) saveMilestone(id string, m Milestone, create, retry bool) (*Mile
 		if now.Equal(old.UpdatedAt) {
 			now = now.Add(time.Nanosecond)
 		}
-		result, err = tx.Exec(`UPDATE projects_milestones SET title=?,description=?,due_at=?,done=?,remind_minutes=?,
+		result, err = tx.Exec(`UPDATE projects_milestones SET title=?,description=?,due_at=?,done=?,weight=?,remind_minutes=?,
  reminded_at=?,updated_at=?,recycle_pending_at=? WHERE id=? AND recycled_at IS NULL`,
-			m.Title, m.Description, timeArg(m.DueAt), m.Done, m.RemindMinutes, timeArg(reminded), now, now, id)
+			m.Title, m.Description, timeArg(m.DueAt), m.Done, m.Weight, m.RemindMinutes, timeArg(reminded), now, now, id)
 	}
 	if err != nil {
 		return nil, false, err
@@ -335,6 +359,11 @@ func (s *Store) saveMilestone(id string, m Milestone, create, retry bool) (*Mile
 	}
 	saved, err := scanMilestone(tx.QueryRow(milestoneSelect(false)+" WHERE id=?", id))
 	if err != nil {
+		return nil, false, err
+	}
+	// 使用事务实际保存的归属和版本。重复创建已在前面返回，不会再次生成活动。
+	change := board.MilestoneChange(create, old.Done, saved.Done, !sameTime(old.DueAt, saved.DueAt))
+	if err = recordPlanChange(tx, saved.ProjectID, "", saved.ID, "", "", saved.UpdatedAt, change); err != nil {
 		return nil, false, err
 	}
 	var raw string
@@ -371,15 +400,25 @@ func sameTime(a, b *time.Time) bool {
 
 // ---------------------------------------------------------------- tasks
 
-const taskCols = `id, project_id, COALESCE(milestone_id, ''), number, title, description, status, priority, due_at, all_day, remind_minutes, reminded_at, sort_order, closed_by_commit, created_at, updated_at, done_at`
+const taskCols = `id, project_id, COALESCE(milestone_id, ''), number, title, description, status, priority, due_at, all_day, remind_minutes, reminded_at, sort_order, closed_by_commit, created_at, updated_at, done_at, task_type, work_json,column_id,return_column_id,return_semantic,end_reason`
 
 // scanTask 接收 r（行扫描器），返回含生命周期的任务及扫描或版本错误，校验失败不交给同步引擎。
 func scanTask(r rowScanner) (Task, error) {
-	var raw string
+	var raw, work string
 	var t Task
 	var due, reminded, done sql.NullTime
 	err := r.Scan(&t.ID, &t.ProjectID, &t.MilestoneID, &t.Number, &t.Title, &t.Description, &t.Status, &t.Priority, &due, &t.AllDay,
-		&t.RemindMinutes, &reminded, &t.SortOrder, &t.ClosedByCommit, &t.CreatedAt, &t.UpdatedAt, &done, &raw)
+		&t.RemindMinutes, &reminded, &t.SortOrder, &t.ClosedByCommit, &t.CreatedAt, &t.UpdatedAt, &done, &t.TaskType, &work, &t.ColumnID, &t.ReturnID, &t.ReturnSemantic, &t.EndReason, &raw, &t.ParentUnavailable, &t.projectArchived)
+	if err == nil {
+		err = t.decodeWork(work)
+		if err == nil {
+			err = t.Location.Validate()
+		}
+	}
+	if err == nil {
+		// 防止损坏的分类值进入导出和后续编辑。只有历史空值可以解释为通用。
+		t.TaskType, err = t.TaskType.Resolve("")
+	}
 	if err == nil {
 		t.life, err = readLifecycle(raw)
 	}
@@ -387,14 +426,16 @@ func scanTask(r rowScanner) (Task, error) {
 	return t, err
 }
 
-// TaskFilter selects tasks; zero values mean "any".
+// TaskFilter 表示任务查询条件。空类型保留全部任务，与显式筛选通用任务分开。
 type TaskFilter struct {
-	ProjectID string
-	// Dated: only tasks with a due date.
+	SchedulableOnly bool
+	TaskType        board.TaskType
+	ProjectID       string
+	// 仅查询给出截止日期的任务。
 	Dated bool
-	// Open: only tasks that are not done.
+	// 仅查询未完成任务。
 	Open bool
-	// DoneOnly: only tasks with status == 'done'.
+	// 仅查询已完成任务。
 	DoneOnly bool
 }
 
@@ -407,15 +448,31 @@ func (s *Store) ListTasks(f TaskFilter) ([]Task, error) {
 // 回收里程碑暂时隐藏关联，任务原始归属仍需导出。保留原始行的编号，避免恢复时误认其他任务。
 func taskSelect(all bool) string {
 	if all {
-		return "SELECT " + taskCols + ", lifecycle_json FROM projects_tasks"
+		return "SELECT " + taskCols + ", lifecycle_json,0,0 FROM projects_tasks"
 	}
-	return "SELECT " + strings.Replace(taskCols, "milestone_id", "active_milestone_id", 1) + ", lifecycle_json FROM projects_live_tasks"
+	return "SELECT " + strings.Replace(taskCols, "milestone_id", "active_milestone_id", 1) + `, lifecycle_json,
+ CASE WHEN parent_task_id IS NULL THEN 0
+ WHEN EXISTS(SELECT 1 FROM projects_tasks p WHERE p.id=projects_live_tasks.parent_task_id
+ AND p.project_id=projects_live_tasks.project_id AND p.recycled_at IS NULL AND p.parent_task_id IS NULL) THEN 0
+ ELSE 1 END, EXISTS(SELECT 1 FROM projects_live_items owner WHERE owner.id=projects_live_tasks.project_id AND owner.archived=1) FROM projects_live_tasks`
 }
 
 // listTasks 按 f（任务过滤条件）及 all（是否包含回收项）查询，返回任务列表或读取错误。
 // 在一次主查询内取得生命周期与内容，避免把两次变更拼接成无效备份。
 func (s *Store) listTasks(f TaskFilter, all bool) ([]Task, error) {
-	out, err := readTasks(s.db, f, all)
+	// 读取列表和依赖图共享一次短快照，避免筛选时混入另一版本的完成状态。
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	out, err := readTasks(tx, f, all)
+	if err == nil && !all {
+		out, err = projectGates(tx, out, f.SchedulableOnly)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -436,6 +493,17 @@ func readTasks(db projectRows, f TaskFilter, all bool) ([]Task, error) {
 		q += ` AND project_id=?`
 		args = append(args, f.ProjectID)
 	}
+	if f.TaskType != "" {
+		kind, err := f.TaskType.Resolve("")
+		if err != nil {
+			return nil, err
+		}
+		q += ` AND task_type=?`
+		args = append(args, kind)
+	}
+	if f.SchedulableOnly {
+		q += " AND status<>'done'"
+	}
 	if f.Dated {
 		q += ` AND due_at IS NOT NULL`
 	}
@@ -443,7 +511,7 @@ func readTasks(db projectRows, f TaskFilter, all bool) ([]Task, error) {
 		q += ` AND status != 'done'`
 	}
 	if f.DoneOnly {
-		q += ` AND status = 'done'`
+		q += ` AND status = 'done' AND end_reason=''`
 	}
 	rows, err := db.Query(q+` ORDER BY sort_order, number`, args...)
 	if err != nil {
@@ -464,6 +532,7 @@ func readTasks(db projectRows, f TaskFilter, all bool) ([]Task, error) {
 	return out, nil
 }
 
+// attachTaskCommits 接收 tasks（非空任务切片），原地填充本机提交并返回读取错误。单次查询无需额外事务。
 func (s *Store) attachTaskCommits(tasks []Task) error {
 	idx := map[string]int{}
 	ids := make([]any, 0, len(tasks))
@@ -496,7 +565,13 @@ func (s *Store) taskRow(id string) (*Task, error) {
 
 // readTaskRow 接收 id（任务标识）与 all（是否包含回收项），返回任务或缺失、读取错误，单条导出不加载本机提交。
 func (s *Store) readTaskRow(id string, all bool) (*Task, error) {
-	t, err := scanTask(s.db.QueryRow(taskSelect(all)+" WHERE id=?", id))
+	return s.readTaskRowContext(context.Background(), id, all)
+}
+
+// readTaskRowContext 接收 ctx（读取上下文）、id（任务标识）和 all（是否含回收项），返回任务、缺失或取消错误。
+// 单条主键查询无需事务。等待连接时也要响应同步取消，避免大量已取消的导出在连接恢复后继续读库。
+func (s *Store) readTaskRowContext(ctx context.Context, id string, all bool) (*Task, error) {
+	t, err := scanTask(s.db.QueryRowContext(ctx, taskSelect(all)+" WHERE id=?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -507,23 +582,38 @@ func (s *Store) readTaskRow(id string, all bool) (*Task, error) {
 }
 
 // GetTask 按 id（string，任务标识）读取含本机提交引用的 *Task，缺失或数据库故障时返回 error。
-// 提交是可再生缓存，允许与任务详情有短暂时间差，两个查询不持有跨语句读锁。
+// 任务与前置关系在同一读事务内投影。提交记录是可再生缓存，读取前先释放事务，避免单连接库等待自身。
 func (s *Store) GetTask(id string) (*Task, error) {
-	t, err := s.taskRow(id)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
-	list := []Task{*t}
+	defer tx.Rollback()
+	task, err := scanTask(tx.QueryRow(taskSelect(false)+" WHERE id=?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	list, err := projectGates(tx, []Task{task}, false)
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		return nil, err
+	}
 	if err := s.attachTaskCommits(list); err != nil {
 		return nil, err
 	}
 	return &list[0], nil
 }
 
-// GetTaskByNumber 接收 projectID（项目标识）、n（任务编号），返回活动任务或缺失、查询错误。回收项不参与提交关联。
+// GetTaskByNumber 接收 projectID（项目标识）、n（任务编号），返回唯一活动任务或缺失、查询错误。
+// 只读查询不持有事务，写扫描缓存时重查唯一性。另一个任务用过的编号即使已清理也必须人工判定。
 func (s *Store) GetTaskByNumber(projectID string, n int) (*Task, error) {
 	var id string
-	err := s.db.QueryRow(`SELECT id FROM projects_live_tasks WHERE project_id=? AND number=?`, projectID, n).Scan(&id)
+	err := s.db.QueryRow(uniqueTaskNumber, projectID, n).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -550,6 +640,48 @@ func liveMilestone(tx *sql.Tx, t Task) error {
 
 // validateTask 校验 t（新任务）与 old（可选旧任务）的业务字段，返回标题、状态、提醒或归属错误。
 func (s *Store) validateTask(t *Task, old *Task) error {
+	// 旧版任务编辑与状态切换都可能省略类型。沿用同一版本的原值，提交前再次核对版本。
+	var previous board.TaskType
+	if old != nil {
+		previous = old.TaskType
+		t.ID = old.ID
+		if t.Work == nil {
+			t.Work = old.Work
+		}
+	}
+	if t.Work != nil || t.DevelopmentEdit != nil || t.DependencyEdit != nil || t.IterationChoice != nil {
+		var base board.Work
+		if old != nil {
+			base = old.details()
+		}
+		work, err := t.details().Edit(base, t.ID)
+		if err != nil {
+			return err
+		}
+		if t.IterationChoice != nil {
+			work.IterationID = *t.IterationChoice
+		}
+		// 未传选择的旧端保留全部关联，显式空列表才表示全部解除。只接受目标，版本由当前快照推导。
+		if t.DevelopmentEdit != nil {
+			work.Development, err = base.Development.Select(t.DevelopmentEdit)
+			if err != nil {
+				return err
+			}
+		}
+		work.Constraints, err = base.Constraints.Edit(t.DependencyEdit)
+		if err != nil {
+			return err
+		}
+		if err = work.Validate(t.ID); err != nil {
+			return err
+		}
+		t.Work = &work
+	}
+	kind, err := t.TaskType.Resolve(previous)
+	if err != nil {
+		return err
+	}
+	t.TaskType = kind
 	if err := validateTitle(&t.Title, "任务"); err != nil {
 		return err
 	}
@@ -561,6 +693,14 @@ func (s *Store) validateTask(t *Task, old *Task) error {
 	}
 	if !validTaskStatus[t.Status] {
 		return errors.New("无效的任务状态")
+	}
+	var previousStatus, priorReason string
+	if old != nil {
+		previousStatus, priorReason = old.Status, old.EndReason
+	}
+	t.EndReason, err = board.EditOutcome(previousStatus, priorReason, t.Status, t.EndReason)
+	if err != nil {
+		return err
 	}
 	if t.Priority < 0 || t.Priority > 3 {
 		t.Priority = 0
@@ -590,9 +730,28 @@ func (s *Store) CreateTask(t Task) (*Task, error) {
 var errMilestoneConflict = errors.New("里程碑已变化，请刷新后重新编辑")
 var errTaskConflict = errors.New("任务或位置已变化，请核对最新看板后再操作")
 
+// promoteTodo 接收 t（目标任务）及 source（已认证待办标识），返回任务、首次创建标记或来源冲突错误。
+// 按来源生成稳定任务标识，避免双端离线或响应丢失重复导入。写事务内核对已有归属，禁止跨项目重复转入。
+func (s *Store) promoteTodo(t Task, source string) (*Task, bool, error) {
+	if source == "" || strings.TrimSpace(source) != source || len(source) > 256 {
+		return nil, false, errors.New("原待办标识无效")
+	}
+	t.ID = uuid.NewSHA1(uuid.NameSpaceURL, []byte("projects.task.schedule.todo.v1/"+source)).String()
+	return s.insertTask(t, taskCreateMode{sourceTodo: source})
+}
+
 // createTaskOnce 接受 t（Task）和 operation（string，可选客户端 UUID）。
 // 返回 *Task、是否新建及校验、冲突或存储错误。任务主键是项目与操作的稳定映射，不额外同步请求上下文。
 func (s *Store) createTaskOnce(t Task, operation string) (*Task, bool, error) {
+	return s.createPlanTask(t, operation, "")
+}
+
+// createPlanTask 接收 t（任务）、operation（操作号）与 requirementID（可选需求标识），返回任务、是否首次创建及冲突或存储错误。
+// 拆解必须有稳定操作号，保证部分成功时重试不会重复分配任务编号。
+func (s *Store) createPlanTask(t Task, operation, requirementID string) (*Task, bool, error) {
+	if requirementID != "" && operation == "" {
+		return nil, false, errors.New("拆分任务需要操作标识")
+	}
 	t.ID = uuid.NewString()
 	if operation != "" {
 		op, err := uuid.Parse(operation)
@@ -600,15 +759,18 @@ func (s *Store) createTaskOnce(t Task, operation string) (*Task, bool, error) {
 			return nil, false, errors.New("无效的任务操作标识")
 		}
 		t.ID = uuid.NewSHA1(op, []byte("projects.task.v1/"+t.ProjectID)).String()
-		return s.insertTask(t, taskCreateMode{retry: true})
+		return s.insertTask(t, taskCreateMode{retry: true, requirementID: requirementID})
 	}
 	return s.insertTask(t, taskCreateMode{})
 }
 
 // taskCreateMode 仅供项目内部选择幂等语义，客户端不能通过任务字段指定来源。
 type taskCreateMode struct {
+	sourceTodo          string
+	requirementID       string
 	retry               bool
 	issueProjectVersion *time.Time
+	issueSource         *issueSave
 }
 
 // insertTask 在事务中以 t（Task，已分配稳定 ID）创建任务。mode（taskCreateMode）标明普通创建、重试或已核验的议题。
@@ -623,6 +785,27 @@ func (s *Store) insertTask(t Task, mode taskCreateMode) (*Task, bool, error) {
 	}
 	if err := s.validateTask(&t, nil); err != nil {
 		return nil, false, err
+	}
+	// 议题身份只取服务端重新读取的结果。新建与重复导入共用确定性主键和项目版本校验。
+	if mode.issueSource != nil {
+		if mode.issueProjectVersion == nil || mode.issueSource.link == nil || mode.issueSource.link.Key != t.ID {
+			return nil, false, errTaskConflict
+		}
+		work := t.details()
+		work.Issue, work.IssueLabels = mode.issueSource.link, mode.issueSource.labels
+		if err := work.Validate(t.ID); err != nil {
+			return nil, false, err
+		}
+		t.Work = &work
+	}
+	// 只有认证的待办转入请求能赋予来源。普通新建和编辑即使带有同名字段也不会改变它。
+	if mode.sourceTodo != "" {
+		work := t.details()
+		work.SourceTodo = mode.sourceTodo
+		if err := work.Validate(t.ID); err != nil {
+			return nil, false, err
+		}
+		t.Work = &work
 	}
 	// 与删除和启动补登记共用锁，避免旧更新在新墓碑之后才进入出站队列。等待锁时不持有数据库连接。
 	s.removalMu.Lock()
@@ -647,17 +830,41 @@ func (s *Store) insertTask(t Task, mode taskCreateMode) (*Task, bool, error) {
 	if mode.issueProjectVersion != nil && !version.Equal(*mode.issueProjectVersion) {
 		return nil, false, errTaskConflict
 	}
-	if mode.retry || mode.issueProjectVersion != nil {
+	// 父项目、需求和任务必须处于同一写快照。只追加当前端点，不用预览时的旧列表覆盖其他人刚添加的任务。
+	var source requirementRecord
+	if mode.requirementID != "" {
+		source, err = scanRequirement(tx.QueryRow(requirementSelect+" WHERE id=? AND project_id=? AND recycled_at IS NULL", mode.requirementID, t.ProjectID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, errRequirementConflict
+		}
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if mode.retry || mode.sourceTodo != "" || mode.issueProjectVersion != nil {
 		prior, err := scanTask(tx.QueryRow(taskSelect(true)+" WHERE id=?", t.ID))
 		if err == nil {
 			if prior.ProjectID != t.ProjectID || (prior.life != nil && prior.life.RecycledAt != nil) {
 				return nil, false, errTaskConflict
 			}
-			if mode.issueProjectVersion != nil {
+			// 已编辑过的目标不能被重试覆盖，也不能让来源端误以为新内容已转入而删除待办。
+			if mode.sourceTodo != "" && (prior.details().SourceTodo != mode.sourceTodo || !sameTaskInput(prior, t)) {
+				return nil, false, errors.New("此待办已转入项目，内容已变化，请核对原任务")
+			}
+			if mode.issueProjectVersion != nil || mode.sourceTodo != "" {
 				return &prior, false, nil
 			}
-			if !sameTaskInput(prior, t) {
+			if !sameTaskInput(prior, t) || (mode.requirementID != "" && source.Links[t.ID]%2 != 1) {
 				return nil, false, errTaskConflict
+			}
+			// 已提交后失去回执时只补登记，手工取消过的关联不能通过重放恢复。
+			if mode.requirementID != "" {
+				if err = tx.Rollback(); err != nil {
+					return nil, false, err
+				}
+				if err = errors.Join(s.flushPendingChanges(t.ID, 0, 0), s.recoverEntityReceipt("requirement", source.ID)); err != nil {
+					return nil, false, errors.Join(errRecyclePending, err)
+				}
 			}
 			return &prior, false, nil
 		}
@@ -666,26 +873,53 @@ func (s *Store) insertTask(t Task, mode taskCreateMode) (*Task, bool, error) {
 		}
 	}
 	var num, order int
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(number), 0) + 1 FROM projects_tasks WHERE project_id=?`, t.ProjectID).Scan(&num); err != nil {
+	if num, err = nextTaskNumber(tx, t.ProjectID); err != nil {
 		return nil, false, err
 	}
-	// 新建任务排到末尾，预留间隙让后续拖动通常只更新移动项。
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) + ? FROM projects_tasks WHERE project_id=? AND status=?`, board.Step, t.ProjectID, t.Status).Scan(&order); err != nil {
-		return nil, false, err
-	}
-	t.Number, t.SortOrder = num, order
 	now := time.Now().UTC()
 	var done *time.Time
 	if t.Status == TaskDone {
 		done = &now
 	}
-	_, err = tx.Exec(`INSERT INTO projects_tasks (id, project_id, milestone_id, number, title, description, status, priority, due_at, all_day, remind_minutes, sort_order, created_at, updated_at, done_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.ProjectID, nullID(t.MilestoneID), t.Number, t.Title, t.Description, t.Status, t.Priority, timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.SortOrder, now, now, timeArg(done))
+	layout, err := readBoard(tx, t.ProjectID)
 	if err != nil {
 		return nil, false, err
 	}
+	// 任务创建只声明状态，列与重开依据由当前项目决定，不能用表单伪造原位置。
+	t.Location, err = layout.Move(board.Location{}, "", t.Status, "")
+	if err != nil {
+		return nil, false, err
+	}
+	order, err = nextColumnOrder(tx, layout, t)
+	if err != nil {
+		return nil, false, err
+	}
+	t.Number, t.SortOrder = num, order
+	work, err := prepareTaskWork(tx, layout, t, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	_, err = tx.Exec(`INSERT INTO projects_tasks (id, project_id, milestone_id, number, title, description, status, priority, due_at, all_day, remind_minutes, sort_order, created_at, updated_at, done_at, task_type,work_json,column_id,end_reason)
+VALUES (?,?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?,?)`,
+		t.ID, t.ProjectID, nullID(t.MilestoneID), t.Number, t.Title, t.Description, t.Status, t.Priority, timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.SortOrder, now, now, timeArg(done), t.TaskType, work, t.ColumnID, t.EndReason)
+	if err != nil {
+		return nil, false, err
+	}
+	// 只在首次插入后记录创建；需求关联或出站意图失败时，随任务一并回滚。
+	createdState := observedTask(t)
+	if err = recordPlanChange(tx, t.ProjectID, t.ID, "", "", createdState.Iteration, now, board.TaskChange(nil, createdState, false, false)); err != nil {
+		return nil, false, err
+	}
 	// 任务与本机登记意图一起提交。进程中断时可按同一稳定标识补登记，不靠浏览器重试猜测是否已写入。
+	if mode.requirementID != "" {
+		if _, err = source.Links.Change(t.ID, true); err != nil {
+			return nil, false, err
+		}
+		source.UpdatedAt = now
+		if err = putRequirement(tx, source, true); err != nil {
+			return nil, false, err
+		}
+	}
 	pending := []removalChange{{kind: "task", id: t.ID, at: now}}
 	if err := stageRemovals(tx, pending); err != nil {
 		return nil, false, err
@@ -693,8 +927,12 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	if err := tx.Commit(); err != nil {
 		return nil, false, err
 	}
-	if err := s.flushRemovals(pending, nil); err != nil {
-		return nil, true, errors.New("任务已创建，但同步登记失败，请核对同步状态")
+	err = s.flushRemovals(pending, nil)
+	if mode.requirementID != "" {
+		err = errors.Join(err, s.recoverEntityReceipt("requirement", source.ID))
+	}
+	if err != nil {
+		return nil, true, errors.Join(errRecyclePending, err)
 	}
 	saved, err := s.GetTask(t.ID)
 	return saved, true, err
@@ -709,6 +947,18 @@ func (s *Store) UpdateTask(id string, t Task) (*Task, error) {
 // updateTask 按 id（string）、t（Task）及 expected（*time.Time，可选基线）保存草稿。
 // 返回已保存的 *Task 或版本、归属、校验及存储错误。在短事务内再次核对时间，再提交修改。
 func (s *Store) updateTask(id string, t Task, expected *time.Time) (*Task, error) {
+	return s.updateTaskWithDelivery(id, t, expected, nil)
+}
+
+// updateTaskWithDelivery 按 id（任务标识）、t（表单）、expected（旧版本）及 proof（可选的服务端交付依据）更新任务。
+// 返回最新任务或版本、事务及同步登记错误。普通表单无法传入交付依据，交付沿用相同的未完成项保护和出站事务。
+func (s *Store) updateTaskWithDelivery(id string, t Task, expected *time.Time, proof *deliveryPreview) (*Task, error) {
+	return s.persistEditedTask(id, t, expected, proof, nil)
+}
+
+// persistEditedTask 接收 id（任务标识）、t（草稿）、expected（基线版本）、proof（交付依据）和 source（已核实的议题交换）。
+// 返回已保存的任务或并发、约束及登记错误。平台访问在开启事务前完成，普通表单不能传入两种服务端依据。
+func (s *Store) persistEditedTask(id string, t Task, expected *time.Time, proof *deliveryPreview, source *issueSave) (*Task, error) {
 	if err := s.beginProjectWrite(); err != nil {
 		return nil, err
 	}
@@ -748,6 +998,19 @@ func (s *Store) updateTask(id string, t Task, expected *time.Time) (*Task, error
 	if !version.Equal(old.UpdatedAt) {
 		return nil, errTaskConflict
 	}
+	if source != nil {
+		// 远端请求期间可能改绑仓库，必须在写入任务的同一快照中复核项目配置。
+		var projectVersion time.Time
+		if err := tx.QueryRow("SELECT updated_at FROM projects_live_items WHERE id=? AND archived=0", t.ProjectID).Scan(&projectVersion); err != nil {
+			return nil, err
+		}
+		if !projectVersion.Equal(source.projectVersion) || source.link == nil || source.link.Key != id {
+			return nil, errTaskConflict
+		}
+		work := t.details()
+		work.Issue, work.IssueLabels = source.link, source.labels
+		t.Work = &work
+	}
 	reminded := sqlNullTime(sent)
 	if !sameTime(old.DueAt, t.DueAt) || old.RemindMinutes != t.RemindMinutes {
 		reminded = nil
@@ -760,11 +1023,6 @@ func (s *Store) updateTask(id string, t Task, expected *time.Time) (*Task, error
 	if t.Status != TaskDone {
 		doneAt, closedBy = nil, ""
 	}
-	if t.Status != old.Status {
-		if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) + ? FROM projects_tasks WHERE project_id=? AND status=?`, board.Step, old.ProjectID, t.Status).Scan(&order); err != nil {
-			return nil, err
-		}
-	}
 	// 编辑时界面看不到已回收的里程碑。仅修改标题等字段时保留隐藏的归属，显式改绑则以新值为准。
 	if t.MilestoneID == "" && old.MilestoneID == "" {
 		if err = tx.QueryRow(`SELECT COALESCE(milestone_id,'') FROM projects_tasks WHERE id=?`, id).Scan(&t.MilestoneID); err != nil {
@@ -772,8 +1030,37 @@ func (s *Store) updateTask(id string, t Task, expected *time.Time) (*Task, error
 		}
 	}
 	now := time.Now().UTC()
-	res, err := tx.Exec(`UPDATE projects_tasks SET milestone_id=?, title=?, description=?, status=?, priority=?, due_at=?, all_day=?, remind_minutes=?, reminded_at=?, sort_order=?, closed_by_commit=?, done_at=?, updated_at=? WHERE id=?`,
-		nullID(t.MilestoneID), t.Title, t.Description, t.Status, t.Priority, timeArg(t.DueAt), t.AllDay, t.RemindMinutes, timeArg(reminded), order, closedBy, timeArg(doneAt), now, id)
+	layout, err := readBoard(tx, t.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	var target string
+	if proof != nil {
+		target, err = applyDelivery(tx, layout, &t, old, *proof)
+		if err != nil {
+			return nil, err
+		}
+		if proof.Choice.Intent == "closes" {
+			closedBy = proof.SHA
+		}
+	}
+	t.Location, err = layout.Move(old.Location, old.Status, t.Status, target)
+	if err != nil {
+		return nil, err
+	}
+	// 工作列合并后，修改兼容状态不一定改变显示列。同列编辑保持原位置，跨列才追加到目标末尾。
+	if layout.Resolve(old.ColumnID, old.Status).ID != layout.Resolve(t.ColumnID, t.Status).ID {
+		order, err = nextColumnOrder(tx, layout, t)
+		if err != nil {
+			return nil, err
+		}
+	}
+	work, err := prepareTaskWork(tx, layout, t, old)
+	if err != nil {
+		return nil, err
+	}
+	res, err := tx.Exec(`UPDATE projects_tasks SET milestone_id=?, title=?, description=?, status=?, priority=?, due_at=?, all_day=?, remind_minutes=?, reminded_at=?, sort_order=?, closed_by_commit=?, done_at=?, updated_at=?, task_type=?,work_json=?,column_id=?,return_column_id=?,return_semantic=?,end_reason=? WHERE id=?`,
+		nullID(t.MilestoneID), t.Title, t.Description, t.Status, t.Priority, timeArg(t.DueAt), t.AllDay, t.RemindMinutes, timeArg(reminded), order, closedBy, timeArg(doneAt), now, t.TaskType, work, t.ColumnID, t.ReturnID, t.ReturnSemantic, t.EndReason, id)
 	if err != nil {
 		return nil, err
 	}
@@ -781,6 +1068,13 @@ func (s *Store) updateTask(id string, t Task, expected *time.Time) (*Task, error
 		return nil, err
 	} else if n != 1 {
 		return nil, errTaskConflict
+	}
+	// 以最终交付校验后的状态作比较。归一化的看板列相同就不把旧卡片补齐列标识误记成跨列拖动。
+	priorState, currentState := observedTask(*old), observedTask(t)
+	change := board.TaskChange(&priorState, currentState, !sameTime(old.DueAt, t.DueAt) || old.AllDay != t.AllDay,
+		layout.Resolve(old.ColumnID, old.Status).ID != layout.Resolve(t.ColumnID, t.Status).ID)
+	if err = recordPlanChange(tx, t.ProjectID, id, "", priorState.Iteration, currentState.Iteration, now, change); err != nil {
+		return nil, err
 	}
 	// 使用与任务版本相同的时刻识别出站回执。更新里程碑会撤销旧待办，必须在正文写完后登记新意图。
 	pending := []removalChange{{kind: "task", id: id, at: now}}
@@ -868,6 +1162,9 @@ func (s *Store) SyncUpsertMilestone(m Milestone) error {
 // upsertMilestone 使用 db（projectSyncDB，连接或恢复事务）校验并保存 m（Milestone）。
 // 返回 error，父项目不存在时为 ErrNotFound。恢复时查询与写入均复用调用方事务。
 func upsertMilestone(db projectSyncDB, m Milestone) error {
+	if err := board.ValidateWeight(m.Weight); err != nil {
+		return err
+	}
 	var exists int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM projects_items WHERE id=?`, m.ProjectID).Scan(&exists); err != nil {
 		return err
@@ -884,14 +1181,14 @@ func upsertMilestone(db projectSyncDB, m Milestone) error {
 		return err
 	}
 	_, err = db.Exec(`
-		INSERT INTO projects_milestones (id, project_id, title, description, due_at, done, remind_minutes, sort_order, created_at, updated_at,lifecycle_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)
+		INSERT INTO projects_milestones (id, project_id, title, description, due_at, done, remind_minutes, sort_order, created_at, updated_at,lifecycle_json,weight)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			project_id=excluded.project_id, title=excluded.title, description=excluded.description,
-			due_at=excluded.due_at, done=excluded.done, remind_minutes=excluded.remind_minutes,
+			due_at=excluded.due_at, done=excluded.done,weight=excluded.weight, remind_minutes=excluded.remind_minutes,
 			reminded_at=CASE WHEN due_at IS NOT excluded.due_at OR remind_minutes != excluded.remind_minutes THEN NULL ELSE reminded_at END,
 			sort_order=excluded.sort_order, updated_at=excluded.updated_at,lifecycle_json=excluded.lifecycle_json,recycle_pending_at=NULL
-	`, m.ID, m.ProjectID, m.Title, m.Description, timeArg(m.DueAt), m.Done, m.RemindMinutes, m.SortOrder, m.CreatedAt.UTC(), now, raw)
+	`, m.ID, m.ProjectID, m.Title, m.Description, timeArg(m.DueAt), m.Done, m.RemindMinutes, m.SortOrder, m.CreatedAt.UTC(), now, raw, m.Weight)
 	return err
 }
 
@@ -922,7 +1219,21 @@ func (s *Store) SyncUpsertTask(t Task) (bool, error) {
 
 // upsertTask 在 tx（*sql.Tx）内校验并写入 t（Task），strict（bool）表示快照必须保留所有里程碑引用。
 // 返回传入任务是否重新编号及 error。由调用方统一提交，禁止在恢复过程中开启嵌套事务。
-func upsertTask(tx *sql.Tx, t Task, strict bool) (renumbered bool, err error) {
+func upsertTask(tx *sql.Tx, t Task, strict bool) (bool, error) {
+	return upsertTaskAgainst(tx, t, strict, nil)
+}
+
+// upsertTaskAgainst 接收 tx（所属写事务）、t（合入结果）、strict（是否严格核对里程碑）及 prior（可选的同事务原任务）。
+// 返回是否调整来项编号及校验或写入错误。传入旧行只省去编号查询，不跳过归属、引用、任务正文或唯一约束校验。
+func upsertTaskAgainst(tx *sql.Tx, t Task, strict bool, prior *Task) (renumbered bool, err error) {
+	if err = board.ValidateOutcome(t.Status, t.EndReason); err != nil {
+		return false, err
+	}
+	// 同步与快照写入的是完整版本，缺省代表历史通用任务。旧端补丁在写入前已按字段合并。
+	t.TaskType, err = t.TaskType.Resolve("")
+	if err != nil {
+		return false, err
+	}
 	if t.Status == "" {
 		t.Status = TaskTodo
 	}
@@ -957,25 +1268,9 @@ func upsertTask(tx *sql.Tx, t Task, strict bool) (renumbered bool, err error) {
 		}
 	}
 
-	// 离线创建可能分到同号，用稳定 ID 决定保留者，避免设备因合入顺序不同而选出不同结果。
-	var otherID string
-	err = tx.QueryRow(`SELECT id FROM projects_tasks WHERE project_id=? AND number=? AND id<>?`, t.ProjectID, t.Number, t.ID).Scan(&otherID)
-	if err == nil && otherID != "" {
-		var nextNum int
-		if err := tx.QueryRow(`SELECT COALESCE(MAX(number), 0) + 1 FROM projects_tasks WHERE project_id=?`, t.ProjectID).Scan(&nextNum); err != nil {
-			return false, err
-		}
-		if t.ID < otherID {
-			// 传入任务 ID 较小，先移动原任务再写入，以满足唯一约束。
-			if _, err := tx.Exec(`UPDATE projects_tasks SET number=?, updated_at=? WHERE id=?`, nextNum, now, otherID); err != nil {
-				return false, err
-			}
-		} else {
-			// 原任务 ID 较小，只调整传入任务。
-			t.Number = nextNum
-			renumbered = true
-		}
-	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	// 同步和快照都保留历史号码，避免旧提交误指向后来复用该号的其他任务。
+	renumbered, err = reserveTaskNumber(tx, &t, now, prior)
+	if err != nil {
 		return false, err
 	}
 
@@ -983,19 +1278,26 @@ func upsertTask(tx *sql.Tx, t Task, strict bool) (renumbered bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	if err := t.Location.Validate(); err != nil {
+		return false, err
+	}
+	work, err := t.encodeWork()
+	if err != nil {
+		return false, err
+	}
 	_, err = tx.Exec(`
-		INSERT INTO projects_tasks (id, project_id, milestone_id, number, title, description, status, priority, due_at, all_day, remind_minutes, sort_order, closed_by_commit, created_at, updated_at, done_at,lifecycle_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)
+  INSERT INTO projects_tasks (id, project_id, milestone_id, number, title, description, status, priority, due_at, all_day, remind_minutes, sort_order, closed_by_commit, created_at, updated_at, done_at,lifecycle_json,task_type,work_json,column_id,return_column_id,return_semantic,end_reason)
+  VALUES (?,?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			project_id=excluded.project_id, milestone_id=excluded.milestone_id, number=excluded.number,
-			title=excluded.title, description=excluded.description, status=excluded.status,
+			title=excluded.title, description=excluded.description, status=excluded.status, task_type=excluded.task_type,work_json=excluded.work_json,column_id=excluded.column_id,return_column_id=excluded.return_column_id,return_semantic=excluded.return_semantic,end_reason=excluded.end_reason,
 			priority=excluded.priority, due_at=excluded.due_at, all_day=excluded.all_day,
 			remind_minutes=excluded.remind_minutes,
 			reminded_at=CASE WHEN due_at IS NOT excluded.due_at OR remind_minutes != excluded.remind_minutes THEN NULL ELSE reminded_at END,
 			sort_order=excluded.sort_order, closed_by_commit=excluded.closed_by_commit,
 			updated_at=excluded.updated_at, done_at=excluded.done_at,lifecycle_json=excluded.lifecycle_json,recycle_pending_at=NULL
 	`, t.ID, t.ProjectID, nullID(t.MilestoneID), t.Number, t.Title, t.Description, t.Status, t.Priority,
-		timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.SortOrder, t.ClosedByCommit, t.CreatedAt.UTC(), now, timeArg(t.DoneAt), raw)
+		timeArg(t.DueAt), t.AllDay, t.RemindMinutes, t.SortOrder, t.ClosedByCommit, t.CreatedAt.UTC(), now, timeArg(t.DoneAt), raw, t.TaskType, work, t.ColumnID, t.ReturnID, t.ReturnSemantic, t.EndReason)
 	if err != nil {
 		return false, err
 	}
@@ -1006,4 +1308,34 @@ func upsertTask(tx *sql.Tx, t Task, strict bool) (renumbered bool, err error) {
 // 与本机删除共用事务边界。重复投递不重复发布事件，也不写入本机待办或出站。
 func (s *Store) SyncDeleteTask(id string) error {
 	return s.removeOwned("task", id, remoteRemoval)
+}
+
+// milestoneCount 只统计有效任务件数，不从里程碑本身的验收结果推断任务状态。
+type milestoneCount struct{ total, done int }
+
+// milestoneCounts 接收 ctx（请求上下文）、project（可空的项目标识），返回各目标件数或查询错误。
+// 一条只读聚合在同一快照完成去重和按归属分组，不需要额外写锁。限定同一项目，防止乱序关联污染其他目标。
+func (s *Store) milestoneCounts(ctx context.Context, project string) (map[string]milestoneCount, error) {
+	q := `SELECT t.milestone_id,COUNT(*),SUM(t.status='done') FROM projects_effective_tasks t
+ JOIN projects_live_milestones m ON t.milestone_id=m.id AND t.project_id=m.project_id`
+	var args []any
+	if project != "" {
+		q += " WHERE t.project_id=?"
+		args = append(args, project)
+	}
+	rows, err := s.db.QueryContext(ctx, q+" GROUP BY t.milestone_id", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]milestoneCount{}
+	for rows.Next() {
+		var id string
+		var count milestoneCount
+		if err = rows.Scan(&id, &count.total, &count.done); err != nil {
+			return nil, err
+		}
+		out[id] = count
+	}
+	return out, rows.Err()
 }

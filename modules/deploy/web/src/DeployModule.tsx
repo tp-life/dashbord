@@ -1,3 +1,5 @@
+/** 部署控制器通过宿主事件刷新机器与实例。项目配置只由授权能力提供，不缓存到本地存储。 */
+import { inspectionViews } from './inspection'
 import { listProjectConfigs } from './projectConfig'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Box, Cloud, Globe, KeyRound, Layers, LayoutDashboard, Loader2, RefreshCw, ScrollText, Server, Terminal, Wrench, Zap } from 'lucide-react'
@@ -6,7 +8,7 @@ import type { NavItem } from './runtime'
 import { useRegisterCommands, useSettingsChanged, useShell, type CommandItem } from './runtime'
 import { useHostInfo } from './runtime'
 import { deployHostEvent, deployProjectEvent, openRefEvent, openTaskEvent, openLink, useLiveEvent, type DeployHostRequest, type LiveTask, type UiLink } from './runtime'
-import { isLocalHost, type CloudflareConfig, type Deployment, type DeployTask, type Host, type InitTask, type OverviewData, type Project } from './runtime'
+import { isLocalHost, LOCAL_HOST_ID, type CloudflareConfig, type Deployment, type DeployTask, type Host, type InitTask, type OverviewData, type Project } from './runtime'
 import { copyText } from './runtime'
 import type { ProjectActions } from './projectPorts'
 import { getDeployContext } from './setup'
@@ -49,8 +51,10 @@ export interface DeployController {
   openQuickDeploy: () => void
   /** Content of a project's 部署 tab (configuration, instances, artifacts). */
   renderProjectDeploy: (p: ProjectBasics, onProjectChanged: () => void, focusRef?: string, focusSeq?: number, extras?: ProjectDeployPanelExtras) => ReactNode
-  /** Instance counts per project: total and running / stopped-or-failed. */
-  instanceStats: Map<string, { total: number; running: number; bad: number }>
+  /** 标明最新一次部署概览是否成功，失联时不把缺少计数解释成零实例。 */
+  instanceStatsReady: boolean
+  /** 按项目汇总总数、运行数与停止或失败数。 */
+  instanceStats: Map<string, { total: number; running: number; bad: number; stopped: number; unknown: number }>
   /** Reloads deploy data (after a project changed elsewhere). */
   refresh: () => void
 }
@@ -82,6 +86,10 @@ export function useDeployController(
 
   // Core data
   const [overview, setOverview] = useState<OverviewData | null>(null)
+  // 以服务器返回的时刻为基准。时钟偏差不会让跨设备查看的旧结果重新有效。
+  const [receivedAt, setReceivedAt] = useState(0)
+  const [expiry, setExpiry] = useState(0)
+  const [instanceStatsReady, setInstanceStatsReady] = useState(false)
   const [projects, setProjects] = useState<Project[]>([])
   const [initTasks, setInitTasks] = useState<InitTask[]>([])
   const [deployTasks, setDeployTasks] = useState<DeployTask[]>([])
@@ -164,12 +172,20 @@ export function useDeployController(
     }
   }, [])
 
+  const refreshVersion = useRef(0)
+  /** 无参数，返回 Promise<void>。并行读取概览与项目配置，过期结果直接丢弃，最新请求失败时通知用户。 */
   const refreshAll = useCallback(async () => {
+    const version = ++refreshVersion.current
     try {
       // 主机和部署流水独立于项目配置。提供方不可用时清空旧的配置快照，禁止继续编辑失效的引用。
       const [ov, configs] = await Promise.allSettled([api<OverviewData>('/api/overview'), listProjectConfigs()])
+      // 跨设备合入可能与本机操作重叠。旧请求即使最后返回，也不能恢复已撤销的配置或覆盖更新的实例。
+      if (version !== refreshVersion.current) return
       setProjects(configs.status === 'fulfilled' ? configs.value : [])
+      // 只有最新完整结果能对外声明统计就绪。配置加载独立失败不影响实例计数。
+      setInstanceStatsReady(ov.status === 'fulfilled' && Array.isArray(ov.value.deployments) && !!ov.value.signals)
       if (ov.status === 'rejected') throw ov.reason
+      setReceivedAt(Date.now())
       setOverview(ov.value)
       if (configs.status === 'rejected') throw configs.reason
     } catch (e: any) {
@@ -270,11 +286,29 @@ export function useDeployController(
   useSettingsChanged('cloudflare', refreshCloudflare)
   useSettingsChanged('ssh-keys', refreshAll)
 
-  // Tasks started elsewhere (another tab, an integration) and synced host updates show up without waiting for a poll.
+  const pendingRefresh = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** 无参数，返回卸载清理函数。取消尚未发出的请求并作废在途结果，无错误。 */
+  useEffect(() => {
+    /** 无参数、无返回值。卸载后通知可能仍在传递，避免将旧请求写入后续挂载。 */
+    return () => {
+      if (pendingRefresh.current !== null) clearTimeout(pendingRefresh.current)
+      pendingRefresh.current = null
+      refreshVersion.current++
+    }
+  }, [])
+
+  /** 接收宿主实时消息 m，按类型调度刷新，无返回值。请求异常由各自的读取入口处理。 */
   useLiveEvent((m) => {
-    if (m.type === 'hosts.changed' || m.type === 'reset') {
-      refreshAll()
-      if (m.type === 'reset') refreshCloudflare()
+    if (m.type === 'deploy.inspected' || m.type === 'deploy.configuration.changed' || m.type === 'deploy.environments.changed' || m.type === 'hosts.changed' || m.type === 'projects.changed' || m.type === 'reset') {
+      // 实例仍经项目通道同步。短时间内两个通道可能一起到达，按首条消息计时，连续消息不能无限推迟刷新。
+      if (pendingRefresh.current === null) {
+        /** 无参数、无返回值。先释放计时标记，以便请求期间的新合入能再次调度。 */
+        pendingRefresh.current = setTimeout(() => {
+          pendingRefresh.current = null
+          void refreshAll()
+        }, 200)
+      }
+      if (m.type === 'reset') void refreshCloudflare()
       return
     }
     if (m.type === 'preferences.changed') {
@@ -305,11 +339,17 @@ export function useDeployController(
     }
   }
 
+  /** 无参数，返回 Promise<void>。巡检失败仅报告错误，禁止用完成通知掩盖旧的运行状态。 */
   const inspectAll = useCallback(async () => {
     notify('正在执行全量巡检...')
-    await api('/api/inspect-all', { method: 'POST' }).catch((e) => notify(e.message, true))
-    refreshAll()
-    notify('全量巡检已完成')
+    try {
+      await api('/api/inspect-all', { method: 'POST' })
+      notify('全量巡检已完成')
+    } catch {
+      notify('全量巡检未完成，请核对主机与实例状态', true)
+    } finally {
+      void refreshAll()
+    }
   }, [notify, refreshAll])
 
   const jumpTo = useCallback(
@@ -471,7 +511,7 @@ export function useDeployController(
           id: `dep-run-${d.id}`,
           module: 'projects',
           category: '实例发版',
-          title: `一键发版 · ${instLabel}`,
+          title: `发版 · ${instLabel}`,
           sub: `${d.process_mode} · ${d.remote_dir}`,
           icon: Zap,
           run: () => openDeploy(d, true),
@@ -574,17 +614,38 @@ export function useDeployController(
     return () => window.removeEventListener(openRefEvent(), on)
   }, [jumpTo, showProject, openHost])
 
+  // 每次只安排最近一项证据失效时的本地重算。没有轮询，切回休眠标签页时立即核对过期时间。
+  const inspection = useMemo(() => {
+    const elapsed = Date.now() - receivedAt
+    const now = Date.parse(overview?.sampled_at || '') + (elapsed < 0 ? Infinity : elapsed)
+    return inspectionViews(instanceStatsReady ? overview : null, now, LOCAL_HOST_ID)
+  }, [overview, instanceStatsReady, receivedAt, expiry])
+  useEffect(() => {
+    if (!Number.isFinite(inspection.wait)) return
+    /** 无参数，无返回值或错误。只使本机展示失效，不发起任何远端操作。 */
+    const expire = () => setExpiry(n => n + 1)
+    const timer = window.setTimeout(expire, inspection.wait + 1)
+    document.addEventListener('visibilitychange', expire)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', expire)
+    }
+  }, [inspection])
   const instanceStats = useMemo(() => {
-    const m = new Map<string, { total: number; running: number; bad: number }>()
+    const m = new Map<string, { total: number; running: number; bad: number; stopped: number; unknown: number }>()
     for (const d of overview?.deployments || []) {
-      const s = m.get(d.project_id) || { total: 0, running: 0, bad: 0 }
+      const s = m.get(d.project_id) || { total: 0, running: 0, bad: 0, stopped: 0, unknown: 0 }
       s.total++
-      if (d.runtime_status === 'running') s.running++
-      else if (d.runtime_status === 'stopped' || d.runtime_status === 'failed') s.bad++
+      const view = inspection.views.get(d.id)
+      // 进程运行与入口异常可以同时成立。停止和未知由各自的观察证据独立计数，不能依靠减法倒推。
+      if (view?.problem) s.bad++
+      if (view?.status === 'running') s.running++
+      if (view?.status === 'stopped') s.stopped++
+      if (!view || view.status === 'unknown') s.unknown++
       m.set(d.project_id, s)
     }
     return m
-  }, [overview?.deployments])
+  }, [overview?.deployments, inspection])
 
   const renderProjectDeploy = (
     p: ProjectBasics,
@@ -595,6 +656,7 @@ export function useDeployController(
   ) => (
     <Suspense fallback={<div className="py-12 text-center text-xs text-muted">加载中...</div>}>
       <ProjectDeployPanel
+        inspections={inspection.views}
         project={p}
         deployProject={projects.find((x) => x.id === p.id)}
         projects={projects}
@@ -664,6 +726,7 @@ export function useDeployController(
       )}
       {tab === 'deployments' && (
         <DeploymentsPage
+          inspections={inspection.views}
           deployments={overview?.deployments || []}
           projects={projects}
           hosts={overview?.hosts || []}
@@ -828,6 +891,7 @@ export function useDeployController(
     openQuickDeploy: () => setQuickDeployOpen(true),
     renderProjectDeploy,
     instanceStats,
+    instanceStatsReady,
     refresh: refreshAll,
   }
 }

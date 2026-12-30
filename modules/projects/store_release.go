@@ -2,6 +2,7 @@
 package projects
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -126,15 +127,18 @@ func (s *Store) releaseReceipt(key string) (releaseReceipt, error) {
 }
 
 // recordReleaseReceipt 按 key（string）将 before、after（releaseReceipt）作条件更新，返回并发冲突或存储错误。
-// 单条原子语句在平台调用前提交，不持有跨网络事务。进程退出或响应丢失时保留 pending，禁止直接重发。
+// 单条原子语句在平台调用前提交，不持有跨网络事务。
+// 本机成功核实的步骤才推进时间，平台请求占位和拒绝回退保留此前标签的核实时刻。进程退出或响应丢失时保留 pending，禁止直接重发。
 func (s *Store) recordReleaseReceipt(key string, before, after releaseReceipt) error {
 	var result sql.Result
 	var err error
 	if before.PlanID == "" {
-		result, err = s.db.Exec("INSERT INTO projects_release_receipts(target_key,plan_id,local_tag,remote_tag,platform) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING", key, after.PlanID, after.Local, after.Remote, after.Platform)
+		result, err = s.db.Exec("INSERT INTO projects_release_receipts(target_key,plan_id,local_tag,remote_tag,platform,verified_at) VALUES(?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT DO NOTHING", key, after.PlanID, after.Local, after.Remote, after.Platform)
 	} else {
-		result, err = s.db.Exec(`UPDATE projects_release_receipts SET plan_id=?,local_tag=?,remote_tag=?,platform=?
-  WHERE target_key=? AND plan_id=? AND local_tag=? AND remote_tag=? AND platform=?`, after.PlanID, after.Local, after.Remote, after.Platform, key, before.PlanID, before.Local, before.Remote, before.Platform)
+		verified := after.Local && (before == after || before.PlanID != after.PlanID || !before.Local || after.Remote && !before.Remote || after.Platform == "done")
+		result, err = s.db.Exec(`UPDATE projects_release_receipts SET plan_id=?,local_tag=?,remote_tag=?,platform=?,
+  verified_at=CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE verified_at END
+  WHERE target_key=? AND plan_id=? AND local_tag=? AND remote_tag=? AND platform=?`, after.PlanID, after.Local, after.Remote, after.Platform, verified, key, before.PlanID, before.Local, before.Remote, before.Platform)
 	}
 	if err != nil {
 		return err
@@ -188,4 +192,37 @@ func (s *Store) saveReleasePlan(p release.Plan) (bool, error) {
 		return false, errors.New("版本计划登记状态已改变，请重新确认")
 	}
 	return true, nil
+}
+
+// updatePlatformReceipt 接收 ctx（请求期限）、project（绑定快照）、p（不可变计划）、before（原回执）和 next（待核对或完成）。
+// 返回状态的写入结果。单条条件更新同时检查可见项目、计划原文、标签与旧回执，防止查询期间发生回收、
+// 改绑、恢复或并发续办后误写成功。只更新本机历史，无需另取写锁或写同步出站。
+func (s *Store) updatePlatformReceipt(ctx context.Context, project *Project, p release.Plan, before releaseReceipt, next string) error {
+	// 只有首次创建才能登记未决状态。查询缺失、并发回执已经完成时均禁止再次占用并发送。
+	if next != "done" && (next != "pending" || before.Platform != "") {
+		return errors.New("不能重复登记平台请求")
+	}
+	if !p.Create || !before.Local || !before.Remote || before.PlanID != p.ID() || p.ProjectID != project.ID ||
+		(before.Platform != "" && before.Platform != "pending" && before.Platform != "done") {
+		return errors.New("平台回执与计划不一致，请刷新后核对")
+	}
+	payload, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	key := releaseDigest("projects.release.receipt.v1", p.Target, p.Version)
+	res, err := s.db.ExecContext(ctx, `UPDATE projects_release_receipts SET platform=?10,
+ verified_at=CASE WHEN ?10='done' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE verified_at END
+ WHERE target_key=?1 AND plan_id=?2 AND local_tag=1 AND remote_tag=1 AND platform=?3
+ AND EXISTS (SELECT 1 FROM projects_release_plans v JOIN projects_live_items pr ON pr.id=v.project_id
+ WHERE v.id=?2 AND v.project_id=?4 AND v.payload=?5 AND pr.local_dir=?6 AND pr.git_account_id=?7
+ AND pr.repo_remote=?8 AND pr.github_repo=?9)`,
+		key, before.PlanID, before.Platform, project.ID, string(payload), project.LocalDir, project.GitAccountID, project.RepoRemote, project.GithubRepo, next)
+	if err != nil {
+		return errors.New("本机平台回执未写入，请刷新后重新核对")
+	}
+	if count, err := res.RowsAffected(); err != nil || count != 1 {
+		return errors.New("计划、项目绑定或本机回执已变化，请刷新后核对")
+	}
+	return nil
 }

@@ -2,8 +2,12 @@
 package syncer
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -20,8 +24,21 @@ type archivePreparer interface {
 
 // Register 装配 ad（wb.Adapter，同步适配器）。无返回值或异常，重复注册时替换同名归档能力。
 func (e *Engine) Register(ad wb.Adapter) {
+	// 独立宿主可以只注册适配器。优先读取其自带的声明，避免机器通道等失去排序和刷新事件。
+	if provider, ok := ad.(wb.MetaProvider); ok {
+		meta := provider.SyncMeta()
+		e.RegisterModule(ad, &meta, provider.SyncRefreshEvents())
+		return
+	}
+	e.registerAdapter(ad)
+}
+
+// registerAdapter 接收 ad（已处理目录声明的内核适配器），无返回值或错误。
+// 两条注册路径只执行一次底层注册，确保归档版本、恢复索引与内核指向相同的提供者。
+func (e *Engine) registerAdapter(ad wb.Adapter) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.catalogVersion++
 	e.registered[ad.Module()] = ad
 	if p, ok := ad.(archivePreparer); ok {
 		e.archives[ad.Module()] = p
@@ -36,36 +53,16 @@ func (e *Engine) Register(ad wb.Adapter) {
 	e.Engine.Register(ad)
 }
 
-// archiveContext 将 ctx（context.Context）绑定到 purpose（string，整机备份用途）。
-// 返回仅供这次归档使用的上下文。预检失败直接中止，避免内核按旧策略跳过导出失败的模块。
-func (e *Engine) archiveContext(ctx context.Context, purpose string) (context.Context, error) {
-	cfg, err := e.st.GetSyncSettings()
-	if err != nil {
-		return nil, err
-	}
-	opts := wb.ExportOpts{IncludeCredentials: cfg.SyncCredentials, DeviceID: cfg.DeviceID, DeviceName: cfg.DeviceName}
-	e.mu.RLock()
-	providers := make([]archivePreparer, 0, len(e.archives))
-	for _, p := range e.archives {
-		providers = append(providers, p)
-	}
-	e.mu.RUnlock()
-	// 预检可能需要读取大文件，拷贝注册表后立即放锁，避免长时间阻塞通知和关闭。
-	for _, p := range providers {
-		ctx, err = e.prepareArchive(ctx, p, opts, purpose)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return ctx, nil
-}
-
 // prepareArchive 使用 ctx、p（模块导出器）、opts（设备策略）和 purpose（用途）准备单次归档。
 // 返回新上下文或错误。可选能力只提供缺项数量，宿主事件不带文件名、私密标题和原件路径。
 func (e *Engine) prepareArchive(ctx context.Context, p archivePreparer, opts wb.ExportOpts, purpose string) (context.Context, error) {
 	prepared, err := p.PrepareDeviceArchive(ctx, opts, purpose)
 	if err != nil {
 		return nil, err
+	}
+	// 不能把无效上下文交给缺项统计或导出器，否则可能触发空指针或退回普通同步数据。
+	if prepared == nil {
+		return nil, errArchiveIncomplete
 	}
 	if source, ok := p.(interface{ ArchiveMissingCount(context.Context) int }); ok {
 		if count := source.ArchiveMissingCount(prepared); count > 0 {
@@ -75,14 +72,29 @@ func (e *Engine) prepareArchive(ctx context.Context, p archivePreparer, opts wb.
 	return prepared, nil
 }
 
-// CreateDeviceBackup 按 ctx（context.Context）和 force（bool，是否忽略去重）创建备份。
-// 返回内核备份摘要或预检、网络、加密错误。上下文只沿本次调用传递，不影响并发实时同步。
-func (e *Engine) CreateDeviceBackup(ctx context.Context, force bool) (map[string]any, error) {
-	ctx, err := e.archiveContext(ctx, "full_backup")
-	if err != nil {
-		return nil, err
+// handleCreateArchive 接收 w（HTTP 响应）及 r（备份请求），返回值写入响应，参数或提交失败返回 400。
+// 沿用两分钟的内核时限，并把完整导出、去重和提交纳入同一取消周期，避免 HTTP 绕开 Go 入口。
+func (e *Engine) handleCreateArchive(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Force bool `json:"force"`
 	}
-	return e.Engine.CreateDeviceBackup(ctx, force)
+	if r.Body != nil {
+		// 分块传输可能没有长度。空请求沿用默认策略，限制整个请求大小并拒绝多段 JSON，
+		// 避免只读取第一段后忽略后续矛盾的强制备份参数。
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<16))
+		if err != nil || (len(bytes.TrimSpace(body)) != 0 && json.Unmarshal(body, &in) != nil) {
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("备份参数无效"))
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	result, err := e.CreateDeviceBackup(ctx, in.Force)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, result)
 }
 
 // RestoreDeviceBackup 从 key（string，远端路径）恢复 modules（[]string，用户选中模块）。
@@ -116,12 +128,8 @@ func (e *Engine) archiveRoute(next http.Handler) http.Handler {
 				e.handleGuardedRestore(w, r, strings.HasSuffix(path, "/sync/backups/restore"))
 				return
 			case strings.HasSuffix(path, "/sync/backups"):
-				ctx, err := e.archiveContext(r.Context(), "full_backup")
-				if err != nil {
-					httpx.WriteErr(w, http.StatusBadRequest, err)
-					return
-				}
-				r = r.WithContext(ctx)
+				e.handleCreateArchive(w, r)
+				return
 			}
 		}
 		next.ServeHTTP(w, r)

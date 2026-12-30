@@ -49,7 +49,9 @@ export function ShortcutsTab({
 
   const sshCmd = useMemo(() => buildSSHCommand(host, allHosts), [host, allHosts])
 
+  /** 无参数，返回 Promise<void>。链路缺失时阻止复制，剪贴板不可用时提示手动复制。 */
   const copySSHCmd = async () => {
+    if (!sshCmd) return
     const ok = await copyText(sshCmd)
     if (ok) {
       setCopiedSSH(true)
@@ -235,9 +237,9 @@ export function ShortcutsTab({
             <div className="ui-label">完整 SSH 命令</div>
             <div className="flex items-center gap-2">
               <code className="flex-1 overflow-x-auto rounded-lg border border-hairline bg-surface px-3 py-2 font-mono text-[12.5px] text-ink">
-                {sshCmd}
+                {sshCmd || '跳板链不可用，请先编辑机器并修复跳板配置'}
               </code>
-              <button type="button" onClick={copySSHCmd} className="ui-btn shrink-0">
+              <button type="button" disabled={!sshCmd} onClick={copySSHCmd} className="ui-btn shrink-0">
                 {copiedSSH ? <Check className="h-3.5 w-3.5 text-tone-ok" /> : <ClipboardCopy className="h-3.5 w-3.5" />}
                 {copiedSSH ? '已复制' : '复制命令'}
               </button>

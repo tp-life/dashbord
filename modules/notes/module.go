@@ -4,6 +4,7 @@ package notes
 
 import (
 	"context"
+	"dashbord/modules/hostkit/period"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -51,7 +52,9 @@ type Module struct {
 	AI DiagramLLM
 	// 工作台查询只能走已登记的宿主能力。授权与撤销凭据仅在本机进程内存存活，不参与同步或备份。
 	workbench evidenceSearch
-	grants    aiGrants
+	// 当前宿主可选的任务解析端口，未装配时仍保留笔记中的全部稳定引用。
+	lookupDecision decisionLookup
+	grants         aiGrants
 	// ObjectStoreFactory creates an S3/OSS client for remote image/attachment uploads (optional).
 	ObjectStoreFactory func(cfg ObjectStoreConfig) (ObjectStoreClient, error)
 	// AssetSourceBridge connects uploads to an optional host asset center (optional).
@@ -113,6 +116,8 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/notes/settings/shortcuts", m.handleEditorShortcuts)
 	r.Put("/notes/settings/shortcuts", m.handleEditorShortcuts)
 	r.Post("/notes/{id}/draft-key", m.handleDraftKey)
+	r.Post("/notes/{id}/adr/tasks", m.handleDecisionTasks)
+	r.Post("/notes/{id}/adr/adopt", m.handleAdoptDecision)
 	r.Get("/notes/settings/focus", m.handleFocusSettings)
 	r.Put("/notes/settings/focus", m.handleSaveFocusSetting)
 	r.Get("/notes/settings", m.handleGetSettings)
@@ -310,7 +315,7 @@ func (m *Module) changed(id string) {
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	limit := int64(8 << 20)
 	switch v.(type) {
-	case *Note, *noteUpdate:
+	case *Note, *noteUpdate, *decisionApproval:
 		limit = 6*maxNoteContent + (1 << 20)
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v); err != nil {
@@ -1032,17 +1037,21 @@ func (m *Module) hostName(id string) string {
 	return "（已删除的机器）"
 }
 
-// WeeklyStats implements module.WeeklyReporter.
-func (m *Module) WeeklyStats(_ context.Context, from, to time.Time) (module.WeeklySection, error) {
+// WeeklyStats 接收 ctx（context.Context）、from 和 to（time.Time），返回两期笔记计数或取消、存储错误。
+// 统计只返回数量，不向回顾模块提供笔记目录或正文。
+func (m *Module) WeeklyStats(ctx context.Context, from, to time.Time) (module.WeeklySection, error) {
 	sec := module.WeeklySection{
 		Module: "notes",
 		Title:  "笔记",
+	}
+	if err := ctx.Err(); err != nil {
+		return sec, err
 	}
 	list, err := m.st.ListNotes("")
 	if err != nil {
 		return sec, err
 	}
-	prevFrom := from.Add(-(to.Sub(from)))
+	prevFrom := period.Previous(from, to)
 	created, updated, prevCreated, prevUpdated := 0, 0, 0, 0
 	for _, n := range list {
 		if n.DeletedAt != nil {

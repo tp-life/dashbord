@@ -1,3 +1,4 @@
+// 统一目标接口与本机执行适配器。远端认证与本机提权输入分别处理。
 package sshkit
 
 import (
@@ -16,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"dashbord/modules/hostkit/internal/sudoinput"
 	"dashbord/modules/hostkit/model"
 )
 
@@ -47,9 +49,10 @@ type LocalClient struct {
 	host *model.Host
 }
 
+// NewLocalClient 接收 host（可空的本机目标），返回本机客户端，无错误。缺省目标只允许系统免密执行。
 func NewLocalClient(host *model.Host) *LocalClient {
 	if host == nil {
-		host = model.LocalHost("")
+		host = model.LocalHost()
 	}
 	return &LocalClient{host: host}
 }
@@ -110,17 +113,20 @@ func (c *LocalClient) RunStream(ctx context.Context, cmdStr string, onLine func(
 	return cmd.Wait()
 }
 
+// RunSudo 接收 script（本机脚本文本），返回合并输出及认证或执行错误，不提供逐行回调。
 func (c *LocalClient) RunSudo(script string) (string, error) {
 	return c.RunSudoStream(context.Background(), script, nil)
 }
 
+// RunSudoStream 接收 ctx（执行上下文）、script（脚本）及 onLine（可空的逐行输出回调）。
+// 返回脱敏的合并输出和认证、临时文件或进程错误。取消和拒绝授权时不重试。
 func (c *LocalClient) RunSudoStream(ctx context.Context, script string, onLine func(line string)) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	sh := pickLocalBashOrSh()
 
-	// Already root: execute directly without sudo.
+	// 当前身份已满足权限要求，无需读取设备凭据。
 	if os.Geteuid() == 0 {
 		var combined strings.Builder
 		var mu sync.Mutex
@@ -156,9 +162,14 @@ func (c *LocalClient) RunSudoStream(ctx context.Context, script string, onLine f
 	}
 
 	sudoPass := ""
-	if c.host != nil {
-		sudoPass = c.host.EffectiveSudoPassword()
+	if c.host != nil && c.host.LocalSudo != nil && model.IsLocalHostID(c.host.ID) {
+		// 只在执行前请求本机输入。长时间的构建与文件准备期间不保存口令，撤权后不能回退到旧快照。
+		sudoPass, err = sudoinput.Resolve(ctx, c.host.LocalSudo)
+		if err != nil {
+			return "", err
+		}
 	}
+	// 即使传入包含远端登录字段的目标，也不能把 SSH 口令交给本机认证程序。
 
 	var cmd *exec.Cmd
 	var stdinBuf bytes.Buffer

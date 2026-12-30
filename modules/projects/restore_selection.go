@@ -42,6 +42,10 @@ func optionTitle(r syncer.ChangeRecord, item recovery.Item) string {
 		return "项目组 · " + header.Name + " (" + item.ID + ")"
 	case "project":
 		return "项目 · " + header.Name + " (" + normalizeSlug(header.Slug, header.Name) + ")"
+	case "iteration":
+		return "迭代 · " + header.Title
+	case "requirement":
+		return "需求 · " + header.Title
 	case "milestone":
 		return "里程碑 · " + header.Title
 	case "task":
@@ -72,7 +76,7 @@ func (a *ProjectsAdapter) RestoreOptionsV1(ctx context.Context, rows []syncer.Ch
 	}{Items: []restoreOption{}}
 	query = strings.ToLower(strings.TrimSpace(query))
 	for i, it := range items {
-		if it.Skip || (it.Kind != "group" && it.Kind != "project" && it.Kind != "task" && it.Kind != "milestone") {
+		if it.Skip || (it.Kind != "group" && it.Kind != "project" && it.Kind != "task" && it.Kind != "iteration" && it.Kind != "requirement" && it.Kind != "milestone") {
 			continue
 		}
 		label, parent := optionTitle(rows[i], it), names[it.Project]
@@ -95,8 +99,68 @@ func (a *ProjectsAdapter) RestoreOptionsV1(ctx context.Context, rows []syncer.Ch
 // keepLocalHistory 接收 row（来源）与 old（同一身份的现存记录），返回保留本机生命周期和创建时间的记录或编码错误。
 // 局部恢复正文不能隐式撤销回收、降低批次版本，或改写创建时间。不可变计划仍由原校验规则拒绝差异。
 func keepLocalHistory(row, old syncer.ChangeRecord) (syncer.ChangeRecord, error) {
-	if old.EntityID == "" || row.EntityType == "release_plan" || isPlanDeletion(row.EntityType) {
+	if old.EntityID == "" || row.EntityType == "release_plan" || row.EntityType == "run_profile" || row.EntityType == "workflow" || isPlanDeletion(row.EntityType) {
 		return row, nil
+	}
+	if row.EntityType == "task" {
+		desired, err := decodePlan("task", row.EntityID, row.Payload)
+		if err != nil {
+			return row, err
+		}
+		live, err := decodePlan("task", old.EntityID, old.Payload)
+		if err != nil {
+			return row, err
+		}
+		if desired.project != live.project {
+			return row, errTaskConflict
+		}
+		// 选择旧检查清单也是一次新编辑。保留创建时间和回收历史，避免旧版本复活已被用户移除的检查项。
+		desired.task.Checks, err = live.task.Checks.Reapply(desired.task.Checks)
+		if err != nil {
+			return row, err
+		}
+		// 回滚选用快照中的有效边，但移除也需生成更高版本。已发生的人工推进记录不随正文回滚消失。
+		// 不认识议题的旧快照没有清空标签的能力。已有来源的快照可以显式恢复当时的空集。
+		if desired.task.Issue == nil {
+			desired.task.IssueLabels = live.task.IssueLabels
+		}
+		desired.task.Issue = live.task.Issue.Merge(desired.task.Issue)
+		desired.task.PreviousNumbers = live.task.PreviousNumbers.Merge(desired.task.PreviousNumbers)
+		desired.task.Deliveries = live.task.Deliveries.Merge(desired.task.Deliveries)
+		desired.task.Development, err = live.task.Development.Restore(desired.task.Development)
+		if err != nil {
+			return row, err
+		}
+		desired.task.Requires, err = live.task.Requires.Restore(desired.task.Requires)
+		if err != nil {
+			return row, err
+		}
+		desired.task.History, err = live.task.History.Merge(desired.task.History)
+		if err != nil {
+			return row, err
+		}
+		desired.task.CreatedAt = live.task.CreatedAt
+		return desired.record(live.life)
+	}
+	if row.EntityType == "requirement" {
+		desired, err := decodePlan(row.EntityType, row.EntityID, row.Payload)
+		if err != nil {
+			return row, err
+		}
+		live, err := decodePlan(old.EntityType, old.EntityID, old.Payload)
+		if err != nil {
+			return row, err
+		}
+		if live.project != desired.project {
+			return row, errRequirementConflict
+		}
+		// 局部恢复是用户的新操作。先取两侧最高关系版本，再把关系调整到快照选择，避免下一轮同步撤销恢复。
+		restored, err := live.requirement.Links.Restore(desired.requirement.Links)
+		if err != nil {
+			return row, err
+		}
+		desired.requirement.Links = restored
+		return desired.record(live.life)
 	}
 	var next, current map[string]json.RawMessage
 	if json.Unmarshal(row.Payload, &next) != nil || json.Unmarshal(old.Payload, &current) != nil || next == nil || current == nil {
@@ -147,7 +211,7 @@ func (a *ProjectsAdapter) SelectRestoreV1(ctx context.Context, rows, local []syn
 	var selected []syncer.ChangeRecord
 	var parents []string
 	for i, it := range src {
-		// 只展示单项依赖的两个父项。沿用本机父项时显示当前名称，避免同名任务或项目改名导致误认。
+		// 只展示单项需要沿用或补齐的项目、里程碑和父任务。沿用本机父项时显示当前名称，避免同名任务或项目改名导致误认。
 		if root.Kind != "project" && it.Key != root {
 			if plan.Reuse[it.Key] {
 				parents = append(parents, "沿用本机"+optionTitle(current[it.Key], it))
@@ -174,11 +238,11 @@ func (a *ProjectsAdapter) SelectRestoreV1(ctx context.Context, rows, local []syn
 	if root.Kind == "group" {
 		notices = append(notices, "仅恢复组资料，不会改写任何项目的当前分组。")
 	} else if root.Kind == "project" && plan.Unresolved {
-		notices = append(notices, "包含该项目的里程碑、任务和版本计划。部署模块不可用，无法核对关联数量，所有实例均不参与写入。")
+		notices = append(notices, "包含该项目的需求、里程碑、任务和版本计划。部署模块不可用，无法核对关联数量，所有实例均不参与写入。")
 	} else if root.Kind == "project" {
-		notices = append(notices, fmt.Sprintf("包含该项目的里程碑、任务和版本计划。来源中关联的 %d 个部署实例不参与写入。", plan.External))
+		notices = append(notices, fmt.Sprintf("包含该项目的需求、里程碑、任务和版本计划。来源中关联的 %d 个部署实例不参与写入。", plan.External))
 	} else {
-		notices = append(notices, strings.Join(parents, "，")+"。不会覆盖现有父项及其他任务。")
+		notices = append(notices, strings.Join(parents, "，")+"。不会覆盖本机已有的父项及其他任务。")
 	}
 	return selected, notices, nil
 }

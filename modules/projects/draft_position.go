@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"dashbord/modules/projects/domain/board"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -53,7 +54,7 @@ func (m *Module) handlePositionDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		switch {
-		case errors.Is(err, errTaskConflict):
+		case errors.Is(err, errTaskConflict), errors.Is(err, board.ErrUnfinished) || errors.Is(err, board.ErrBlocked) || errors.Is(err, board.ErrUnresolved):
 			storeErr(w, err)
 		case errors.Is(err, errPositionPending):
 			writeErr(w, http.StatusServiceUnavailable, errPositionPending)

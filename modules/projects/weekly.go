@@ -19,7 +19,7 @@ func (m *Module) WeeklyStats(ctx context.Context, from, to time.Time) (module.We
 	var done, created int
 	// 沿用任务写入的 UTC 时间绑定方式，避免手工拼接的日期字符串与驱动存储格式不同导致跨日漏计。
 	err := m.st.db.QueryRowContext(ctx, `SELECT
- COUNT(CASE WHEN status='done' AND done_at>=? AND done_at<? THEN 1 END),
+ COUNT(CASE WHEN status='done' AND end_reason='' AND done_at>=? AND done_at<? THEN 1 END),
  COUNT(CASE WHEN created_at>=? AND created_at<? THEN 1 END)
  FROM projects_live_tasks`, from.UTC(), to.UTC(), from.UTC(), to.UTC()).Scan(&done, &created)
 	if err != nil {

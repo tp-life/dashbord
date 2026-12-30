@@ -9,6 +9,7 @@ import (
 	"maps"
 	"time"
 
+	"dashbord/modules/projects/domain/board"
 	"dashbord/modules/projects/domain/changes"
 	"dashbord/modules/projects/domain/organization"
 	wbstore "github.com/tp-life/workbench/store"
@@ -135,6 +136,21 @@ func (r fieldReview) selected(input reviewInput) (json.RawMessage, error) {
 			}
 			values[g.Fields[0]] = raw
 		}
+		// 同版本不同内容的选择必须产生新版本，不能依赖临时获胜设备的顺序。候选都由服务端构造。
+		if g.Name == "checklist" {
+			var selected, left, right board.Checklist
+			if json.Unmarshal(values[g.Name], &selected) != nil || json.Unmarshal(r.local.values[g.Name], &left) != nil || json.Unmarshal(r.remote.values[g.Name], &right) != nil {
+				return nil, errReviewStale
+			}
+			resolved, err := selected.Decide(left, right)
+			if err != nil {
+				return nil, err
+			}
+			values[g.Name], err = json.Marshal(resolved)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	return json.Marshal(values)
 }
@@ -175,7 +191,11 @@ func writeReview(tx *sql.Tx, c *wbstore.SyncConflict, raw json.RawMessage) error
 		if err != nil {
 			return err
 		}
-		result, err := tx.Exec(`UPDATE projects_items SET name=?,description=?,tags_json=?,links_json=?,note_id=?,archived=?,pinned=?,group_id=?,updated_at=? WHERE id=? AND recycle_pending_at IS NULL`, p.Name, p.Description, string(tags), string(links), p.NoteID, p.Archived, p.Pinned, p.GroupID, time.Now().UTC(), c.EntityID)
+		layout, err := encodeBoard(p.Columns)
+		if err != nil {
+			return err
+		}
+		result, err := tx.Exec(`UPDATE projects_items SET board_json=?,name=?,description=?,tags_json=?,links_json=?,note_id=?,archived=?,pinned=?,group_id=?,stage=?,updated_at=? WHERE id=? AND recycle_pending_at IS NULL`, layout, p.Name, p.Description, string(tags), string(links), p.NoteID, p.Archived, p.Pinned, p.GroupID, p.Stage, time.Now().UTC(), c.EntityID)
 		if err != nil {
 			return err
 		}
@@ -193,6 +213,16 @@ func writeReview(tx *sql.Tx, c *wbstore.SyncConflict, raw json.RawMessage) error
 		return err
 	}
 	if p.kind == "task" {
+		current, err := localPlan(tx, p.kind, p.id)
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			return errReviewStale
+		}
+		if err = prepareWorkResolution(tx, current, &p); err != nil {
+			return err
+		}
 		adjusted, err := upsertTask(tx, fromTaskPayload(p.id, p.task), true)
 		if err != nil {
 			return err

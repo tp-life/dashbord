@@ -11,6 +11,9 @@
 ### 后端能力（Broker Capabilities）
 | 能力 ID | 标题 | 副作用 | 可见性 | 说明 |
 | --- | --- | --- | --- | --- |
+| `schedule.preview_ref.v1` | 预览外部任务空档 | `read` | `compiled_only` | 只返回可选的起止时间或原任务已占用的时段 |
+| `schedule.plan_ref.v1` | 确认外部任务时间块 | `write` | `compiled_only` | 复核可用性并按来源与任务标识幂等创建执行时间块 |
+| `schedule.references.v1` | 查询日程与待办关联 | `read` | `compiled_only` | 仅按指定标识向内置反向引用索引返回日程与待办的可见名称和关联标识 |
 | `schedule.occurrences.v1` | 查询时间区间日程展开项 | `read` | `public` | 展开指定起止时间内的日程、重复事件与待办（支持笔记日历视图与跨模块联动） |
 | `schedule.next_occurrence.v1` | 查询单个日程的最近一次发生时间 | `read` | `public` | 按事件 ID 查询当前或下一次发生的日程摘要（用于笔记内嵌日程卡片渲染） |
 | `schedule.upcoming.v1` | 获取未来 N 天近期日程摘要 | `read` | `public` | 返回未来 1–30 天内未完成的近期日程列表（默认 7 天） |

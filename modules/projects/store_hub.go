@@ -9,8 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/modules/projects/domain/board"
+	"dashbord/modules/projects/domain/disclosure"
 	"dashbord/modules/projects/domain/lifecycle"
 	"dashbord/modules/projects/domain/profile"
+	"dashbord/modules/projects/domain/relation"
 	"dashbord/modules/projects/domain/repository"
 )
 
@@ -152,13 +155,28 @@ func (s *Store) SetProjectGit(id string, g *GitSnapshot) error {
 // BindProjectLocal 接收 id、localDir、serviceType、buildCommand（均为 string），返回绑定后的项目或占用、查询及写入错误。
 // 本机路径不进入同步，但同一语句可能补齐便携的构建配置，因此必须参与恢复互斥。
 func (s *Store) BindProjectLocal(id, localDir, serviceType, buildCommand string) (*Project, error) {
+	return s.bindProjectLocal(id, localDir, serviceType, buildCommand, time.Time{})
+}
+
+// bindProjectLocal 接收 id、localDir、serviceType、buildCommand（string，项目、路径和探测结果）及 expected
+// （time.Time，未传版本的内部调用为零）。返回已绑定项目或版本冲突、读写和登记错误，冲突时不自动重试。
+func (s *Store) bindProjectLocal(id, localDir, serviceType, buildCommand string, expected time.Time) (*Project, error) {
 	if err := s.beginProjectWrite(); err != nil {
 		return nil, err
 	}
 	defer s.endProjectWrite()
-	cur, err := s.GetProject(id)
+	// 目录探测和克隆均已结束才进入事务。读取和写回共享快照，避免本机目录与另一版本的远端混用。
+	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
+	}
+	defer tx.Rollback()
+	cur, err := s.scanProject(tx.QueryRow("SELECT "+projectCols+" FROM projects_live_items WHERE id=?", id))
+	if err != nil {
+		return nil, err
+	}
+	if !expected.IsZero() && !expected.Equal(cur.UpdatedAt) {
+		return nil, repository.ErrBindingChanged
 	}
 	st := cur.ServiceType
 	bc := cur.BuildCommand
@@ -170,7 +188,7 @@ func (s *Store) BindProjectLocal(id, localDir, serviceType, buildCommand string)
 			bc = buildCommand
 		}
 	}
-	res, err := s.db.Exec(`UPDATE projects_items SET local_dir=?, service_type=?, build_command=?, updated_at=? WHERE id=? AND recycled_at IS NULL`,
+	res, err := tx.Exec(`UPDATE projects_items SET local_dir=?, service_type=?, build_command=?, updated_at=? WHERE id=? AND recycled_at IS NULL`,
 		strings.TrimSpace(localDir), st, bc, time.Now().UTC(), id)
 	if err != nil {
 		return nil, err
@@ -179,6 +197,9 @@ func (s *Store) BindProjectLocal(id, localDir, serviceType, buildCommand string)
 		return nil, e
 	} else if n != 1 {
 		return nil, ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	if st != cur.ServiceType || bc != cur.BuildCommand {
 		// 业务写入已提交。登记失败时明确告知本机已有内容，避免将其当成未保存而重复提交。
@@ -237,58 +258,72 @@ func uniqueProjectSlug(db projectSyncDB, slug, name string) (string, error) {
 
 // ProjectSyncRow 保存便携项目配置及回收批次，不携带本机目录和版本库缓存。
 type ProjectSyncRow struct {
-	GroupID             string `json:"group_id,omitempty"`
+	Columns             board.Layout `json:"columns,omitempty"`
+	Stage               string       `json:"stage,omitempty"`
+	GroupID             string       `json:"group_id,omitempty"`
 	recycle             *lifecycle.ProjectBatch
-	ID                  string            `json:"id"`
-	Name                string            `json:"name"`
-	Slug                string            `json:"slug"`
-	ServiceType         string            `json:"service_type"`
-	Description         string            `json:"description"`
-	BuildCommand        string            `json:"build_command"`
-	ArtifactMappings    []ArtifactMapping `json:"artifact_mappings"`
-	IgnorePatterns      []string          `json:"ignore_patterns"`
-	SharedPaths         []SharedPathRule  `json:"shared_paths,omitempty"`
-	DefaultRemoteDir    string            `json:"default_remote_dir"`
-	DefaultExecStart    string            `json:"default_exec_start"`
-	PostExtractCmd      string            `json:"post_extract_cmd"`
-	KeepReleases        int               `json:"keep_releases"`
-	DefaultEnvVars      []EnvVar          `json:"default_env_vars,omitempty"`
-	DefaultDockerConfig DockerConfig      `json:"default_docker_config"`
-	Kind                string            `json:"kind"`
-	RepoRemote          string            `json:"repo_remote"`
-	GithubRepo          string            `json:"github_repo"`
-	DefaultBranch       string            `json:"default_branch"`
-	GitAccountID        string            `json:"git_account_id"`
-	Tags                []string          `json:"tags"`
-	NoteID              string            `json:"note_id"`
-	Archived            bool              `json:"archived"`
-	Pinned              bool              `json:"pinned"`
-	Links               []ProjectLink     `json:"links"`
-	Scripts             []ProjectScript   `json:"scripts"`
-	CreatedAt           time.Time         `json:"created_at"`
+	ID                  string                    `json:"id"`
+	Name                string                    `json:"name"`
+	Slug                string                    `json:"slug"`
+	ServiceType         string                    `json:"service_type"`
+	Description         string                    `json:"description"`
+	BuildCommand        string                    `json:"build_command"`
+	ArtifactMappings    []ArtifactMapping         `json:"artifact_mappings"`
+	IgnorePatterns      []string                  `json:"ignore_patterns"`
+	SharedPaths         []SharedPathRule          `json:"shared_paths,omitempty"`
+	DefaultRemoteDir    string                    `json:"default_remote_dir"`
+	DefaultExecStart    string                    `json:"default_exec_start"`
+	PostExtractCmd      string                    `json:"post_extract_cmd"`
+	KeepReleases        int                       `json:"keep_releases"`
+	DefaultEnvVars      []EnvVar                  `json:"default_env_vars,omitempty"`
+	DefaultDockerConfig DockerConfig              `json:"default_docker_config"`
+	Kind                string                    `json:"kind"`
+	RepoRemote          string                    `json:"repo_remote"`
+	GithubRepo          string                    `json:"github_repo"`
+	DefaultBranch       string                    `json:"default_branch"`
+	GitAccountID        string                    `json:"git_account_id"`
+	Tags                []string                  `json:"tags"`
+	NoteID              string                    `json:"note_id"`
+	Archived            bool                      `json:"archived"`
+	BriefTemplates      disclosure.BriefTemplates `json:"brief_templates,omitempty"`
+	Knowledge           relation.Links            `json:"knowledge,omitempty"`
+	AIPolicy            string                    `json:"ai_policy,omitempty"`
+	Pinned              bool                      `json:"pinned"`
+	Links               []ProjectLink             `json:"links"`
+	Scripts             []ProjectScript           `json:"scripts"`
+	CreatedAt           time.Time                 `json:"created_at"`
 }
 
 const projectSyncCols = `id, name, slug, service_type, description, build_command,
 	artifact_mappings_json, ignore_patterns_json, shared_paths_json, default_remote_dir, default_exec_start,
 	post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json, created_at,
-	kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, pinned, links_json, scripts_json,lifecycle_json,group_id`
+	kind, repo_remote, github_repo, default_branch, git_account_id, tags_json, note_id, archived, pinned, links_json, scripts_json,lifecycle_json,group_id,stage,board_json,ai_policy,knowledge_json,brief_templates_json`
 
 // scanProjectSyncRow 从 sc（scanner，单行或游标）读取可同步的 *ProjectSyncRow。
 // 读取旧库时先排除历史认证信息，无额外写入或加锁。记录缺失或扫描失败返回 error。
 func (s *Store) scanProjectSyncRow(sc scanner) (*ProjectSyncRow, error) {
 	var r ProjectSyncRow
-	var batch string
+	var batch, boardJSON, knowledgeJSON, templatesJSON string
 	var mappingsJSON, ignoresJSON, sharedPathsJSON, envJSON, dockerJSON, tagsJSON, linksJSON, scriptsJSON string
 	err := sc.Scan(
 		&r.ID, &r.Name, &r.Slug, &r.ServiceType, &r.Description, &r.BuildCommand,
 		&mappingsJSON, &ignoresJSON, &sharedPathsJSON, &r.DefaultRemoteDir, &r.DefaultExecStart,
 		&r.PostExtractCmd, &r.KeepReleases, &envJSON, &dockerJSON, &r.CreatedAt,
-		&r.Kind, &r.RepoRemote, &r.GithubRepo, &r.DefaultBranch, &r.GitAccountID, &tagsJSON, &r.NoteID, &r.Archived, &r.Pinned, &linksJSON, &scriptsJSON, &batch, &r.GroupID,
+		&r.Kind, &r.RepoRemote, &r.GithubRepo, &r.DefaultBranch, &r.GitAccountID, &tagsJSON, &r.NoteID, &r.Archived, &r.Pinned, &linksJSON, &scriptsJSON, &batch, &r.GroupID, &r.Stage, &boardJSON, &r.AIPolicy, &knowledgeJSON, &templatesJSON,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
+		return nil, err
+	}
+	if r.BriefTemplates, err = decodeBriefTemplates(templatesJSON); err != nil {
+		return nil, err
+	}
+	if r.Knowledge, err = decodeKnowledge(knowledgeJSON); err != nil {
+		return nil, err
+	}
+	if r.Columns, err = decodeBoard(boardJSON); err != nil {
 		return nil, err
 	}
 	if r.recycle, err = decodeProjectBatch(batch); err != nil {
@@ -440,6 +475,9 @@ func (s *Store) upsertProject(db projectSyncDB, r ProjectSyncRow, includeSecrets
 		slugAdjusted = true
 	}
 
+	if !profile.ValidStage(r.Stage) {
+		return false, profile.ErrStage
+	}
 	if r.ServiceType == "" {
 		r.ServiceType = "binary"
 	}
@@ -529,14 +567,37 @@ func (s *Store) upsertProject(db projectSyncDB, r ProjectSyncRow, includeSecrets
 		}
 		batch = string(encoded)
 	}
+	if err := r.BriefTemplates.Validate(); err != nil {
+		return false, err
+	}
+	if err := r.Knowledge.Validate(); err != nil {
+		return false, err
+	}
+	// 同步写入不生成出站消息。先合并逐端点版本，防止旧客户端整条写回丢失未上传的关系。
+	if existing != nil {
+		r.Knowledge = existing.Knowledge.Merge(r.Knowledge)
+		r.BriefTemplates = existing.BriefTemplates.Merge(r.BriefTemplates)
+	}
+	templatesJSON, err := json.Marshal(r.BriefTemplates.Merge(nil))
+	if err != nil {
+		return false, err
+	}
+	knowledgeJSON, err := json.Marshal(r.Knowledge.Merge(nil))
+	if err != nil {
+		return false, err
+	}
+	boardJSON, err := encodeBoard(r.Columns)
+	if err != nil {
+		return false, err
+	}
 	res, err := db.Exec(`
-		INSERT INTO projects_items (
+  INSERT INTO projects_items (
 			id, name, slug, service_type, description, local_dir, build_command,
 			artifact_mappings_json, ignore_patterns_json, shared_paths_json, default_remote_dir, default_exec_start,
 			post_extract_cmd, keep_releases, default_env_vars_json, default_docker_config_json,
 			created_at, updated_at, kind, repo_remote, github_repo, default_branch,
-			git_account_id, tags_json, note_id, archived, pinned, links_json, git_cache_json, scripts_json,lifecycle_json,group_id
-		) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?,?,?)
+			git_account_id, tags_json, note_id, archived, pinned, links_json, git_cache_json, scripts_json,lifecycle_json,group_id,stage,board_json,ai_policy,knowledge_json,brief_templates_json
+		) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, slug=excluded.slug, service_type=excluded.service_type,
 			description=excluded.description, build_command=excluded.build_command,
@@ -549,14 +610,15 @@ func (s *Store) upsertProject(db projectSyncDB, r ProjectSyncRow, includeSecrets
 			github_repo=excluded.github_repo, default_branch=excluded.default_branch,
 			git_account_id=excluded.git_account_id, tags_json=excluded.tags_json,
 			note_id=excluded.note_id, archived=excluded.archived, pinned=excluded.pinned,
-			links_json=excluded.links_json, scripts_json=excluded.scripts_json,lifecycle_json=excluded.lifecycle_json,group_id=excluded.group_id
+			links_json=excluded.links_json, scripts_json=excluded.scripts_json,lifecycle_json=excluded.lifecycle_json,group_id=excluded.group_id,stage=excluded.stage,board_json=excluded.board_json,
+            ai_policy=CASE WHEN excluded.ai_policy='' THEN projects_items.ai_policy ELSE excluded.ai_policy END,knowledge_json=excluded.knowledge_json,brief_templates_json=excluded.brief_templates_json
  WHERE projects_items.recycle_pending_at IS NULL
 	`, r.ID, strings.TrimSpace(r.Name), slug, r.ServiceType, r.Description, r.BuildCommand,
 		string(mappingsJSON), string(ignoresJSON), string(sharedPathsJSON), strings.TrimSpace(r.DefaultRemoteDir), r.DefaultExecStart,
 		r.PostExtractCmd, r.KeepReleases, envEnc, string(dockerJSON),
 		r.CreatedAt.UTC(), now, r.Kind, repository.PortableRemote(r.RepoRemote), repository.GitHubSlug(r.GithubRepo),
 		strings.TrimSpace(r.DefaultBranch), strings.TrimSpace(r.GitAccountID), string(tagsJSON), strings.TrimSpace(r.NoteID),
-		boolToInt(r.Archived), boolToInt(r.Pinned), string(linksJSON), scriptsEnc, batch, r.GroupID)
+		boolToInt(r.Archived), boolToInt(r.Pinned), string(linksJSON), scriptsEnc, batch, r.GroupID, r.Stage, boardJSON, r.AIPolicy, string(knowledgeJSON), string(templatesJSON))
 	if err == nil {
 		if n, e := res.RowsAffected(); e != nil {
 			return false, e

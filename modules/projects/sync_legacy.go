@@ -36,7 +36,7 @@ func legacyInput(rec syncer.ChangeRecord, base *wbstore.SyncState) (legacyPatch,
 		return nil, err
 	}
 	// 重新接入时账本可能为空，但本机项目已分组。先在脱敏前识别旧格式，事务读到当前项目后再决定是否需要保护。
-	if rec.Deleted || (base == nil && rec.EntityType != "project") || (base != nil && base.Deleted) || len(changes.Groups(rec.EntityType)) == 0 {
+	if rec.Deleted || (base == nil && rec.EntityType != "project" && rec.EntityType != "task" && rec.EntityType != "milestone") || (base != nil && base.Deleted) || len(changes.Groups(rec.EntityType)) == 0 {
 		return nil, nil
 	}
 	// 旧内核可能沿用上次字段元数据。必须绑定当前原文，包括发送端的凭据范围，不能只识别版本号。
@@ -108,13 +108,57 @@ func (patch legacyPatch) mergeLegacy(local, remote syncer.ChangeRecord, right fi
 	hasGroups := validFields(base.FieldHLCs, local.EntityType, base.BaseHash, left.mode)
 	sameParent = sameParent && (hasGroups || local.Hash == base.BaseHash)
 	merged := maps.Clone(left.values)
+	if local.EntityType == "task" {
+		if err := mergeTaskRelations(local.Payload, remote.Payload, merged); err != nil {
+			return nil, err
+		}
+	}
 	var pending []string
 	var disputed []changes.Group
 	for _, group := range changes.Groups(local.EntityType) {
 		key := group.Name
-		// 旧客户端尚不认识组引用，缺省字段不能解除本机后设的归属。新客户端显式解绑由成员字段时钟证明。
-		if key == "membership" && right.values["group_id"] == nil {
+		// 资料关联与交接模板具有独立版本，项目写入前统一合并两端，禁止作为互斥正文交给用户二选一。
+		if local.EntityType == "project" && key == "knowledge" {
 			continue
+		}
+		if local.EntityType == "task" && (key == "issue" || key == "development" || key == "dependencies" || key == "dependency_overrides") {
+			continue
+		}
+		// 旧客户端未发送的任务明细与组引用不能视为清除。新端显式移除由字段时钟或检查项版本证明。
+		if local.EntityType == "task" && (key == "plan_span" || key == "issue_labels" || key == "iteration_id" || key == "parent_task_id" || key == "source_todo" || key == "timing" || key == "estimate" || key == "acceptance" || key == "checklist" || key == "blocked" || key == "waiting") && right.values[key] == nil {
+			continue
+		}
+		// 旧版不认识权重，也不区分取消与交付完成。只有真实重开才能清除旧的结束原因。
+		if local.EntityType == "milestone" && key == "weight" && right.values[key] == nil {
+			continue
+		}
+		if local.EntityType == "task" && key == "workflow" && right.values["end_reason"] == nil && left.values["end_reason"] != nil && bytes.Equal(left.values["status"], right.values["status"]) {
+			right.values["end_reason"] = left.values["end_reason"]
+		}
+		if key == "membership" && right.values["group_id"] == nil ||
+			key == "stage" && right.values["stage"] == nil ||
+			key == "ai_policy" && right.values[key] == nil ||
+			key == "columns" && right.values["columns"] == nil ||
+			key == "task_type" && (right.values[key] == nil || string(right.values[key]) == "null" || string(right.values[key]) == `""`) {
+			continue
+		}
+		// 旧端即使没有改过状态，也会漏掉列和重开信息。兼容状态相同才补回原列，异列移动需用户确认。
+		if local.EntityType == "task" && key == "workflow" && right.values["column_id"] == nil && bytes.Equal(left.values["status"], right.values["status"]) {
+			same := true
+			for _, field := range []string{"column_id", "return_column_id", "return_semantic"} {
+				if value, ok := left.values[field]; ok {
+					right.values[field] = value
+				}
+			}
+			for _, field := range group.Fields {
+				if !bytes.Equal(left.values[field], right.values[field]) {
+					same = false
+					break
+				}
+			}
+			if same {
+				continue
+			}
 		}
 		if left.hashes[key] == right.hashes[key] {
 			continue
@@ -133,6 +177,10 @@ func (patch legacyPatch) mergeLegacy(local, remote syncer.ChangeRecord, right fi
 		if group.LegacyText(patch[key], sameParent, left.hashes[key] == before) {
 			copyGroup(merged, right.values, group)
 			continue
+		}
+		// 旧时钟不能证明放宽策略是有意操作。明确的禁用先行生效，保留冲突供复核。
+		if key == "ai_policy" && string(right.values[key]) == `"disabled"` {
+			copyGroup(merged, right.values, group)
 		}
 		disputed = append(disputed, group)
 		pending = append(pending, fieldTitles[key])
@@ -157,10 +205,14 @@ func (patch legacyPatch) mergeLegacy(local, remote syncer.ChangeRecord, right fi
 			}
 		} else {
 			kind = "edit_conflict"
-			// 两端凭据范围不同只能整条核对。历史消息缺省组标识时，整条候选也必须保留当前归属。
-			if local.EntityType == "project" && right.values["group_id"] == nil && left.values["group_id"] != nil {
+			// 两端凭据范围不同只能整条核对。旧端不认识的阶段和分组不可当作主动清空。
+			if local.EntityType == "project" {
 				candidate := maps.Clone(right.values)
-				candidate["group_id"] = left.values["group_id"]
+				for _, field := range []string{"group_id", "stage", "columns", "ai_policy"} {
+					if candidate[field] == nil && left.values[field] != nil {
+						candidate[field] = left.values[field]
+					}
+				}
 				other, err = json.Marshal(candidate)
 				if err != nil {
 					return nil, err

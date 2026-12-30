@@ -134,7 +134,7 @@ func TestReleaseLostResponse(t *testing.T) {
 	}
 	in := releaseRequest{Source: plan.Source, Head: plan.HeadSHA, Plan: release.Plan{Version: "v3.0.0-beta.1", SHA: plan.HeadSHA, Target: plan.Target, Push: true, Create: true, Draft: true, Prerelease: true, Notes: "原始说明"}}
 	var posts int
-	var visible, offline bool
+	var visible, offline, moveLocalTag bool
 	// 输入 r（*http.Request），返回模拟响应和传输错误。草稿只能从列表看到，按标签查询始终返回 404。
 	transport := rtFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Method == "POST" {
@@ -153,6 +153,11 @@ func TestReleaseLostResponse(t *testing.T) {
 			return jsonResp(404, nil), nil
 		}
 		if visible {
+			// 在远端查询已获响应、本机写回之前替换附注标签，模拟外部工具并发改写。
+			// 只修改临时库的本地引用，远端静态引用清单仍然指向原对象。
+			if moveLocalTag {
+				fixtureGit(t, dir, "tag", "-f", "-a", in.Version, "-m", "另一份说明")
+			}
 			return jsonResp(200, []any{map[string]any{"tag_name": in.Version, "name": in.Version, "body": "原始说明", "draft": true, "prerelease": true, "html_url": server.URL + "/v?secret=fake-token"}}), nil
 		}
 		return jsonResp(200, []any{}), nil
@@ -183,7 +188,48 @@ func TestReleaseLostResponse(t *testing.T) {
 	if got := submit(); got.OK || posts != 1 || !strings.Contains(got.Error, "待核实") {
 		t.Fatal(got, posts)
 	}
-	visible = true
+	saved := in.Plan
+	saved.ProjectID = p.ID
+	key := releaseDigest("projects.release.receipt.v1", saved.Target, saved.Version)
+	// reconcile 接收原计划标识、预期响应码和期望的平台状态，没有返回值。每次重建模块，
+	// 验证只读核对不能回放发布请求，错误不得泄漏凭据，未能证实时回执保持原状。
+	reconcile := func(id string, status int, platform string) {
+		t.Helper()
+		m := NewWithStore(st)
+		m.testTransport = transport
+		router := chi.NewRouter()
+		m.Mount(router)
+		raw, err := json.Marshal(map[string]string{"id": id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("POST", "/projects-hub/"+path+"/reconcile", bytes.NewReader(raw)))
+		rec, err := st.releaseReceipt(key)
+		if err != nil || w.Code != status || rec.Platform != platform || posts != 1 || strings.Contains(w.Body.String(), "fake-token") {
+			t.Fatal("核对回执异常", rec, w.Code, w.Body.String(), posts, err)
+		}
+	}
+	reconcile(strings.Repeat("0", 64), 409, "pending")
+	reconcile(saved.ID(), 409, "pending")
+	visible, moveLocalTag = true, true
+	original := fixtureGit(t, dir, "rev-parse", "refs/tags/"+saved.Version)
+	if got := submit(); got.OK || !strings.Contains(got.Error, "本地标签") || posts != 1 {
+		t.Fatal("标签漂移时错误完成", got, posts)
+	}
+	rec, err := st.releaseReceipt(key)
+	if err != nil || rec.Platform != "pending" {
+		t.Fatal("终检失败前已错误写入成功回执", rec, err)
+	}
+	moveLocalTag = false
+	fixtureGit(t, dir, "tag", "-d", saved.Version)
+	reconcile(saved.ID(), 409, "pending")
+	if fixtureGit(t, dir, "tag", "--list", saved.Version) != "" {
+		t.Fatal("只读核对擅自重建标签")
+	}
+	fixtureGit(t, dir, "update-ref", "refs/tags/"+saved.Version, original)
+	reconcile(saved.ID(), 200, "done")
+	reconcile(saved.ID(), 409, "done")
 	for range 2 {
 		if got := submit(); !got.OK || len(got.Steps) != 3 || posts != 1 || got.URL != server.URL+"/v" {
 			t.Fatal(got, posts)

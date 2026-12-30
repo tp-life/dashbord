@@ -37,7 +37,7 @@ func (v platformVersion) verify(rr ResolvedRemote, p release.Plan) (string, erro
 	match := v.Draft != nil && v.Prerelease != nil && *v.Draft == p.Draft && *v.Prerelease == p.Prerelease
 	if rr.Provider == GitProviderGitLab {
 		body, link = v.Description, v.Links.Self
-		match = v.Commit.ID == p.SHA && !p.Draft
+		match = v.Commit.ID == p.SHA && !p.Draft && !p.Prerelease
 		if link == "" {
 			link = rr.WebURL + "/-/releases/" + url.PathEscape(p.Version)
 		}
@@ -91,9 +91,10 @@ func (m *Module) lookupRelease(ctx context.Context, rr ResolvedRemote, base stri
 	return "", false, errors.New("版本列表过长，无法排除已有草稿，请人工核对")
 }
 
-// publishVersion 使用 ctx（context.Context）、rr（ResolvedRemote）、p（release.Plan）、key（string）和 before（releaseReceipt）
-// 执行平台步骤。check（func() error）在外发前重新验证提交。返回链接、是否复用及错误，写入超时后只查询。
-func (m *Module) publishVersion(ctx context.Context, rr ResolvedRemote, p release.Plan, key string, before releaseReceipt, check func() error) (string, bool, error) {
+// publishVersion 接收 ctx（执行期限）、proof（已核实的标签和仓库）、key（回执目标）和 before（旧回执）。
+// 返回平台链接、是否复用及错误。只有此执行入口可以首次创建版本，核对入口不经过本函数。
+func (m *Module) publishVersion(ctx context.Context, proof releaseProof, key string, before releaseReceipt) (string, bool, error) {
+	rr, p := proof.rr, proof.in.Plan
 	endpoint, err := m.platformRepoEndpoint(rr)
 	if err != nil {
 		return "", false, err
@@ -108,12 +109,12 @@ func (m *Module) publishVersion(ctx context.Context, rr ResolvedRemote, p releas
 		if before.Platform != "" {
 			return "", false, errors.New("此前平台请求的结果仍待核实，请人工核对，未重复创建")
 		}
-		if err := check(); err != nil {
+		if err := m.checkReleaseTags(ctx, proof); err != nil {
 			return "", false, err
 		}
 		pending := before
 		pending.Platform = "pending"
-		if err := m.st.recordReleaseReceipt(key, before, pending); err != nil {
+		if err := m.st.updatePlatformReceipt(ctx, proof.project, p, before, "pending"); err != nil {
 			return "", false, err
 		}
 		body := map[string]any{"tag_name": p.Version, "name": p.Version, "body": p.Notes, "draft": p.Draft, "prerelease": p.Prerelease, "target_commitish": p.SHA}
@@ -135,12 +136,9 @@ func (m *Module) publishVersion(ctx context.Context, rr ResolvedRemote, p releas
 		}
 		before = pending
 	}
-	if before.Platform != "done" {
-		done := before
-		done.Platform = "done"
-		if err := m.st.recordReleaseReceipt(key, before, done); err != nil {
-			return "", false, errors.New("平台版本已核实，本机回执未写入，请重新核对")
-		}
+	// 平台返回相同内容不代表查询期间标签没有改变。原有版本和刚刚创建的版本必须通过同一终检。
+	if err := m.completePlatformReceipt(ctx, proof, before); err != nil {
+		return "", false, err
 	}
 	return link, reused, nil
 }

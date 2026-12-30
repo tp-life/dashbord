@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/shirou/gopsutil/v4/process"
 )
 
@@ -43,7 +44,11 @@ type supervisor struct {
 	stopped  bool
 }
 
+// superProc 的实例标识每次启动或重新接管均不同。临时停止权只驻留内存，禁止从进程号文件恢复。
 type superProc struct {
+	instance string
+	version  time.Time
+	lease    string
 	pid      int
 	created  int64 // process create time (ms), guards against pid reuse
 	started  time.Time
@@ -59,10 +64,12 @@ type superProc struct {
 	timer     *time.Timer
 }
 
+// pidFile 仅保留设备接管所需信息和启动时的服务版本，不含工作流批准和停止凭证，不同步或备份。
 type pidFile struct {
-	PID     int   `json:"pid"`
-	Created int64 `json:"created"`
-	Started int64 `json:"started"`
+	Version time.Time `json:"version,omitempty"`
+	PID     int       `json:"pid"`
+	Created int64     `json:"created"`
+	Started int64     `json:"started"`
 }
 
 func newSupervisor(dataDir string, r Runner, lookup func(string) (*LocalService, error)) (*supervisor, error) {
@@ -112,7 +119,7 @@ func (s *supervisor) Adopt(services []LocalService) {
 			var pf pidFile
 			if json.Unmarshal(b, &pf) == nil && pf.PID > 0 {
 				if ct, ok := processCreated(pf.PID); ok && ct == pf.Created {
-					sp := &superProc{pid: pf.PID, created: pf.Created, started: time.UnixMilli(pf.Started), done: make(chan struct{}), adopted: true, backoff: time.Second}
+					sp := &superProc{instance: uuid.NewString(), version: pf.Version, pid: pf.PID, created: pf.Created, started: time.UnixMilli(pf.Started), done: make(chan struct{}), adopted: true, backoff: time.Second}
 					s.mu.Lock()
 					s.procs[svc.ID] = sp
 					s.mu.Unlock()
@@ -182,7 +189,20 @@ func buildEnv(vars []EnvVar) []string {
 
 // Start 为 svc（*LocalService）启动受管进程。返回重复启动、配置、端口或进程启动错误。
 func (s *supervisor) Start(svc *LocalService) error {
+	return s.startProcess(context.Background(), svc, "", "")
+}
+
+// startProcess 接收 ctx（启动时限）、svc（只读服务快照）、instance（指定实例身份）、lease（工作流临时停止权），返回启动错误。
+// 启动登记与普通服务共用互斥。已经在运行或处于自动重启间隔的服务不可被工作流接管。
+func (s *supervisor) startProcess(ctx context.Context, svc *LocalService, instance, lease string) error {
+	if instance == "" {
+		instance = uuid.NewString()
+	}
 	s.mu.Lock()
+	if s.stopped || lease != "" && s.procs[svc.ID] != nil && s.procs[svc.ID].timer != nil {
+		s.mu.Unlock()
+		return errServiceChanged
+	}
 	if s.starting[svc.ID] {
 		s.mu.Unlock()
 		return errors.New("进程正在启动中")
@@ -197,6 +217,7 @@ func (s *supervisor) Start(svc *LocalService) error {
 	}
 	s.starting[svc.ID] = true
 	s.mu.Unlock()
+	// 无参回调释放启动保留位，不返回值或错误。即使端口预检失败也必须允许用户修正后重新启动。
 	defer func() {
 		s.mu.Lock()
 		delete(s.starting, svc.ID)
@@ -212,7 +233,7 @@ func (s *supervisor) Start(svc *LocalService) error {
 	}
 	var cmd *exec.Cmd
 	if len(svc.Spec.Args) == 0 {
-		// A single command line: run through the shell so pipes, && and $VARS work as typed.
+		// 已在本机登记的完整命令行沿用原有解释方式，工作流消息本身不得传入命令。
 		shell := "/bin/sh"
 		cmd = exec.Command(shell, "-c", command)
 	} else {
@@ -238,19 +259,27 @@ func (s *supervisor) Start(svc *LocalService) error {
 	fmt.Fprintf(lf, "\n===== [dashbord] %s 启动: %s (cwd=%s) =====\n", time.Now().Format(time.RFC3339), command, cwd)
 	cmd.Stdout = lf
 	cmd.Stderr = lf
+	// 启动前再次核对归属和版本。读取失败时不得回退到旧命令，也不能在取消后新建进程。
+	if lease != "" {
+		current, err := s.lookup(svc.ID)
+		if err != nil || current.ProjectID != svc.ProjectID || !current.UpdatedAt.Equal(svc.UpdatedAt) || ctx.Err() != nil {
+			lf.Close()
+			return errServiceChanged
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(lf, "===== [dashbord] 启动失败: %v =====\n", err)
 		lf.Close()
 		return err
 	}
-	_ = lf.Close() // the child holds its own copy of the descriptor
+	_ = lf.Close() // 子进程持有独立的日志描述符。
 
 	ct, _ := processCreated(cmd.Process.Pid)
 	s.mu.Lock()
 	prev := s.procs[svc.ID]
-	sp := &superProc{pid: cmd.Process.Pid, created: ct, started: time.Now(), done: make(chan struct{}), backoff: time.Second}
+	sp := &superProc{instance: instance, version: svc.UpdatedAt, lease: lease, pid: cmd.Process.Pid, created: ct, started: time.Now(), done: make(chan struct{}), backoff: time.Second}
 	if prev != nil && !prev.stopping {
-		// automatic restart: keep counting / backing off
+		// 自动重启沿用前次重启次数与退避间隔。
 		sp.restarts, sp.backoff = prev.restarts, prev.backoff
 	}
 	if prev != nil {
@@ -261,9 +290,10 @@ func (s *supervisor) Start(svc *LocalService) error {
 	s.procs[svc.ID] = sp
 	s.mu.Unlock()
 
-	raw, _ := json.Marshal(pidFile{PID: sp.pid, Created: ct, Started: sp.started.UnixMilli()})
+	raw, _ := json.Marshal(pidFile{Version: svc.UpdatedAt, PID: sp.pid, Created: ct, Started: sp.started.UnixMilli()})
 	_ = os.WriteFile(s.pidPath(svc.ID), raw, 0o600)
 
+	// 无参回收协程等待实际实例退出，无返回值。退出错误按该实例回报，不能影响后继实例。
 	go func() {
 		err := cmd.Wait()
 		code := cmd.ProcessState.ExitCode()
@@ -312,6 +342,10 @@ func (s *supervisor) onExit(id string, sp *superProc, code *int, err error) {
 	failed := code == nil || *code != 0
 	if failed {
 		failure = svc
+	}
+	// 临时服务退出后不启动新实例，否则原回执无法管理自动拉起的替代进程。显式保留并交还服务后恢复原策略。
+	if sp.lease != "" {
+		return
 	}
 	policy := svc.Spec.Restart
 	if policy == "always" || (policy == "on-failure" && failed) {

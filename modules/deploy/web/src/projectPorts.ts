@@ -40,6 +40,8 @@ export interface ProjectsNavSection {
   actions: { id: string; label: string; title: string; icon: ComponentType<{ className?: string }>; run: () => void }[]
   footer: ReactNode
   refresh: () => void
-  projectStats: Map<string, { total: number; running: number; bad: number }>
+  /** 本次成功取得完整实例列表才声明就绪，未提供时消费方须保留未知。 */
+  projectStatsReady?: boolean
+  projectStats: Map<string, { total: number; running: number; bad: number; stopped?: number; unknown?: number }>
   deployTab: (args: DeploymentTarget) => ReactNode
 }

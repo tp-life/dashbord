@@ -27,6 +27,8 @@ type datasetBackend struct {
 	engine *Engine
 	direct wb.Backend
 	probe  logProbeCache
+	// 非 nil 表示整机请求专属路由，空集合也有意义。写入与配额清理必须使用准备时同一套物理目录。
+	frozenArchives map[string]archivePreparer
 }
 
 // UseDatasetBackend 在启动前装配原始对象后端 be，nil 表示使用当前宿主配置。无返回值，不在运行中切换。
@@ -50,13 +52,18 @@ func (b *datasetBackend) open() (wb.Backend, error) {
 // 整机备份也可能包含新实体，须一并隔离。其他业务模块、密钥元数据和已有文件通道原样透传。
 func (b *datasetBackend) target(key string) (string, archivePreparer) {
 	parts := strings.SplitN(key, "/", 4)
-	b.engine.mu.RLock()
-	defer b.engine.mu.RUnlock()
-	if len(b.engine.archives) > 0 && strings.HasPrefix(key, "backups/") {
+	// 常驻引擎按实时注册表寻址。备份在最后一次校验后也不能被同名模块替换切换到旧端目录。
+	archives := b.frozenArchives
+	if archives == nil {
+		b.engine.mu.RLock()
+		defer b.engine.mu.RUnlock()
+		archives = b.engine.archives
+	}
+	if len(archives) > 0 && strings.HasPrefix(key, "backups/") {
 		return datasetRoot + key, nil
 	}
 	if len(parts) >= 2 && parts[0] == "sync" {
-		if p := b.engine.archives[parts[1]]; p != nil {
+		if p := archives[parts[1]]; p != nil {
 			if len(parts) == 4 && parts[2] == "snapshots" && parts[3] != "" {
 				return datasetRoot + key, p
 			}

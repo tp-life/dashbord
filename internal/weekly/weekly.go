@@ -1,8 +1,5 @@
-// Package weekly is the flagship 每周回顾 home widget (block "weekly-review"): it aggregates every
-// enabled module's weekly metrics, renders a Markdown review into notes (via notes.create.v1) with an
-// optional AI summary, and auto-generates on a schedule on opted-in devices.
-// Sync: settings ride the existing `preferences` module ("weekly_review"); WeeklyReviewLocal is
-// device-local scheduler state and is excluded; generated reviews are notes and sync with `notes`.
+// Package weekly 通过内核插槽汇总周期数据，通过版本化能力读写周报。
+// 周报配置沿用 preferences，已保存的周报随 notes 同步，调度状态和本机报告不进入同步或备份。
 package weekly
 
 import (
@@ -11,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,58 +18,66 @@ import (
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/host"
+	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
 
-	"dashbord/internal/httpx"
-	"dashbord/internal/store"
-	modhot "dashbord/modules/hot"
-	notescontract "dashbord/modules/notes/contract"
-	modpractice "dashbord/modules/practice"
-	modrss "dashbord/modules/rss"
-	modwarnings "dashbord/modules/warnings"
+	"dashbord/internal/weekly/preferences"
+	"dashbord/modules/hostkit/period"
 )
 
-// BlockID is the home block this module contributes (must match web/src/workbench/HomeModule.tsx).
+// BlockID 保留已有首页块的标识，确保设备布局向后兼容。
 const BlockID = "weekly-review"
 
-// Module serves /api/workspace/weekly/* (kind "system", no own feature switch).
+// Module 编排宿主周期回顾，自身没有独立开关。
 type Module struct {
-	st        *store.Store
+	st        Repository
 	reporters []module.Module
 
 	AI *ai.Service
-	// Broker reaches notes: reviews are saved through notes.create.v1 (nil keeps them local).
+	// Broker 用于访问已授权的笔记和可选行情来源，缺席时仅保存在本机。
 	Broker *broker.Broker
 	Bus    *events.Bus
 	Now    func() time.Time
-	// FeatureEnabled reports whether a module ID is enabled on this device (nil = all enabled).
-	// The flagship passes the kernel workspace.Home.BlockEnabled so block→feature mapping stays in one place.
+	// FeatureEnabled 按当前设备的功能开关决定是否访问来源，未装配时默认可用。
+	// 旗舰由内核负责解析首页块与功能的映射。
 	FeatureEnabled func(id string) bool
 
+	localMu    sync.Mutex
 	weeklyMu   sync.Mutex
 	weeklyStop chan struct{}
 	weeklyDone chan struct{}
 }
 
-// New creates the module. reporters are the modules asked for module.WeeklyReporter stats, in order.
-func New(st *store.Store, reporters ...module.Module) *Module {
+// Repository 是周报所需的宿主端口，只能读取设置、本机状态和活动数量，不提供业务仓储或原始数据库。
+type Repository interface {
+	// GetWeeklyReviewSettings 无参数，返回可携带偏好及读取错误。
+	GetWeeklyReviewSettings() (preferences.WeeklyReviewSettings, error)
+	// SaveWeeklyReviewSettings 接收用户设置，返回保存错误。
+	SaveWeeklyReviewSettings(preferences.WeeklyReviewSettings) error
+	// GetWeeklyReviewLocal 无参数，返回当前设备调度状态和读取错误。
+	GetWeeklyReviewLocal() (preferences.WeeklyReviewLocal, error)
+	// SaveWeeklyReviewLocal 接收本机状态，返回写入错误。
+	SaveWeeklyReviewLocal(preferences.WeeklyReviewLocal) error
+	// ActivityCounts 接收上下文与上期、本期、下期起点，返回本期和上期数量及查询错误。
+	ActivityCounts(context.Context, time.Time, time.Time, time.Time) (int, int, error)
+}
+
+// New 接收 st（Repository，宿主端口）、reporters（可变数量的 module.Module），返回周报服务，无错误。
+func New(st Repository, reporters ...module.Module) *Module {
 	return &Module{st: st, reporters: reporters}
 }
 
+// ID 无参数，返回宿主身份标识，无错误。
 func (w *Module) ID() string { return "weekly" }
 
-// Register implements host.Registrar: weekly takes the AI service (summary) and the broker (reviews
-// are saved through notes.create.v1) from the host.
+// Register 接收 h（host.Context，当前宿主），装配摘要与消息端口，无错误。
 func (w *Module) Register(h host.Context) error {
 	w.AI = h.AI()
 	w.Broker = h.Broker()
 	return nil
 }
 
-func (w *Module) saveNote(ctx context.Context, req notescontract.CreateReq) (notescontract.Note, error) {
-	return notescontract.CreateV1.Invoke(ctx, w.Broker, w.ID(), req)
-}
-
+// Close 无参数，等待调度退出，返回空错误。
 func (w *Module) Close() error {
 	w.stopWeeklyScheduler()
 	return nil
@@ -107,7 +112,7 @@ func (w *Module) Manifest() module.Manifest {
 		Enabled:      true,
 		State:        "ok",
 		Capabilities: weeklyCapabilitySpecs,
-		Consumes:     []module.ConsumedCapability{{ID: "market-v2.activity.v1", Optional: true, Degradation: "省略预警统计"}, {ID: notescontract.CreateV1.ID, Optional: true}},
+		Consumes:     []module.ConsumedCapability{{ID: "market-v2.activity.v1", Optional: true, Degradation: "省略预警统计"}, {ID: reviewRead, Optional: true, Degradation: "仅显示本机报告"}, {ID: reviewWrite, Optional: true, Degradation: "不写入笔记"}},
 	}
 }
 
@@ -120,12 +125,12 @@ func (w *Module) RegisterCapabilities(b *broker.Broker) {
 	man := w.Manifest()
 	latest := broker.Cap[WeeklyLatestReq, WeeklyLatestRes]("weekly.latest.v1")
 	_ = latest.Provide(b, w.ID(), man.MustCapability(latest.ID),
-		func(_ context.Context, _ broker.Caller, _ WeeklyLatestReq) (WeeklyLatestRes, error) {
-			return w.latestWeeklyCapability(), nil
+		func(ctx context.Context, _ broker.Caller, _ WeeklyLatestReq) (WeeklyLatestRes, error) {
+			return w.latestWeeklyCapability(ctx), nil
 		})
 }
 
-// ExtractNextStepsFromMarkdown 从周报 Markdown 的「## 下周建议」小节中提取非空列表项。
+// ExtractNextStepsFromMarkdown 接收 md（string，已授权正文），返回最多八条下周行动建议，无错误。
 func ExtractNextStepsFromMarkdown(md string) []string {
 	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
 	inSec := false
@@ -173,89 +178,41 @@ func ExtractNextStepsFromMarkdown(md string) []string {
 	return out
 }
 
-func (w *Module) latestWeeklyCapability() WeeklyLatestRes {
-	if w.st == nil {
+// latestWeeklyCapability 接收 ctx（context.Context），返回最近一期已授权的行动建议，来源不可用时返回空结果。
+func (w *Module) latestWeeklyCapability(ctx context.Context) WeeklyLatestRes {
+	report := w.latestReport(ctx)
+	if report == nil {
 		return WeeklyLatestRes{}
 	}
-	loc, _ := w.st.GetWeeklyReviewLocal()
-	if loc.LastReport != nil {
-		steps := loc.LastReport.NextSteps
-		if len(steps) == 0 && loc.LastReport.Markdown != "" {
-			steps = ExtractNextStepsFromMarkdown(loc.LastReport.Markdown)
-		}
-		return WeeklyLatestRes{
-			Week:      loc.LastReport.Week,
-			NoteID:    loc.LastReport.NoteID,
-			Overview:  loc.LastReport.Overview,
-			NextSteps: steps,
-		}
+	steps := report.NextSteps
+	if len(steps) == 0 {
+		steps = ExtractNextStepsFromMarkdown(report.Markdown)
 	}
-	// 本机尚无缓存时（如新同步设备），回退查找周报目录下的最新未排除、未加锁笔记。
-	cfg, _ := w.st.GetWeeklyReviewSettings()
-	parentID := cfg.ParentNoteID
-	if parentID == "" {
-		parentID = store.WeeklyReviewRootID()
-	}
-	ns := w.st.NotesStore()
-	list, err := ns.ListNotes("")
-	if err != nil {
-		return WeeklyLatestRes{}
-	}
-	protMap, _ := ns.EffectiveProtectionMap()
-	var bestID string
-	var bestUpdated time.Time
-	var bestTitle string
-	for _, n := range list {
-		if n.DeletedAt != nil || n.ParentID != parentID {
-			continue
-		}
-		if p, ok := protMap[n.ID]; ok && !p.AllowedForAI() {
-			continue
-		}
-		if bestID == "" || n.UpdatedAt.After(bestUpdated) {
-			bestID = n.ID
-			bestUpdated = n.UpdatedAt
-			bestTitle = n.Title
-		}
-	}
-	if bestID == "" {
-		return WeeklyLatestRes{}
-	}
-	full, err := ns.GetNote(bestID)
-	if err != nil || full == nil || full.Locked || full.AIExclude {
-		return WeeklyLatestRes{}
-	}
-	week := strings.TrimSpace(strings.TrimPrefix(bestTitle, "周报 ·"))
-	return WeeklyLatestRes{
-		Week:      week,
-		NoteID:    full.ID,
-		Overview:  extractFirstParagraph(full.Content),
-		NextSteps: ExtractNextStepsFromMarkdown(full.Content),
-	}
+	return WeeklyLatestRes{Week: report.Week, NoteID: report.NoteID, Overview: report.Overview, NextSteps: steps}
 }
 
-// HomeBlocks keeps the block's historical priority/span so saved and default layouts are unchanged.
-// FeatureID "-" opts out of feature gating (the block is always available).
+// HomeBlocks 无参数，返回历史首页块规格，不修改设备布局，无错误。
 func (w *Module) HomeBlocks() []module.HomeBlockSpec {
 	return []module.HomeBlockSpec{{ID: BlockID, Title: "每周回顾", Priority: 50, DefaultSpan: 6, FeatureID: "-"}}
 }
 
+// Mount 接收 r（chi.Router，宿主路由），无返回值，路由冲突由宿主处理。
 func (w *Module) Mount(r chi.Router) {
 	w.mountWeekly(r)
 	w.mountRollup(r)
 }
 
+// blockEnabled 接收 id（string，功能标识），返回本机是否允许采集，无错误。
 func (w *Module) blockEnabled(id string) bool {
 	return w.FeatureEnabled == nil || w.FeatureEnabled(id)
 }
 
-// ISOWeekBounds returns the ISO week label (e.g. "2026-W49") and local-time Monday 00:00 bounds
-// for both the current week [from, to) and previous week [prevFrom, prevTo).
+// ISOWeekBounds 接收 t（time.Time），返回当地 ISO 周次、本周及前一周的左闭右开区间，无错误。
 func ISOWeekBounds(t time.Time) (isoWeek string, from, to, prevFrom, prevTo time.Time) {
 	loc := t.Location()
 	y, w := t.ISOWeek()
 	isoWeek = fmt.Sprintf("%04d-W%02d", y, w)
-	// Walk back to Monday 00:00 local time.
+	// 使用当地周一零点计算区间，周日归到即将结束的一周。
 	wd := int(t.Weekday())
 	if wd == 0 {
 		wd = 7 // Sunday -> 7
@@ -268,6 +225,7 @@ func ISOWeekBounds(t time.Time) (isoWeek string, from, to, prevFrom, prevTo time
 	return
 }
 
+// mountWeekly 接收 r（提供读写方法的路由接口），登记周报入口，无返回值，路由冲突由宿主处理。
 func (w *Module) mountWeekly(r interface {
 	Get(pattern string, handlerFn http.HandlerFunc)
 	Post(pattern string, handlerFn http.HandlerFunc)
@@ -279,6 +237,7 @@ func (w *Module) mountWeekly(r interface {
 	r.Put("/workspace/weekly/settings", w.handleWeeklyPutSettings)
 }
 
+// weeklyNow 无参数，返回注入时钟或本机当前时间，无错误。
 func (w *Module) weeklyNow() time.Time {
 	if w.Now != nil {
 		return w.Now()
@@ -286,375 +245,83 @@ func (w *Module) weeklyNow() time.Time {
 	return time.Now()
 }
 
-func (w *Module) isWeeklyModuleIncluded(modID string, cfg store.WeeklyReviewSettings) bool {
-	if modID != "warnings" && modID != "activity" && !w.blockEnabled(modID) {
+// includeSource 接收 id（string，统计来源）、feature（string，实际控制开关）、cfg（preferences.WeeklyReviewSettings，个人选择）。
+// 返回是否纳入当前回顾，无错误。父功能与独立的统计偏好分别核对，明确排除的来源不发起查询。
+func (w *Module) includeSource(id, feature string, cfg preferences.WeeklyReviewSettings) bool {
+	if !w.blockEnabled(feature) {
 		return false
 	}
 	if len(cfg.Modules) == 0 {
 		return true
 	}
-	for _, m := range cfg.Modules {
-		if m == modID {
+	for _, selected := range cfg.Modules {
+		if selected == id {
 			return true
 		}
 	}
 	return false
 }
 
-// CollectWeeklySections aggregates weekly metrics across all enabled modules (and local activity).
-// Individual module errors are isolated and annotated on their section rather than failing the review.
+// CollectWeeklySections 接收 ctx（context.Context，取消信号）、from 和 to（time.Time，左闭右开）。
+// 返回已启用来源的有序统计。某一来源不可用时保留其他贡献，不将数据库诊断、路径或私有字段写入周报。
 func (w *Module) CollectWeeklySections(ctx context.Context, from, to time.Time) []module.WeeklySection {
-	cfg, _ := w.st.GetWeeklyReviewSettings()
-	prevFrom, prevTo := from.AddDate(0, 0, -7), from
+	cfg, err := w.st.GetWeeklyReviewSettings()
+	if err != nil {
+		// 设置无法确认时不能回退到全部来源，以免采集用户已明确排除的内容。
+		return []module.WeeklySection{{Module: w.ID(), Title: "每周回顾", Error: "无法读取回顾范围"}}
+	}
+	return w.collectSources(ctx, from, to, cfg)
+}
 
-	// 1. Collect from any builtins implementing module.WeeklyReporter directly.
+// collectSources 接收 ctx（context.Context）、from、to（time.Time）和 cfg（preferences.WeeklyReviewSettings）。
+// 返回授权来源按登记次序排列的统计。取消后停止读取，单个来源失败仅暴露脱敏提示。
+func (w *Module) collectSources(ctx context.Context, from, to time.Time, cfg preferences.WeeklyReviewSettings) []module.WeeklySection {
 	seen := map[string]bool{}
-	var sections []module.WeeklySection
-	for _, b := range w.reporters {
-		rep, ok := b.(module.WeeklyReporter)
-		if !ok {
+	sections := make([]module.WeeklySection, 0, len(w.reporters)+2)
+	// 接收来源标识、统计分区和读取错误，无返回值。丢弃错误明细和身份不符的数据，避免污染其他来源。
+	appendSection := func(id string, sec module.WeeklySection, err error) {
+		if err != nil || sec.Error != "" || sec.Module != id {
+			title := id
+			if sec.Module == id && sec.Title != "" {
+				title = sec.Title
+			}
+			sec = module.WeeklySection{Module: id, Title: title, Error: "暂时无法读取该来源的统计"}
+		}
+		sections = append(sections, sec)
+	}
+	for _, owner := range w.reporters {
+		if ctx.Err() != nil {
+			return sections
+		}
+		rep, ok := owner.(module.WeeklyReporter)
+		if !ok || seen[owner.ID()] || !w.includeSource(owner.ID(), module.LifecycleFeatureOf(owner), cfg) {
 			continue
 		}
-		if !w.isWeeklyModuleIncluded(b.ID(), cfg) {
-			continue
-		}
-		seen[b.ID()] = true
+		seen[owner.ID()] = true
 		sec, err := rep.WeeklyStats(ctx, from, to)
-		if err != nil {
-			sections = append(sections, module.WeeklySection{
-				Module: b.ID(),
-				Title:  b.ID(),
-				Error:  err.Error(),
-			})
-			continue
-		}
-		sections = append(sections, sec)
+		appendSection(owner.ID(), sec, err)
 	}
-
-	// 2. Store-backed collectors for all 8 domains (skipped if module disabled or already reported above).
-	collectors := []struct {
-		id string
-		fn func(from, to, pFrom, pTo time.Time) (module.WeeklySection, error)
-	}{
-		{"practice", w.weeklyPracticeStats},
-		{"codelab", w.weeklyCodelabStats},
-		{"rss", w.weeklyRSSStats},
-		{"hot", w.weeklyHotStats},
-		{"notes", w.weeklyNotesStats},
-		{"warnings", w.weeklyWarningsStats},
-		{"activity", w.weeklyActivityStats},
+	// 本机活动由宿主提供，外部行情只通过登记的能力加入，避免覆盖模块已公开的同名统计。
+	if ctx.Err() == nil && !seen["activity"] && w.includeSource("activity", "activity", cfg) {
+		sec, err := w.weeklyActivityStats(ctx, from, to)
+		appendSection("activity", sec, err)
 	}
-	for _, c := range collectors {
-		if seen[c.id] || !w.isWeeklyModuleIncluded(c.id, cfg) {
-			continue
+	if ctx.Err() == nil && !seen["market"] && w.includeSource("market", "market", cfg) && w.Broker != nil {
+		if sec, ok := w.marketActivity(ctx, from, to); ok {
+			appendSection("market", sec, nil)
 		}
-		sec, err := c.fn(from, to, prevFrom, prevTo)
-		if err != nil {
-			sections = append(sections, module.WeeklySection{Module: c.id, Title: c.id, Error: err.Error()})
-			continue
-		}
-		seen[c.id] = true
-		sections = append(sections, sec)
 	}
-	sections = append(sections, w.collectExtendedSections(ctx, from, to, seen)...)
 	return sections
 }
 
-func inRange(t, from, to time.Time) bool {
-	return !t.Before(from) && t.Before(to)
+// weeklyActivityStats 接收 ctx（context.Context）、from 与 to（time.Time，统计区间），返回本机活动统计或读取错误。
+func (w *Module) weeklyActivityStats(ctx context.Context, from, to time.Time) (module.WeeklySection, error) {
+	current, previous, err := w.st.ActivityCounts(ctx, period.Previous(from, to), from, to)
+	return module.WeeklySection{Module: "activity", Title: "活动流（本机）", LocalOnly: true,
+		Metrics: []module.WeeklyMetric{{Label: "本机工作事件", Current: current, Previous: previous, Unit: "条"}}}, err
 }
 
-func (w *Module) weeklyPracticeStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
-	sec := module.WeeklySection{Module: "practice", Title: "学习", Lists: map[string][]module.WeeklyListItem{}}
-	ps := w.st.PracticeStore()
-	atts, err := ps.ListPracticeAttempts("")
-	if err != nil {
-		return sec, err
-	}
-	revs, _ := ps.ListPracticeCardReviews("")
-	ivs, _ := ps.ListPracticeInterviews()
-	cards, _ := ps.ListPracticeCards("", "")
-	cardMap := map[string]modpractice.PracticeCard{}
-	for _, c := range cards {
-		cardMap[c.ID] = c
-	}
-
-	curAtt, prevAtt := 0, 0
-	for _, a := range atts {
-		if inRange(a.FinishedAt, from, to) {
-			curAtt++
-		} else if inRange(a.FinishedAt, pFrom, pTo) {
-			prevAtt++
-		}
-	}
-	curRev, prevRev, curLapse := 0, 0, 0
-	lapseByCard := map[string]int{}
-	for _, r := range revs {
-		if inRange(r.ReviewedAt, from, to) {
-			curRev++
-			if r.Grade == "again" {
-				curLapse++
-				lapseByCard[r.CardID]++
-			}
-		} else if inRange(r.ReviewedAt, pFrom, pTo) {
-			prevRev++
-		}
-	}
-	curIV, prevIV := 0, 0
-	for _, iv := range ivs {
-		if inRange(iv.StartedAt, from, to) {
-			curIV++
-		} else if inRange(iv.StartedAt, pFrom, pTo) {
-			prevIV++
-		}
-	}
-	sec.Metrics = []module.WeeklyMetric{
-		{Label: "做题记录", Current: curAtt, Previous: prevAtt, Unit: "次"},
-		{Label: "知识卡片复习", Current: curRev, Previous: prevRev, Unit: "次"},
-		{Label: "模拟面试", Current: curIV, Previous: prevIV, Unit: "场"},
-	}
-	if len(lapseByCard) > 0 {
-		type kv struct {
-			id string
-			n  int
-		}
-		var list []kv
-		for k, v := range lapseByCard {
-			list = append(list, kv{k, v})
-		}
-		sort.Slice(list, func(i, j int) bool { return list[i].n > list[j].n })
-		for i, item := range list {
-			if i >= 5 {
-				break
-			}
-			front := item.id
-			if c, ok := cardMap[item.id]; ok {
-				front = c.Front
-			}
-			sec.Lists["最常忘的卡片"] = append(sec.Lists["最常忘的卡片"], module.WeeklyListItem{
-				Title:  front,
-				Detail: fmt.Sprintf("本周遗忘 %d 次", item.n),
-			})
-		}
-	}
-	return sec, nil
-}
-
-func (w *Module) weeklyCodelabStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
-	sec := module.WeeklySection{Module: "codelab", Title: "源码", Lists: map[string][]module.WeeklyListItem{}}
-	cs := w.st.CodelabStore()
-	progs, err := cs.ListCodelabProgress("")
-	if err != nil {
-		return sec, err
-	}
-	qas, _ := cs.ListCodelabQA("")
-	reads, _ := cs.ListCodelabFilesRead("", "")
-
-	curSteps, prevSteps := 0, 0
-	for _, p := range progs {
-		t := time.Unix(p.DoneAt, 0)
-		if inRange(t, from, to) {
-			curSteps++
-		} else if inRange(t, pFrom, pTo) {
-			prevSteps++
-		}
-	}
-	curQA, prevQA := 0, 0
-	for _, q := range qas {
-		t := time.Unix(q.CreatedAt, 0)
-		if inRange(t, from, to) {
-			curQA++
-		} else if inRange(t, pFrom, pTo) {
-			prevQA++
-		}
-	}
-	curRead, prevRead := 0, 0
-	for _, rd := range reads {
-		t := time.Unix(rd.ReadAt, 0)
-		if inRange(t, from, to) {
-			curRead++
-		} else if inRange(t, pFrom, pTo) {
-			prevRead++
-		}
-	}
-	sec.Metrics = []module.WeeklyMetric{
-		{Label: "完成路线步骤", Current: curSteps, Previous: prevSteps, Unit: "步"},
-		{Label: "已读源码文件", Current: curRead, Previous: prevRead, Unit: "个"},
-		{Label: "源码问答", Current: curQA, Previous: prevQA, Unit: "次"},
-	}
-	return sec, nil
-}
-
-func (w *Module) weeklyRSSStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
-	sec := module.WeeklySection{Module: "rss", Title: "阅读", Lists: map[string][]module.WeeklyListItem{}}
-	arts, err := w.st.RSSStore().ListRSSArticles(modrss.RSSFilter{Limit: 200})
-	if err != nil {
-		return sec, err
-	}
-	curRead, prevRead, curStar, prevStar := 0, 0, 0, 0
-	for _, a := range arts {
-		if inRange(a.SortAt, from, to) {
-			if a.Read {
-				curRead++
-			}
-			if a.Starred {
-				curStar++
-			}
-		} else if inRange(a.SortAt, pFrom, pTo) {
-			if a.Read {
-				prevRead++
-			}
-			if a.Starred {
-				prevStar++
-			}
-		}
-	}
-	sec.Metrics = []module.WeeklyMetric{
-		{Label: "已读文章/视频", Current: curRead, Previous: prevRead, Unit: "篇"},
-		{Label: "新增收藏", Current: curStar, Previous: prevStar, Unit: "篇"},
-	}
-	return sec, nil
-}
-
-func (w *Module) weeklyHotStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
-	sec := module.WeeklySection{Module: "hot", Title: "热点雷达", Lists: map[string][]module.WeeklyListItem{}}
-	hs := w.st.HotStore()
-	kws, err := hs.ListHotKeywords()
-	if err != nil {
-		return sec, err
-	}
-	watch, block := modhot.HotWords(kws)
-	hits := func(from, to time.Time) ([]modhot.HotItem, error) {
-		if len(watch) == 0 {
-			return nil, nil
-		}
-		items, _, err := hs.ListHotItemsBetween(from.Unix(), to.Unix())
-		out := items[:0]
-		for _, it := range items {
-			if len(modhot.HotMatches(it.Title, watch)) > 0 && len(modhot.HotMatches(it.Title, block)) == 0 {
-				out = append(out, it)
-			}
-		}
-		return out, err
-	}
-	cur, err := hits(from, to)
-	if err != nil {
-		return sec, err
-	}
-	for _, it := range cur[:min(len(cur), 5)] {
-		sec.Lists["盯梢词命中"] = append(sec.Lists["盯梢词命中"], module.WeeklyListItem{Title: it.Title, Detail: it.Source})
-	}
-	metric := module.WeeklyMetric{Label: "盯梢词命中", Current: len(cur), Unit: "条"}
-	// Samples are kept for a limited time (7 days by default), often too short for a comparison.
-	if oldest := hs.OldestHotSample(); oldest > 0 && oldest <= pFrom.Unix()+24*3600 {
-		prev, err := hits(pFrom, pTo)
-		if err != nil {
-			return sec, err
-		}
-		metric.Previous = len(prev)
-	} else {
-		metric.NoPrevious = true
-	}
-	sec.Metrics = []module.WeeklyMetric{metric}
-	return sec, nil
-}
-
-func (w *Module) weeklyNotesStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
-	sec := module.WeeklySection{Module: "notes", Title: "笔记"}
-	notes, err := w.st.NotesStore().ListNotes("")
-	if err != nil {
-		return sec, err
-	}
-	curNew, prevNew, curUpd, prevUpd := 0, 0, 0, 0
-	for _, n := range notes {
-		if inRange(n.CreatedAt, from, to) {
-			curNew++
-		} else if inRange(n.CreatedAt, pFrom, pTo) {
-			prevNew++
-		}
-		if inRange(n.UpdatedAt, from, to) {
-			curUpd++
-		} else if inRange(n.UpdatedAt, pFrom, pTo) {
-			prevUpd++
-		}
-	}
-	sec.Metrics = []module.WeeklyMetric{
-		{Label: "新建笔记", Current: curNew, Previous: prevNew, Unit: "篇"},
-		{Label: "编辑笔记", Current: curUpd, Previous: prevUpd, Unit: "篇"},
-	}
-	return sec, nil
-}
-
-func (w *Module) weeklyWarningsStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
-	sec := module.WeeklySection{Module: "warnings", Title: "自我警示", Lists: map[string][]module.WeeklyListItem{}}
-	ws := w.st.WarningsStore()
-	list, err := ws.ListWarnings("", "")
-	if err != nil {
-		return sec, err
-	}
-	curRelapse, prevRelapse, curResolved := 0, 0, 0
-	type streakRow struct {
-		text string
-		days int
-	}
-	var streaks []streakRow
-	for _, wn := range list {
-		evs, _ := ws.ListWarningEvents(wn.ID)
-		modwarnings.ReplayWarningState(&wn, evs, w.weeklyNow())
-		if wn.Status == modwarnings.WarningStatusActive && wn.StreakDays > 0 {
-			streaks = append(streaks, streakRow{text: wn.Text, days: wn.StreakDays})
-		}
-		for _, ev := range evs {
-			if ev.Kind == modwarnings.WarningEventRelapse {
-				if inRange(ev.At, from, to) {
-					curRelapse++
-					sec.Lists["本周再犯"] = append(sec.Lists["本周再犯"], module.WeeklyListItem{Title: wn.Text, Detail: ev.Note})
-				} else if inRange(ev.At, pFrom, pTo) {
-					prevRelapse++
-				}
-			} else if ev.Kind == modwarnings.WarningEventResolve && inRange(ev.At, from, to) {
-				curResolved++
-				sec.Lists["本周解除"] = append(sec.Lists["本周解除"], module.WeeklyListItem{Title: wn.Text, Detail: ev.Note})
-			}
-		}
-	}
-	sort.Slice(streaks, func(i, j int) bool { return streaks[i].days > streaks[j].days })
-	for i, sr := range streaks {
-		if i >= 3 {
-			break
-		}
-		sec.Lists["坚持最长"] = append(sec.Lists["坚持最长"], module.WeeklyListItem{Title: sr.text, Detail: fmt.Sprintf("已坚持 %d 天", sr.days)})
-	}
-	sec.Metrics = []module.WeeklyMetric{
-		{Label: "警示再犯", Current: curRelapse, Previous: prevRelapse, Unit: "次"},
-		{Label: "本周解除警示", Current: curResolved, Previous: 0, Unit: "条"},
-	}
-	return sec, nil
-}
-
-func (w *Module) weeklyActivityStats(from, to, pFrom, pTo time.Time) (module.WeeklySection, error) {
-	sec := module.WeeklySection{Module: "activity", Title: "活动流（本机）", LocalOnly: true}
-	items, err := w.st.ListActivity(store.ActivityFilter{Limit: 500})
-	if err != nil {
-		return sec, err
-	}
-	cur, prev := 0, 0
-	for _, it := range items {
-		if inRange(it.At, from, to) {
-			cur++
-		} else if inRange(it.At, pFrom, pTo) {
-			prev++
-		}
-	}
-	sec.Metrics = []module.WeeklyMetric{
-		{Label: "本机工作事件", Current: cur, Previous: prev, Unit: "条"},
-	}
-	return sec, nil
-}
-
-// ---------------------------------------------------------------- Deterministic Markdown Table & Generation
-
-// RenderMetricsTable generates the deterministic Markdown metrics table directly on the backend (never by AI).
+// RenderMetricsTable 接收 sections（[]module.WeeklySection），返回确定性的统计表或无数据提示，无错误。
 func RenderMetricsTable(sections []module.WeeklySection) string {
 	var sb strings.Builder
 	sb.WriteString("| 模块 | 指标 | 本周 | 上周 | 变化 |\n")
@@ -695,7 +362,7 @@ func RenderMetricsTable(sections []module.WeeklySection) string {
 	return sb.String()
 }
 
-// PreserveUserReflection keeps any "## 我的反思" section written by the user when regenerating a weekly note.
+// PreserveUserReflection 接收 existingMD、newMD（string，原文与新稿），返回保留用户反思的正文，无错误。
 func PreserveUserReflection(existingMD, newMD string) string {
 	const marker = "## 我的反思"
 	idx := strings.Index(existingMD, marker)
@@ -712,9 +379,13 @@ func PreserveUserReflection(existingMD, newMD string) string {
 	return strings.TrimSpace(newMD) + "\n\n" + refl + "\n"
 }
 
+// totalSignalCount 接收 sections（[]module.WeeklySection），返回可用于摘要的活动信号数量，无错误。
 func totalSignalCount(sections []module.WeeklySection) int {
 	sum := 0
 	for _, s := range sections {
+		if s.LocalOnly || s.Error != "" {
+			continue
+		}
 		for _, m := range s.Metrics {
 			sum += m.Current
 		}
@@ -722,53 +393,100 @@ func totalSignalCount(sections []module.WeeklySection) int {
 	return sum
 }
 
-// GenerateWeeklyReview builds a structured weekly review for the ISO week containing now,
-// saving it deterministically under the "周报" root note (or local cache if Notes is disabled).
-func (w *Module) GenerateWeeklyReview(ctx context.Context, now time.Time, force bool) (*store.CachedWeeklyReport, error) {
-	isoWeek, from, to, _, _ := ISOWeekBounds(now)
-	noteID := store.WeeklyReviewNoteID(isoWeek)
-	loc, _ := w.st.GetWeeklyReviewLocal()
-
-	// Check existing note first when !force (idempotent, never overwrites unless user confirms regenerate).
-	var existingContent string
-	notesEnabled := notescontract.CreateV1.Available(w.Broker) && w.blockEnabled("notes")
-	if notesEnabled {
-		if existing, err := w.st.NotesStore().GetNote(noteID); err == nil && existing != nil && existing.DeletedAt == nil {
-			existingContent = existing.Content
-			if !force {
-				rep := &store.CachedWeeklyReport{
-					Week:        isoWeek,
-					NoteID:      existing.ID,
-					Overview:    extractFirstParagraph(existing.Content),
-					Markdown:    existing.Content,
-					GeneratedAt: existing.UpdatedAt.Unix(),
-				}
-				return rep, nil
+// confirmScope 接收 cfg（preferences.WeeklyReviewSettings，开始生成时的范围）和 sections（[]module.WeeklySection，本次贡献）。
+// 生成期间偏好或参与来源开关变化时返回错误，阻止将用户刚排除的内容交给模型或落入笔记。
+func (w *Module) confirmScope(cfg preferences.WeeklyReviewSettings, sections []module.WeeklySection) error {
+	changed := errors.New("周报目录或汇总范围已变化，请重新生成")
+	current, err := w.st.GetWeeklyReviewSettings()
+	if err != nil || current.ParentNoteID != cfg.ParentNoteID || !slices.Equal(current.Modules, cfg.Modules) {
+		return changed
+	}
+	for _, section := range sections {
+		feature := section.Module
+		for _, owner := range w.reporters {
+			if owner.ID() == section.Module {
+				feature = module.LifecycleFeatureOf(owner)
+				break
 			}
 		}
-	} else if !force && loc.Reports != nil {
-		if prev, ok := loc.Reports[isoWeek]; ok {
+		if !w.includeSource(section.Module, feature, current) {
+			return changed
+		}
+	}
+	return nil
+}
+
+// GenerateWeeklyReview 接收 ctx（context.Context）、now（time.Time，目标周）及 force（bool，是否重新生成）。
+// 返回可见的已有周报或新结果，读写失败、权限变化和版本冲突均返回错误，不自动重试发布。
+func (w *Module) GenerateWeeklyReview(ctx context.Context, now time.Time, force bool) (*preferences.CachedWeeklyReport, error) {
+	isoWeek, from, to, _, _ := ISOWeekBounds(now)
+	noteID := preferences.WeeklyReviewNoteID(isoWeek)
+	cfg, err := w.st.GetWeeklyReviewSettings()
+	if err != nil {
+		return nil, errors.New("无法核对周报设置")
+	}
+	request := reportRequest{ID: noteID, ParentID: reportParent(cfg)}
+	var existingContent string
+	notesEnabled := w.blockEnabled("notes") && broker.Available(w.Broker, reviewRead) && broker.Available(w.Broker, reviewWrite)
+	if notesEnabled {
+		existing, err := w.exchangeReport(ctx, reviewRead, request)
+		if err != nil {
+			return nil, err
+		}
+		if existing != nil {
+			if !force {
+				view := existing.reportView(isoWeek)
+				// 新设备首次读到已有周报也登记引用，避免自动补生成时反复扫描目录，或继续展示旧的本机版本。
+				if err := w.rememberReport(*view); err != nil {
+					return nil, errors.New("无法登记现有周报")
+				}
+				return view, nil
+			}
+			request.Expected = &existing.UpdatedAt
+			existingContent = existing.Content
+		}
+	} else if !force {
+		loc, err := w.st.GetWeeklyReviewLocal()
+		if err != nil {
+			return nil, errors.New("无法核对本机报告")
+		}
+		if prev, ok := loc.Reports[isoWeek]; ok && prev.NoteID == "" {
 			return &prev, nil
 		}
 	}
 
-	sections := w.CollectWeeklySections(ctx, from, to)
+	sections := w.collectSources(ctx, from, to, cfg)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	tableMD := RenderMetricsTable(sections)
 
 	overview := fmt.Sprintf("这是 %s（%s – %s）的每周回顾数据汇总。", isoWeek, from.Format("01-02"), to.AddDate(0, 0, -1).Format("01-02"))
 	var nextSteps []string
 	var narrativeMD string
 
-	// Only call AI if data is non-sparse (>= 3 total points) and AI is configured.
+	// 只有已配置模型且至少有三个活动信号时才请求摘要。调用前重新核对来源，避免传出等待期间已被禁用的数据。
 	if w.AI != nil && w.AI.Configured() && totalSignalCount(sections) >= 3 {
-		secJSON, _ := json.Marshal(sections)
+		if err := w.confirmScope(cfg, sections); err != nil {
+			return nil, err
+		}
+		// 本机活动、失败诊断及各来源的自由文本明细不发送给模型，避免个人反思和警示备注随统计出站。
+		var metrics []module.WeeklySection
+		for _, section := range sections {
+			if section.LocalOnly || section.Error != "" {
+				continue
+			}
+			section.Lists = nil
+			metrics = append(metrics, section)
+		}
+		secJSON, _ := json.Marshal(metrics)
 		prompt := fmt.Sprintf(`请根据以下本周真实统计数据写一份简洁深刻的中文每周回顾。
 严格遵守：绝不编造任何未出现的数字，只解读给定 JSON 里的数据！
 严格输出 JSON：
 {
   "overview": "3-4 句话概括本周整体进展",
   "next_steps": ["下周具体可执行建议1", "建议2", "建议3"],
-  "narrative_md": "包含以下小节的 Markdown：\n## 进步与退步\n...\n## 反复遗忘的知识点\n...\n## 本周关注\n..."
+  "narrative_md": "依据已有统计写出变化趋势与本周关注，缺少对比数据时不判断趋势"
 }
 
 周次：%s（%s 至 %s）
@@ -817,20 +535,25 @@ func (w *Module) GenerateWeeklyReview(ctx context.Context, now time.Time, force 
 	finalMD := PreserveUserReflection(existingContent, md.String())
 	savedNoteID := ""
 
+	// 摘要生成可能持续较久。只有明确确认的目录和版本可接收结果，不能在等待期间切换到新目录。
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := w.confirmScope(cfg, sections); err != nil {
+		return nil, err
+	}
 	if notesEnabled {
-		cfg, _ := w.st.GetWeeklyReviewSettings()
-		parentID := cfg.ParentNoteID
-		if parentID == "" {
-			parentID = store.WeeklyReviewRootID()
-			// Ensure deterministic root "周报" folder note exists.
-			_, _ = w.saveNote(ctx, notescontract.CreateReq{ID: parentID, Title: "周报", Markdown: "# 每周回顾\n\n每周自动汇总学习、源码、阅读、日程与警示数据。\n", Source: "每周回顾"})
+		request.Title = "周报 · " + isoWeek
+		request.Content = finalMD
+		request.CreateParent = cfg.ParentNoteID == ""
+		saved, err := w.exchangeReport(ctx, reviewWrite, request)
+		if err != nil {
+			return nil, err
 		}
-		if note, err := w.saveNote(ctx, notescontract.CreateReq{ID: noteID, ParentID: parentID, Title: fmt.Sprintf("周报 · %s", isoWeek), Markdown: finalMD, Overwrite: force, Source: "每周回顾"}); err == nil {
-			savedNoteID = note.ID
-		}
+		savedNoteID = saved.ID
 	}
 
-	report := store.CachedWeeklyReport{
+	report := preferences.CachedWeeklyReport{
 		Week:        isoWeek,
 		NoteID:      savedNoteID,
 		Overview:    overview,
@@ -838,23 +561,23 @@ func (w *Module) GenerateWeeklyReview(ctx context.Context, now time.Time, force 
 		Markdown:    finalMD,
 		GeneratedAt: now.UTC().Unix(),
 	}
-	if loc.Reports == nil {
-		loc.Reports = map[string]store.CachedWeeklyReport{}
+	if err := w.rememberReport(report); err != nil {
+		return nil, errors.New("周报已生成，本机登记失败，请先核实保存结果")
 	}
-	loc.Reports[isoWeek] = report
-	loc.LastReport = &report
-	_ = w.st.SaveWeeklyReviewLocal(loc)
 	if w.Bus != nil {
+		var link *events.Link
+		if report.NoteID != "" {
+			link = &events.Link{Module: "notes", Ref: report.NoteID}
+		}
 		w.Bus.Publish(events.Event{
 			Type:    "weekly.generated",
 			Source:  "weekly",
 			Summary: "每周回顾已生成：" + isoWeek,
-			Detail:  report.Overview,
-			Link:    &events.Link{Module: "notes", Ref: report.NoteID},
+			// 活动流可长期保留。仅通知周次，正文和摘要只能通过重新授权的读取路径展示。
+			Link: link,
 			Payload: map[string]any{
 				"week":      isoWeek,
 				"note_id":   report.NoteID,
-				"summary":   report.Overview,
 				"dedup_key": "weekly:" + isoWeek,
 			},
 		})
@@ -862,6 +585,7 @@ func (w *Module) GenerateWeeklyReview(ctx context.Context, now time.Time, force 
 	return &report, nil
 }
 
+// extractFirstParagraph 接收 md（string，已授权正文），返回首行可读概览或空串，无错误。
 func extractFirstParagraph(md string) string {
 	for _, line := range strings.Split(md, "\n") {
 		t := strings.TrimSpace(line)
@@ -873,18 +597,15 @@ func extractFirstParagraph(md string) string {
 	return ""
 }
 
-// ---------------------------------------------------------------- Weekly Scheduler (Sunday 21:00 + Missed-Run Catchup)
-
-// ShouldAutoGenerate checks if the scheduled time for this week (or a recently missed previous
-// week within 72 hours, e.g. Monday morning catch-up) has passed and hasn't been auto-generated yet.
-func ShouldAutoGenerate(now time.Time, cfg store.WeeklyReviewSettings, loc store.WeeklyReviewLocal) (week string, target time.Time, ok bool) {
+// ShouldAutoGenerate 接收 now（time.Time）、cfg（周报偏好）及 loc（本机状态），返回目标周、生成时间及是否触发，无错误。
+func ShouldAutoGenerate(now time.Time, cfg preferences.WeeklyReviewSettings, loc preferences.WeeklyReviewLocal) (week string, target time.Time, ok bool) {
 	if !cfg.AutoEnabled || !loc.AutoGenOnThisDevice {
 		return "", time.Time{}, false
 	}
 	isoWeek, from, _, prevFrom, _ := ISOWeekBounds(now)
 	offsetDays := cfg.Weekday - 1
 	if cfg.Weekday == 0 {
-		offsetDays = 6 // Sunday is day +6 from Monday
+		offsetDays = 6 // 周日距离本周周一六个日历日
 	}
 	triggerAt := time.Date(from.Year(), from.Month(), from.Day()+offsetDays, cfg.Hour, cfg.Minute, 0, 0, now.Location())
 	if !now.Before(triggerAt) {
@@ -893,7 +614,7 @@ func ShouldAutoGenerate(now time.Time, cfg store.WeeklyReviewSettings, loc store
 		}
 		return "", time.Time{}, false
 	}
-	// Missed-run catch-up for the immediately preceding week (within 72h of its scheduled trigger).
+	// 只在上周触发时间起的 72 小时内补生成一次，防止长时间关机后连续生成旧报告。
 	prevTrigger := time.Date(prevFrom.Year(), prevFrom.Month(), prevFrom.Day()+offsetDays, cfg.Hour, cfg.Minute, 0, 0, now.Location())
 	prevWeek, _, _, _, _ := ISOWeekBounds(prevFrom)
 	if !now.Before(prevTrigger) && now.Sub(prevTrigger) <= 72*time.Hour && loc.LastAutoWeek != prevWeek && loc.LastAutoWeek != isoWeek {
@@ -907,9 +628,10 @@ func ShouldAutoGenerate(now time.Time, cfg store.WeeklyReviewSettings, loc store
 	return "", time.Time{}, false
 }
 
-// Start implements module.Starter so the kernel starts the weekly review scheduler on App.Run.
+// Start 无参数，随宿主启动本机调度，无返回值，重复调用安全。
 func (w *Module) Start() { w.StartWeeklyScheduler() }
 
+// StartWeeklyScheduler 无参数，在锁内确保每台设备仅启动一个调度协程，无返回值。后台失败留待后续调度处理。
 func (w *Module) StartWeeklyScheduler() {
 	w.weeklyMu.Lock()
 	if w.weeklyStop != nil {
@@ -922,7 +644,7 @@ func (w *Module) StartWeeklyScheduler() {
 
 	go func() {
 		defer close(done)
-		// Initial catch-up check shortly after startup
+		// 延迟首次补生成，优先让宿主装配并完成初始化，停机时提前退出等待。
 		initT := time.NewTimer(15 * time.Second)
 		select {
 		case <-stop:
@@ -944,6 +666,7 @@ func (w *Module) StartWeeklyScheduler() {
 	}()
 }
 
+// stopWeeklyScheduler 无参数，发送停止信号并等待在途任务结束，无返回值，重复关闭不会报错。
 func (w *Module) stopWeeklyScheduler() {
 	w.weeklyMu.Lock()
 	stop, done := w.weeklyStop, w.weeklyDone
@@ -955,40 +678,50 @@ func (w *Module) stopWeeklyScheduler() {
 	}
 }
 
+// checkAutoWeekly 无参数，在两分钟超时内尝试生成，无返回值。设置不可读时跳过，生成失败不标记完成。
 func (w *Module) checkAutoWeekly() {
-	cfg, _ := w.st.GetWeeklyReviewSettings()
-	loc, _ := w.st.GetWeeklyReviewLocal()
+	cfg, err := w.st.GetWeeklyReviewSettings()
+	if err != nil {
+		return
+	}
+	loc, err := w.st.GetWeeklyReviewLocal()
+	if err != nil {
+		return
+	}
 	now := w.weeklyNow()
 	if week, target, ok := ShouldAutoGenerate(now, cfg, loc); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		if _, err := w.GenerateWeeklyReview(ctx, target, false); err == nil {
-			loc2, _ := w.st.GetWeeklyReviewLocal()
-			loc2.LastAutoWeek = week
-			_ = w.st.SaveWeeklyReviewLocal(loc2)
+			// 仅标记本次已完成的周次，保留运行期间用户对自动生成开关的修改。
+			_ = w.updateLocal(func(loc *preferences.WeeklyReviewLocal) { loc.LastAutoWeek = week })
 		}
 	}
 }
 
-// ---------------------------------------------------------------- HTTP Handlers
-
+// handleWeeklyCurrent 接收 rw（http.ResponseWriter）及 r（*http.Request），无返回值。查询当前周报和授权摘要，读取偏好失败返回服务错误。
 func (w *Module) handleWeeklyCurrent(rw http.ResponseWriter, r *http.Request) {
 	now := w.weeklyNow()
 	isoWeek, from, to, _, _ := ISOWeekBounds(now)
-	sections := w.CollectWeeklySections(r.Context(), from, to)
-	loc, _ := w.st.GetWeeklyReviewLocal()
-	cfg, _ := w.st.GetWeeklyReviewSettings()
+	loc := w.localSettings()
+	cfg, err := w.st.GetWeeklyReviewSettings()
+	if err != nil {
+		httpx.WriteErr(rw, http.StatusInternalServerError, errors.New("无法读取周报设置"))
+		return
+	}
+	sections := w.collectSources(r.Context(), from, to, cfg)
 	httpx.WriteJSON(rw, http.StatusOK, map[string]any{
 		"week":        isoWeek,
 		"from":        from.Format("2006-01-02"),
 		"to":          to.AddDate(0, 0, -1).Format("2006-01-02"),
 		"sections":    sections,
-		"last_report": loc.LastReport,
+		"last_report": w.latestReport(r.Context()),
 		"settings":    cfg,
 		"local":       loc,
 	})
 }
 
+// handleWeeklyGenerate 接收 rw（http.ResponseWriter）及 r（*http.Request），无返回值。按用户请求生成单周报告，生成失败返回脱敏错误。
 func (w *Module) handleWeeklyGenerate(rw http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Force bool `json:"force"`
@@ -1002,28 +735,39 @@ func (w *Module) handleWeeklyGenerate(rw http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(rw, http.StatusOK, rep)
 }
 
+// handleWeeklyGetSettings 接收 rw（http.ResponseWriter）及 r（*http.Request），无返回值。读取周报偏好和本机开关，偏好异常时返回服务错误。
 func (w *Module) handleWeeklyGetSettings(rw http.ResponseWriter, r *http.Request) {
-	cfg, _ := w.st.GetWeeklyReviewSettings()
-	loc, _ := w.st.GetWeeklyReviewLocal()
+	cfg, err := w.st.GetWeeklyReviewSettings()
+	if err != nil {
+		httpx.WriteErr(rw, http.StatusInternalServerError, errors.New("无法读取周报设置"))
+		return
+	}
+	loc := w.localSettings()
 	httpx.WriteJSON(rw, http.StatusOK, map[string]any{"settings": cfg, "local": loc})
 }
 
+// handleWeeklyPutSettings 接收 rw（http.ResponseWriter）及 r（*http.Request），无返回值。保存用户偏好及本机开关，输入无效或持久化失败返回相应错误。
 func (w *Module) handleWeeklyPutSettings(rw http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Settings *store.WeeklyReviewSettings `json:"settings"`
-		Local    *store.WeeklyReviewLocal    `json:"local"`
+		Settings *preferences.WeeklyReviewSettings `json:"settings"`
+		Local    *preferences.WeeklyReviewLocal    `json:"local"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		httpx.WriteErr(rw, http.StatusBadRequest, errors.New("参数格式错误"))
 		return
 	}
 	if body.Settings != nil {
-		_ = w.st.SaveWeeklyReviewSettings(*body.Settings)
+		if err := w.st.SaveWeeklyReviewSettings(*body.Settings); err != nil {
+			httpx.WriteErr(rw, http.StatusInternalServerError, errors.New("周报偏好保存失败"))
+			return
+		}
 	}
 	if body.Local != nil {
-		cur, _ := w.st.GetWeeklyReviewLocal()
-		cur.AutoGenOnThisDevice = body.Local.AutoGenOnThisDevice
-		_ = w.st.SaveWeeklyReviewLocal(cur)
+		// 只允许设置开关，拒绝把客户端附带的周报和执行状态写入本机缓存。
+		if err := w.updateLocal(func(loc *preferences.WeeklyReviewLocal) { loc.AutoGenOnThisDevice = body.Local.AutoGenOnThisDevice }); err != nil {
+			httpx.WriteErr(rw, http.StatusInternalServerError, errors.New("本机自动生成设置保存失败"))
+			return
+		}
 	}
 	w.handleWeeklyGetSettings(rw, r)
 }

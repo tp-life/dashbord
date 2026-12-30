@@ -36,6 +36,28 @@ func (s *Store) projectDeletionDigest(tx *sql.Tx, scope projectScope) (string, s
 		}
 		hashes["task/"+t.ID] = hash
 	}
+	iterations, err := readIterations(tx, scope.ID, true)
+	if err != nil {
+		return "", "", err
+	}
+	for _, r := range iterations {
+		hash, err := syncer.CanonicalHash(r.iterationPayload)
+		if err != nil {
+			return "", "", err
+		}
+		hashes["iteration/"+r.ID] = hash
+	}
+	requirements, err := readRequirements(tx, scope.ID, true)
+	if err != nil {
+		return "", "", err
+	}
+	for _, r := range requirements {
+		hash, err := syncer.CanonicalHash(r.requirementPayload)
+		if err != nil {
+			return "", "", err
+		}
+		hashes["requirement/"+r.ID] = hash
+	}
 	milestones, err := readMilestones(tx, scope.ID, true)
 	if err != nil {
 		return "", "", err
@@ -60,6 +82,19 @@ func (s *Store) projectDeletionDigest(tx *sql.Tx, scope projectScope) (string, s
 			return "", "", err
 		}
 		hashes["release_plan/"+plan.ID()] = hash
+	}
+	for _, kind := range []string{"run_profile", "workflow"} {
+		versions, err := readRevisions(tx, scope.ID, "", kind)
+		if err != nil {
+			return "", "", err
+		}
+		for _, version := range versions {
+			hash, err := syncer.CanonicalHash(version)
+			if err != nil {
+				return "", "", err
+			}
+			hashes[kind+"/"+version.ID()] = hash
+		}
 	}
 	if len(hashes) != len(scope.Members) {
 		return "", "", lifecycle.ErrChanged
@@ -264,6 +299,10 @@ func (s *Store) consumeProjectDeletion(ctx context.Context, tx *sql.Tx, d lifecy
 	result, err := tx.ExecContext(ctx, `DELETE FROM projects_items WHERE id=?1 AND recycled_at IS NOT NULL AND recycle_pending_at IS NULL
  AND NOT EXISTS(SELECT 1 FROM projects_tasks WHERE project_id=?1)
  AND NOT EXISTS(SELECT 1 FROM projects_milestones WHERE project_id=?1)
+ AND NOT EXISTS(SELECT 1 FROM projects_iterations WHERE project_id=?1)
+ AND NOT EXISTS(SELECT 1 FROM projects_requirements WHERE project_id=?1)
+ AND NOT EXISTS(SELECT 1 FROM projects_workflows WHERE project_id=?1)
+ AND NOT EXISTS(SELECT 1 FROM projects_run_profiles WHERE project_id=?1)
  AND NOT EXISTS(SELECT 1 FROM projects_release_plans WHERE project_id=?1)`, d.Project)
 	if err != nil {
 		return nil, err

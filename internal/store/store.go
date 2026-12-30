@@ -1,3 +1,4 @@
+// 宿主存储负责旧库引导及宿主自有的数据。业务配置的初始化由对应模块在注册时执行。
 package store
 
 import (
@@ -25,7 +26,6 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
 
-	deploystore "dashbord/modules/deploy/store"
 	hostmodel "dashbord/modules/hostkit/model"
 )
 
@@ -40,8 +40,8 @@ type Store struct {
 	gitAccountRemovedV2 func(string, string, time.Time) error
 	// 只串行账号写入与本机待办恢复，禁止旧的删除通知越过同标识的账号恢复。
 	gitChangeMu sync.Mutex
-    // 同一宿主创建的部署仓储共用此锁，串行本机密钥绑定和删除。涉及账号时先取此锁再取 gitChangeMu。
-    managedKeyMu sync.Mutex
+	// 同一宿主创建的部署仓储共用此锁，串行本机密钥绑定和删除。涉及账号时先取此锁再取 gitChangeMu。
+	managedKeyMu sync.Mutex
 	// 宿主在注册业务模块前注入，访问由 pubMu 保护。
 	moduleBroker *broker.Broker
 
@@ -59,6 +59,9 @@ type Store struct {
 	panelMu    sync.Mutex
 	panelCache *panelStoredPayload
 
+	// 同一宿主写入同步设置与备份确认密钥代次时串行，禁止旧备份请求把刚撤销的凭据开关写回。
+	syncSettingsMu sync.Mutex
+
 	// SyncTables is the kernel sync ledger (state, outbox, cursors, conflicts) over this connection;
 	// the DDL stays in migrateSync because the schema fingerprint covers its exact text.
 	*wbstore.SyncTables
@@ -70,7 +73,7 @@ type Store struct {
 }
 
 // Open 接收 dbPath（string，本机数据库路径）及 cipher（*crypto.Cipher，本机密钥），返回宿主仓储。
-// 启动期先串行升级旧库，再由模块修复历史配置。连接、迁移或修复失败时关闭已打开的数据库并返回错误。
+// 启动期串行升级旧库，不提前初始化未注册的业务模块。连接或迁移失败时关闭已打开的数据库并返回错误。
 func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
 	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)&_pragma=secure_delete(1)", dbPath)
 	db, err := sql.Open("sqlite", dsn)
@@ -104,16 +107,6 @@ func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
 		return nil, err
 	}
 	if err := s.migrate(); err != nil {
-		_ = cacheDB.Close()
-		_ = db.Close()
-		return nil, err
-	}
-	if err := s.repairLegacyModuleConfigs(); err != nil {
-		_ = cacheDB.Close()
-		_ = db.Close()
-		return nil, err
-	}
-	if err := deploystore.SeedBuiltinInitScripts(s.db); err != nil {
 		_ = cacheDB.Close()
 		_ = db.Close()
 		return nil, err
@@ -408,13 +401,12 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 const encPrefix = "enc:v1:"
 
-// migrateLegacyHostActionsPrefs rewrites the machine quick-action preferences a pre-module build
-// stored as "enc:v1:" + ciphertext into the kernel sealed-setting format (the bare ciphertext in
-// value_enc), so deploy reads them through the kernel alone. Same cipher, same plaintext: nothing
-// to sync, and older builds still read the value.
+// migrateLegacyHostActionsPrefs 无参数，返回旧宿主快捷设置格式的转换错误。
+// 此处固定使用旧版宿主 app_settings 的历史键。单条条件更新不需要额外事务或锁，
+// 已转换的密文不会重复处理，明文和同步版本保持不变，不需要加载业务模块。
 func (s *Store) migrateLegacyHostActionsPrefs() error {
 	_, err := s.db.Exec(`UPDATE app_settings SET value_enc = substr(value_enc, ?) WHERE key = ? AND value_enc LIKE ?`,
-		len(encPrefix)+1, deploystore.HostActionsPrefsKey, encPrefix+"%")
+		len(encPrefix)+1, "host_actions_prefs", encPrefix+"%")
 	return err
 }
 

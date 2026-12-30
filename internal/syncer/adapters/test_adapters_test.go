@@ -1,3 +1,4 @@
+// 宿主级同步夹具按所有者装配适配器，业务模块的独立测试不依赖此文件。
 package adapters_test
 
 import (
@@ -9,6 +10,7 @@ import (
 	modbooks "dashbord/modules/books"
 	modcodelab "dashbord/modules/codelab"
 	modcollect "dashbord/modules/collect"
+	deploystore "dashbord/modules/deploy/store"
 	moddevtools "dashbord/modules/devtools"
 	modfrp "dashbord/modules/frp"
 	modgithub "dashbord/modules/github"
@@ -82,7 +84,10 @@ func newProjectsAdapter(t testing.TB, st *store.Store) *modprojects.ProjectsAdap
 	if err := wb.MigrateModule("projects", (&modprojects.Module{}).Migrations()); err != nil {
 		t.Fatal(err)
 	}
-	return modprojects.NewProjectsAdapter(st.ProjectsStore())
+	// 该夹具模拟含部署的完整发行版。独立项目仓储默认不具备实例访问能力，不能依赖工厂隐式创建提供者。
+	adapter := modprojects.NewProjectsAdapter(st.ProjectsStore())
+	adapter.BindDeploymentSyncV1(deploystore.NewHostsAdapter(st.DeployStore()).DeploymentPartitionV1())
+	return adapter
 }
 func newRSSAdapter(st *store.Store) *modrss.RSSAdapter {
 	return modrss.NewRSSAdapter(st.RSSStore())

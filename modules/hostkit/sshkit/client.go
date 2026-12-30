@@ -1,3 +1,4 @@
+// SSH 客户端按给定的完整跳板链连接目标，建立连接前检查显式指定的跳板引用。
 package sshkit
 
 import (
@@ -32,26 +33,40 @@ func Dial(host *model.Host) (*Client, error) {
 	return DialContext(context.Background(), host, 12*time.Second)
 }
 
+// DialContext 接收 ctx（context.Context，取消信号）、host（*model.Host，目标及跳板）和 timeout（time.Duration，连接超时）。
+// 返回 SSH 客户端或链路、拨号、认证错误。任一跳失败都释放已建立的连接，禁止跳过缺失的跳板。
 func DialContext(ctx context.Context, host *model.Host, timeout time.Duration) (*Client, error) {
+	if host == nil {
+		return nil, errors.New("缺少 SSH 目标")
+	}
+	// 调用方可直接提供显式链。若还指定了跳板标识，必须从目标逐层匹配到最外层，避免残缺快照直连。
+	required := host.JumpHostID
+	for i := len(host.JumpChain) - 1; i >= 0; i-- {
+		hop := host.JumpChain[i]
+		if hop == nil || (required != "" && hop.ID != required) {
+			return nil, errors.New("SSH 跳板链与目标配置不一致")
+		}
+		required = hop.JumpHostID
+	}
+	if required != "" {
+		return nil, errors.New("SSH 跳板链不完整，已停止连接")
+	}
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
 
 	var opened []*ssh.Client
+	// closeOpened 无参数与返回值，按相反顺序释放中间连接，关闭错误不覆盖最初的拨号错误。
 	closeOpened := func() {
 		for i := len(opened) - 1; i >= 0; i-- {
 			_ = opened[i].Close()
 		}
 	}
 
-	// "Via proxy" is a property of the target host and applies to the first TCP hop only
-	// (the bastion when a jump chain exists); later hops tunnel through SSH as before.
+	// 目标的代理设置只影响首次 TCP 拨号，后续各跳通过已建立的 SSH 隧道连接。
 	viaProxy := host.ViaProxy
 	var prev *ssh.Client
 	for _, hop := range host.JumpChain {
-		if hop == nil {
-			continue
-		}
 		hopClient, err := dialHopSSH(ctx, hop, prev, timeout, viaProxy && prev == nil)
 		if err != nil {
 			closeOpened()

@@ -1,3 +1,4 @@
+import { confirmDeploymentVersion, deploymentPendingNotice } from '../deploymentVersion'
 import { useEffect, useState } from 'react'
 import { CheckCircle2, Cloud, Code2, Globe, Loader2, Lock, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { api, getCaddyFileKey, isPrivateIP } from '../runtime'
@@ -62,7 +63,10 @@ const defaultCaddy = (dep: Deployment): CaddyConfig => ({
   raw_snippet: dep.caddy_config?.raw_snippet || '',
 })
 
+/** 接收 Props（待编辑实例、DNS 配置及回调），返回站点编辑弹窗或空节点。操作错误保留表单并显示提示。 */
 export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloudflare }: Props) {
+  // 同一弹窗可多次操作，后续条件写入必须采用上次真实回执，不能复用打开时的版本。
+  const [version, setVersion] = useState('')
   const [caddyActive, setCaddyActive] = useState(false)
   const [cfg, setCfg] = useState<CaddyConfig | null>(null)
   const [preview, setPreview] = useState('')
@@ -79,10 +83,11 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
 
   useEffect(() => {
     if (!deployment) return
+    setVersion(deployment.updated_at)
     setCaddyActive(Boolean(deployment.caddy_enabled))
     setCfg(defaultCaddy(deployment))
     setResultMsg(null)
-    // Strictly opt-in: never force Cloudflare DNS when domains may be managed elsewhere.
+    // 域名可能由其他提供方管理，只在用户主动选择后写入 DNS。
     setSyncCF(false)
     setCFProxied(Boolean(cfConfig?.default_proxied))
     setUseJumpIP(true)
@@ -144,7 +149,9 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
   const cleanDomain = cfg.use_raw ? extractRawDomain(cfg.raw_snippet || '') : isDomainMode ? cleanAddrToDomain(cfg.listen_addr) : ''
   const isDomainCapable = cfg.use_raw ? Boolean(cleanDomain) : isDomainMode
 
+  /** 无参数，返回 Promise<string> 供用户核对 DNS 操作，目标过期或外部请求失败时抛出错误。 */
   const upsertDNSNow = async (): Promise<string> => {
+    await confirmDeploymentVersion(deployment, version)
     const res = await api<CloudflareUpsertResult>('/api/cloudflare/records/upsert', {
       method: 'POST',
       body: JSON.stringify({
@@ -175,6 +182,7 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
     }
   }
 
+  /** 无参数，返回 Promise<void>。提交时带上最近确认的配置版本，失败时报告已执行的独立操作。 */
   const applyCaddy = async () => {
     if (!isLocalTarget && isDomainCapable && syncCF && cfConfig?.configured && !cleanDomain) {
       setResultMsg({ ok: false, text: '已开启 Cloudflare DNS 解析，请先填写有效的监听域名（或关闭 Cloudflare DNS 开关）' })
@@ -182,37 +190,42 @@ export function CaddyModal({ deployment, cfConfig, onClose, onSaved, onOpenCloud
     }
     setApplying(true)
     setResultMsg(null)
+    const steps: string[] = []
     try {
-      const steps: string[] = []
       if (!isLocalTarget && isDomainCapable && syncCF && cfConfig?.configured && cleanDomain) {
         const dnsMsg = await upsertDNSNow()
         steps.push(dnsMsg)
       }
-      const res = await api<{ logs: string[] }>(`/api/deployments/${deployment.id}/caddy/apply`, {
+      const res = await api<{ logs: string[]; deployment: Deployment }>(`/api/deployments/${deployment.id}/caddy/apply`, {
         method: 'POST',
-        body: JSON.stringify({ caddy_enabled: true, caddy_config: cfg }),
+        body: JSON.stringify({ expected_updated_at: version, caddy_enabled: true, caddy_config: cfg }),
       })
-      steps.push(...res.logs)
+      setVersion(res.deployment.updated_at)
+      steps.push(...(res.logs || []))
+      if (res.deployment.sync_pending) steps.push(deploymentPendingNotice)
       setCaddyActive(true)
-      setResultMsg({ ok: true, text: steps.join(' -> ') })
+      setResultMsg({ ok: true, text: steps.join(' · ') || '已应用 Caddy 配置' })
       onSaved()
     } catch (e: any) {
-      setResultMsg({ ok: false, text: e.message })
+      setResultMsg({ ok: false, text: [...steps, e.message].join(' · ') })
     } finally {
       setApplying(false)
     }
   }
 
+  /** 无参数，返回 Promise<void>。停用也要核对版本，远端或保存失败时保留现场，禁止自动重试。 */
   const disableCaddy = async () => {
     setDisabling(true)
     setResultMsg(null)
     try {
-      const res = await api<{ logs: string[] }>(`/api/deployments/${deployment.id}/caddy/apply`, {
+      const res = await api<{ logs: string[]; deployment: Deployment }>(`/api/deployments/${deployment.id}/caddy/apply`, {
         method: 'POST',
-        body: JSON.stringify({ caddy_enabled: false, caddy_config: cfg }),
+        body: JSON.stringify({ expected_updated_at: version, caddy_enabled: false, caddy_config: cfg }),
       })
+      setVersion(res.deployment.updated_at)
       setCaddyActive(false)
-      setResultMsg({ ok: true, text: res.logs.join(' -> ') || '已停用并移除 Caddy 站点配置' })
+      const summary = res.logs?.join(' · ') || '已停用并移除 Caddy 站点配置'
+      setResultMsg({ ok: true, text: res.deployment.sync_pending ? summary + ' · ' + deploymentPendingNotice : summary })
       onSaved()
     } catch (e: any) {
       setResultMsg({ ok: false, text: e.message })

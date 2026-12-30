@@ -1,21 +1,26 @@
+/** 本机分支列表和切换操作。自动保存的储藏只显示在当前项目，不写入任务和项目同步数据。 */
 import { useCallback, useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, GitBranch, Loader2, Plus, Tag as TagIcon, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
+import { WorktreesPanel } from './WorktreesPanel'
 import { Dialog, Field } from './runtime'
 import { Card, Notice } from './runtime'
 import { gitOpsApi, isDirty, projectsApi, relTime, type GitRef, type GitStatus, type HubProject } from './api'
 
+/** 接收项目、Git 状态、刷新序号和更新回调，返回分支视图。切换中断时保留恢复指引供用户核对。 */
 export function BranchesTab({
   project,
   status,
   seq,
   onStatusChanged,
+  onRun,
   onBumped,
 }: {
   project: HubProject
   status: GitStatus | null
   seq: number
   onStatusChanged: (st: GitStatus, proj: HubProject) => void
+  onRun: (id: string) => void
   onBumped: () => void
 }) {
   const { notify, confirm } = useShell()
@@ -25,6 +30,8 @@ export function BranchesTab({
   const [creating, setCreating] = useState(false)
   const [newName, setNewName] = useState('')
   const [baseRef, setBaseRef] = useState('')
+  const [stashNote, setStashNote] = useState('')
+  useEffect(() => { setStashNote('') }, [project.id, project.local_dir])
   const [autoStash, setAutoStash] = useState(true)
 
   const load = useCallback(() => {
@@ -44,6 +51,7 @@ export function BranchesTab({
   const dirty = isDirty(status || project.git)
   const localBranches = (refs || []).filter((r) => r.kind === 'local')
 
+  /** 接收 name（本地分支名）和 withStash（是否先储藏），返回异步处理结果。失败后重新读取实际状态。 */
   const doSwitch = async (name: string, withStash = false) => {
     setBusy(true)
     try {
@@ -51,8 +59,11 @@ export function BranchesTab({
       setRefs(r.refs)
       if (r.status) onStatusChanged(r.status, r.project)
       onBumped()
+      if (r.saved) setStashNote('原改动已保留，打开变更页的储藏列表，按对象号核对后恢复。' + r.saved.oid)
       notify(r.stashed ? `已自动 Stash 并切换到 ${name}` : `已切换到分支 ${name}`)
     } catch (e: any) {
+      if (withStash) setStashNote(e.message + '。请在变更页核对储藏列表和当前文件。')
+      onBumped()
       notify('切换分支失败：' + e.message, true)
     } finally {
       setBusy(false)
@@ -72,6 +83,7 @@ export function BranchesTab({
     void doSwitch(name, false)
   }
 
+  /** 无参数，按输入的新名称和起点创建并切换，返回异步处理结果。失败时不自动清理可能已经生成的储藏。 */
   const handleCreate = async () => {
     if (!newName.trim()) return
     setBusy(true)
@@ -88,8 +100,11 @@ export function BranchesTab({
       setNewName('')
       setBaseRef('')
       onBumped()
+      if (r.saved) setStashNote('原改动已保留，打开变更页的储藏列表，按对象号核对后恢复。' + r.saved.oid)
       notify(`已创建并切换到分支 ${newName.trim()}`)
     } catch (e: any) {
+      if (dirty && autoStash) setStashNote(e.message + '。请在变更页核对储藏列表和当前文件。')
+      onBumped()
       notify('创建分支失败：' + e.message, true)
     } finally {
       setBusy(false)
@@ -130,6 +145,11 @@ export function BranchesTab({
 
   return (
     <div className="space-y-5">
+      {project.local_dir && !project.archived && <WorktreesPanel onRun={onRun} key={project.id + project.local_dir} id={project.id} seq={seq} onBumped={onBumped} />}
+      {stashNote && <div role="status" className="ui-card flex flex-wrap items-center gap-3 p-3 text-xs">
+        <p className="min-w-0 flex-1 break-all select-text">{stashNote}</p>
+        <button type="button" className="ui-btn ui-btn-ghost" onClick={() => setStashNote('')}>关闭</button>
+      </div>}
       {sections.map((s) => {
         const items = refs.filter((r) => r.kind === s.kind)
         if (items.length === 0 && s.kind !== 'local') return null

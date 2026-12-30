@@ -1,4 +1,4 @@
-// 项目为受信任的发布执行器提供单项配置，保留仓库、账号、笔记和本机 Git 缓存在所有者内部。
+// 项目为受信任的发布执行器提供单项配置与批量展示摘要，保留仓库、账号、笔记和本机 Git 缓存在所有者内部。
 package projects
 
 import (
@@ -22,7 +22,7 @@ func (s *Store) ProvideDeploymentReader(b *broker.Broker) error {
 	return b.ProvideWithLocal("projects", (&Module{}).Manifest().MustCapability("projects.deployment.v1"), nil, s.readDeployment)
 }
 
-// readDeployment 按 ctx（context.Context）、总线身份 caller（broker.Caller）及 arg（any，仅接收 json.RawMessage）返回数量或配置。
+// readDeployment 按 ctx（context.Context）、总线身份 caller（broker.Caller）及 arg（any，仅接收 json.RawMessage）返回数量、展示摘要或配置。
 // 拒绝非部署调用者和无效操作，查询失败原样返回。单项配置和回收状态在同一个只读事务读取，不持锁调用外部端口。
 // 项目回收不终止服务。已有实例按标识解析原配置，新增实例的项目候选仍由可见列表提供。
 func (s *Store) readDeployment(ctx context.Context, caller broker.Caller, arg any) (any, error) {
@@ -35,11 +35,19 @@ func (s *Store) readDeployment(ctx context.Context, caller broker.Caller, arg an
 		return nil, errors.New("发布配置查询必须使用 JSON 消息")
 	}
 	var q struct {
-		Op string `json:"op"`
-		ID string `json:"id"`
+		Op  string   `json:"op"`
+		ID  string   `json:"id"`
+		IDs []string `json:"ids"`
 	}
 	if err := json.Unmarshal(raw, &q); err != nil {
 		return nil, err
+	}
+	// 批量操作没有读取配置的权限。拒绝混用两种参数，不能让一次列表查询意外进入单项解密路径。
+	if q.Op == "summaries" && q.ID == "" {
+		return s.deploymentSummaries(ctx, q.IDs)
+	}
+	if q.IDs != nil {
+		return nil, errors.New("单项发布操作不接受项目列表")
 	}
 	switch {
 	case q.Op == "count" && q.ID == "":
@@ -82,6 +90,8 @@ func (s *Store) readDeployment(ctx context.Context, caller broker.Caller, arg an
 			return nil, err
 		}
 		fields := deploymentFields(p)
+		// 仅返回当前项目是否允许申请自动动作。归档和回收保留既有实例的查询与人工处置能力。
+		fields["automation_allowed"] = p.Kind == ProjectKindDeploy && !p.Archived && !recycled
 		if recycled {
 			fields["recycled"] = true
 		}

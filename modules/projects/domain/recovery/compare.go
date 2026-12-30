@@ -12,7 +12,7 @@ type Key struct{ Kind, ID string }
 // Item 表示一条已经由所有者验证过的记录。Public 排除凭据，Full 仅在来源含凭据且本机允许时用于比较。
 type Item struct {
 	Key
-	Project, Milestone, Slug string
+	Project, Milestone, Iteration, Slug, ParentTask string
 	// Group 只在项目中保存，单项目恢复允许目标尚未到达。
 	Group             string
 	Number            int
@@ -87,7 +87,7 @@ func compare(source, local []Item, allow, reuse bool) (Report, error) {
 		}
 		return it, ok
 	}
-	labels := []struct{ kind, label string }{{"group", "项目组"}, {"group_deletion", "项目组清理基线"}, {"project", "项目"}, {"project_deletion", "项目清理基线"}, {"milestone", "里程碑"}, {"task", "任务"}, {"task_deletion", "任务清理基线"}, {"milestone_deletion", "里程碑清理基线"}, {"release_plan", "版本计划"}, {"deployment", "部署实例"}, {"git_account", "历史账号"}}
+	labels := []struct{ kind, label string }{{"group", "项目组"}, {"group_deletion", "项目组清理基线"}, {"project", "项目"}, {"project_deletion", "项目清理基线"}, {"iteration", "迭代"}, {"iteration_deletion", "迭代清理基线"}, {"requirement", "需求"}, {"requirement_deletion", "需求清理基线"}, {"milestone", "里程碑"}, {"task", "任务"}, {"task_deletion", "任务清理基线"}, {"milestone_deletion", "里程碑清理基线"}, {"release_plan", "版本计划"}, {"run_profile", "运行配置版本"}, {"workflow", "工作流版本"}, {"deploy_environment", "部署环境"}, {"deployment", "部署实例"}, {"git_account", "历史账号"}}
 	rows := map[string]*Row{}
 	for _, l := range labels {
 		rows[l.kind] = &Row{Label: l.label}
@@ -143,7 +143,7 @@ func compare(source, local []Item, allow, reuse bool) (Report, error) {
 		// 删除事实永久占用原项目和计划项身份。旧备份不能重新创建该身份，带基线的备份也不能删除本机计划项。
 		// 同时核对来源内部的互斥性，避免写入次序决定最终结果。
 		switch k.Kind {
-		case "group", "group_deletion", "project", "project_deletion", "task", "milestone", "task_deletion", "milestone_deletion":
+		case "group", "group_deletion", "project", "project_deletion", "task", "iteration", "requirement", "milestone", "task_deletion", "iteration_deletion", "requirement_deletion", "milestone_deletion":
 			other := Key{k.Kind + "_deletion", k.ID}
 			if strings.HasSuffix(k.Kind, "_deletion") {
 				other.Kind = strings.TrimSuffix(k.Kind, "_deletion")
@@ -174,17 +174,17 @@ func compare(source, local []Item, allow, reuse bool) (Report, error) {
 			row.Replace++
 		}
 		// 任务和里程碑的项目归属不可通过恢复改写。部署只持有弱引用，缺项目时保留实例管理能力。
-		if exists && (k.Kind == "task" || k.Kind == "milestone") && old.Project != it.Project {
+		if exists && (k.Kind == "iteration" || k.Kind == "requirement" || k.Kind == "task" || k.Kind == "milestone") && old.Project != it.Project {
 			changedOwner = true
 		}
 		// 版本计划按内容确定身份。相同标识对应不同内容时，写入器也会拒绝覆盖。
-		if exists && k.Kind == "release_plan" && old.Full != it.Full {
+		if exists && (k.Kind == "release_plan" || k.Kind == "run_profile" || k.Kind == "workflow") && old.Full != it.Full {
 			changedPlan = true
 		}
 		if k.Kind != "project" && k.Kind != "group" && !strings.HasSuffix(k.Kind, "_deletion") {
 			project, ok := parent(Key{"project", it.Project})
 			if !ok || project.Skip {
-				if k.Kind == "deployment" {
+				if k.Kind == "deployment" || k.Kind == "deploy_environment" {
 					weak = true
 				} else {
 					missing = true
@@ -202,6 +202,12 @@ func compare(source, local []Item, allow, reuse bool) (Report, error) {
 			// 项目和项目组允许乱序到达，组缺失时保留原标识，预览提示用户可单独补回。
 			if g, ok := parent(Key{"group", it.Group}); !ok || g.Skip {
 				missingGroup = true
+			}
+		}
+		// 允许离线缺少迭代，但可解析的归属必须属于同一项目。
+		if it.Iteration != "" {
+			if target, ok := parent(Key{"iteration", it.Iteration}); ok && !target.Skip && target.Project != it.Project {
+				missing = true
 			}
 		}
 		if it.Milestone != "" {
@@ -260,6 +266,42 @@ func compare(source, local []Item, allow, reuse bool) (Report, error) {
 			}
 		}
 	}
+	// 核对恢复后的实际图。来源中改了父级的任务也可能是某条仅本机保留记录的父项，不能只检查来源一侧。
+	invalidParent, missingParent := false, false
+	// 只遍历会被写入的来源行和不会被替换的本机行。跳过项不能掩盖本机已有关系。
+	for side, items := range []map[Key]Item{src, dst} {
+		for key, child := range items {
+			if key.Kind != "task" || child.Skip || child.ParentTask == "" {
+				continue
+			}
+			if side == 1 {
+				if current, ok := src[key]; ok && !current.Skip {
+					continue
+				}
+			}
+			parentKey := Key{"task", child.ParentTask}
+			target, incoming := src[parentKey]
+			if !incoming || target.Skip {
+				if side == 1 {
+					continue
+				}
+				target = dst[parentKey]
+			}
+			if target.ID == "" || target.Skip {
+				missingParent = true
+				continue
+			}
+			if target.Project != child.Project || target.ParentTask != "" || target.ID == child.ID {
+				invalidParent = true
+			}
+		}
+	}
+	if invalidParent {
+		out.Blockers = append(out.Blockers, "恢复后存在跨项目或多层父子关系，请先核对父任务。")
+	}
+	if missingParent {
+		out.Notices = append(out.Notices, "部分父任务暂不可用，将保留原标识，不会代为创建任务。")
+	}
 	if deletedConflict {
 		out.Blockers = append(out.Blockers, "项目组、项目或计划项与永久清理基线冲突，请保留本机记录并核对来源。")
 	}
@@ -282,7 +324,7 @@ func compare(source, local []Item, allow, reuse bool) (Report, error) {
 		out.Notices = append(out.Notices, "部分项目缺少对应项目组。保留组标识并暂时显示为未分组，可单独恢复原组。")
 	}
 	if weak {
-		out.Notices = append(out.Notices, "有部署实例引用来源中未包含的项目，请另行核对关联。")
+		out.Notices = append(out.Notices, "有部署环境或实例引用来源中未包含的项目，请另行核对关联。")
 	}
 	out.Notices = append(out.Notices, "保留本机独有记录和仓库目录，不启动部署、脚本或其他进程。")
 	return out, nil

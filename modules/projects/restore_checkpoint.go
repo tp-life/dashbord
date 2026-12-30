@@ -284,7 +284,7 @@ func (a *ProjectsAdapter) recordLocalRestore(ctx context.Context, s *restoreSess
 			continue
 		}
 		before := s.owned[item.Key]
-		if item.Kind == "deployment" {
+		if item.Kind == "deployment" || item.Kind == "deploy_environment" {
 			before = s.deployments[item.ID]
 		}
 		// 新变化需要新的逻辑时钟。上一轮已登记且本次未改变的内容无需再追加同一行。

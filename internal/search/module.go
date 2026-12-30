@@ -14,6 +14,8 @@ import (
 	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/httpx"
 	"github.com/tp-life/workbench/module"
+
+	"dashbord/modules/hostkit/textkit"
 )
 
 // SearchV1 is the public Broker capability exposed for F1 MCP and F5 Copilot.
@@ -94,15 +96,16 @@ func (m *Module) Mount(r chi.Router) {
 	r.Get("/search", m.handleSearch)
 }
 
+// handleSearch 接收 w（http.ResponseWriter）和 r（*http.Request），写入授权结果，无返回值。无效条数沿用默认值。
 func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 	rawQ := r.URL.Query().Get("q")
 	var mods []string
 	if csv := strings.TrimSpace(r.URL.Query().Get("modules")); csv != "" {
-		mods = splitCSV(csv)
+		mods = textkit.Compact(strings.Split(csv, ",")...)
 	}
 	var tags []string
 	if t := strings.TrimSpace(r.URL.Query().Get("tag")); t != "" {
-		tags = splitCSV(t)
+		tags = textkit.Compact(strings.Split(t, ",")...)
 	}
 	lim := 40
 	if lstr := strings.TrimSpace(r.URL.Query().Get("limit")); lstr != "" {
@@ -124,6 +127,9 @@ func (m *Module) Search(ctx context.Context, q SearchQuery) SearchResponse {
 		Tags:    q.Tags,
 		Hits:    []SearchHit{},
 	}
+	if q.Limit <= 0 {
+		q.Limit = 20
+	}
 	if q.Term == "" && len(q.Modules) == 0 && len(q.Tags) == 0 {
 		return res
 	}
@@ -142,6 +148,7 @@ func (m *Module) Search(ctx context.Context, q SearchQuery) SearchResponse {
 		mu       sync.Mutex
 		allHits  []SearchHit
 		timedOut []string
+		failed   []string
 	)
 	for _, prov := range m.providers {
 		id := prov.ModuleID()
@@ -152,49 +159,71 @@ func (m *Module) Search(ctx context.Context, q SearchQuery) SearchResponse {
 			continue
 		}
 		wg.Add(1)
+		// p（Provider）独占超时和回执，无返回值。即使某来源忽略取消，其他来源的结果仍可按时返回。
 		go func(p Provider) {
 			defer wg.Done()
 			pctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-
-			done := make(chan struct{})
-			var hits []SearchHit
-			var err error
+			// 每个查询只有一次回执，缓冲允许迟到的来源退出，不再触碰已经返回的聚合集合。
+			type result struct {
+				hits []SearchHit
+				err  error
+			}
+			done := make(chan result, 1)
+			// 无参数，查询结果与错误经单个消息交回，不向客户端透传来源诊断。
 			go func() {
-				hits, err = p.Search(pctx, q)
-				close(done)
+				hits, err := p.Search(pctx, q)
+				done <- result{hits, err}
 			}()
+			var reply result
 			select {
-			case <-done:
-				if err == nil && len(hits) > 0 {
-					mu.Lock()
-					allHits = append(allHits, hits...)
-					mu.Unlock()
-				} else if pctx.Err() == context.DeadlineExceeded {
-					mu.Lock()
-					timedOut = append(timedOut, p.ModuleID())
-					mu.Unlock()
-				}
+			case reply = <-done:
 			case <-pctx.Done():
-				mu.Lock()
-				timedOut = append(timedOut, p.ModuleID())
-				mu.Unlock()
+			}
+			// 等待期间可能停用模块或撤销授权，不能只依据开始检索时的开关展示旧结果。
+			if ctx.Err() != nil || !ModuleVisible(ctx, id) || m.ModuleAllowed != nil && !m.ModuleAllowed(id) {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case pctx.Err() == context.DeadlineExceeded:
+				timedOut = append(timedOut, id)
+			case reply.err != nil:
+				failed = append(failed, id)
+			default:
+				allHits = append(allHits, reply.hits...)
 			}
 		}(prov)
 	}
 	wg.Wait()
 
+	// 接收 i、j（int，候选位置），返回排序先后，无错误。分数和时间相同时以稳定标识消除并发顺序的影响。
 	sort.SliceStable(allHits, func(i, j int) bool {
 		if allHits[i].Score != allHits[j].Score {
 			return allHits[i].Score > allHits[j].Score
 		}
-		return allHits[i].UpdatedAt > allHits[j].UpdatedAt
+		a, b := allHits[i], allHits[j]
+		if a.UpdatedAt != b.UpdatedAt {
+			return a.UpdatedAt > b.UpdatedAt
+		}
+		if a.Entity.Module != b.Entity.Module {
+			return a.Entity.Module < b.Entity.Module
+		}
+		if a.Entity.Type != b.Entity.Type {
+			return a.Entity.Type < b.Entity.Type
+		}
+		return a.Entity.ID < b.Entity.ID
 	})
 	if len(allHits) > q.Limit {
 		allHits = allHits[:q.Limit]
 	}
 	sort.Strings(timedOut)
-	res.Hits = allHits
+	sort.Strings(failed)
+	res.FailedModules = failed
+	if len(allHits) > 0 {
+		res.Hits = allHits
+	}
 	res.TimedOutModules = timedOut
 	return res
 }

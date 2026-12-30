@@ -25,6 +25,7 @@ func NewDeploymentSyncV1(wb *wbstore.Store) *DeploymentSyncV1 {
 
 // deploymentSyncPayload 固定旧版线上结构，不带运行状态、日志或本机服务引用。
 type deploymentSyncPayload struct {
+	EnvironmentID      *string          `json:"environment_id,omitempty"`
 	ProjectID          string           `json:"project_id"`
 	HostID             string           `json:"host_id"`
 	InstanceName       string           `json:"instance_name"`
@@ -46,12 +47,14 @@ type deploymentSyncPayload struct {
 	HealthCheckTimeout int              `json:"health_check_timeout"`
 	CaddyEnabled       bool             `json:"caddy_enabled"`
 	CaddyConfig        CaddyConfig      `json:"caddy_config"`
-	CurrentRelease     string           `json:"current_release"`
-	LastDeployedAt     *time.Time       `json:"last_deployed_at,omitempty"`
-	EnvVars            []EnvVar         `json:"env_vars,omitempty"`
-	ConfigFiles        []ConfigFile     `json:"config_files,omitempty"`
-	HasSecrets         bool             `json:"has_secrets,omitempty"`
-	CreatedAt          time.Time        `json:"created_at"`
+	// 当前确认版本只共享内容标识，异机不能借此推断本地存在文件或获得执行权。
+	CurrentArtifactSHA256 string       `json:"current_artifact_sha256,omitempty"`
+	CurrentRelease        string       `json:"current_release"`
+	LastDeployedAt        *time.Time   `json:"last_deployed_at,omitempty"`
+	EnvVars               []EnvVar     `json:"env_vars,omitempty"`
+	ConfigFiles           []ConfigFile `json:"config_files,omitempty"`
+	HasSecrets            bool         `json:"has_secrets,omitempty"`
+	CreatedAt             time.Time    `json:"created_at"`
 }
 
 // toDeploymentSyncPayload 接收 r（DeploymentSyncRow）和 includeCreds（bool），返回规范化的旧通道消息，无错误。
@@ -67,30 +70,32 @@ func toDeploymentSyncPayload(r DeploymentSyncRow, includeCreds bool) deploymentS
 		r.DockerConfig.BuildArgs = []EnvVar{}
 	}
 	p := deploymentSyncPayload{
-		ProjectID:          r.ProjectID,
-		HostID:             r.HostID,
-		InstanceName:       r.InstanceName,
-		RemoteDir:          r.RemoteDir,
-		ProcessMode:        r.ProcessMode,
-		ServiceName:        r.ServiceName,
-		ExecStart:          r.ExecStart,
-		RunUser:            r.RunUser,
-		AutoStart:          r.AutoStart,
-		SharedDirs:         sharedDirs,
-		SharedPaths:        NormalizeSharedPaths(r.SharedPaths),
-		DockerConfig:       r.DockerConfig,
-		LegacyCheckCmd:     r.LegacyCheckCmd,
-		LegacyStartCmd:     r.LegacyStartCmd,
-		LegacyStopCmd:      r.LegacyStopCmd,
-		LegacyLogPath:      r.LegacyLogPath,
-		HealthCheckType:    r.HealthCheckType,
-		HealthCheckTarget:  r.HealthCheckTarget,
-		HealthCheckTimeout: r.HealthCheckTimeout,
-		CaddyEnabled:       r.CaddyEnabled,
-		CaddyConfig:        caddy,
-		CurrentRelease:     r.CurrentRelease,
-		LastDeployedAt:     syncer.TruncTimePtr(r.LastDeployedAt),
-		CreatedAt:          r.CreatedAt.UTC().Truncate(time.Second),
+		EnvironmentID:         r.EnvironmentID,
+		CurrentArtifactSHA256: r.CurrentArtifactSHA256,
+		ProjectID:             r.ProjectID,
+		HostID:                r.HostID,
+		InstanceName:          r.InstanceName,
+		RemoteDir:             r.RemoteDir,
+		ProcessMode:           r.ProcessMode,
+		ServiceName:           r.ServiceName,
+		ExecStart:             r.ExecStart,
+		RunUser:               r.RunUser,
+		AutoStart:             r.AutoStart,
+		SharedDirs:            sharedDirs,
+		SharedPaths:           NormalizeSharedPaths(r.SharedPaths),
+		DockerConfig:          r.DockerConfig,
+		LegacyCheckCmd:        r.LegacyCheckCmd,
+		LegacyStartCmd:        r.LegacyStartCmd,
+		LegacyStopCmd:         r.LegacyStopCmd,
+		LegacyLogPath:         r.LegacyLogPath,
+		HealthCheckType:       r.HealthCheckType,
+		HealthCheckTarget:     r.HealthCheckTarget,
+		HealthCheckTimeout:    r.HealthCheckTimeout,
+		CaddyEnabled:          r.CaddyEnabled,
+		CaddyConfig:           caddy,
+		CurrentRelease:        r.CurrentRelease,
+		LastDeployedAt:        syncer.TruncTimePtr(r.LastDeployedAt),
+		CreatedAt:             r.CreatedAt.UTC().Truncate(time.Second),
 	}
 	if len(p.SharedPaths) == 0 {
 		p.SharedPaths = nil
@@ -107,33 +112,35 @@ func toDeploymentSyncPayload(r DeploymentSyncRow, includeCreds bool) deploymentS
 // 不从消息恢复本机服务标识或探活状态，是否接受凭据由仓储结合接收端授权判断。
 func fromDeploymentSyncPayload(id string, p deploymentSyncPayload) DeploymentSyncRow {
 	return DeploymentSyncRow{
-		ID:                 id,
-		ProjectID:          p.ProjectID,
-		HostID:             p.HostID,
-		InstanceName:       p.InstanceName,
-		RemoteDir:          p.RemoteDir,
-		ProcessMode:        p.ProcessMode,
-		ServiceName:        p.ServiceName,
-		ExecStart:          p.ExecStart,
-		RunUser:            p.RunUser,
-		AutoStart:          p.AutoStart,
-		EnvVars:            p.EnvVars,
-		ConfigFiles:        p.ConfigFiles,
-		SharedDirs:         p.SharedDirs,
-		SharedPaths:        p.SharedPaths,
-		DockerConfig:       p.DockerConfig,
-		LegacyCheckCmd:     p.LegacyCheckCmd,
-		LegacyStartCmd:     p.LegacyStartCmd,
-		LegacyStopCmd:      p.LegacyStopCmd,
-		LegacyLogPath:      p.LegacyLogPath,
-		HealthCheckType:    p.HealthCheckType,
-		HealthCheckTarget:  p.HealthCheckTarget,
-		HealthCheckTimeout: p.HealthCheckTimeout,
-		CaddyEnabled:       p.CaddyEnabled,
-		CaddyConfig:        p.CaddyConfig,
-		CurrentRelease:     p.CurrentRelease,
-		LastDeployedAt:     p.LastDeployedAt,
-		CreatedAt:          p.CreatedAt,
+		EnvironmentID:         p.EnvironmentID,
+		CurrentArtifactSHA256: p.CurrentArtifactSHA256,
+		ID:                    id,
+		ProjectID:             p.ProjectID,
+		HostID:                p.HostID,
+		InstanceName:          p.InstanceName,
+		RemoteDir:             p.RemoteDir,
+		ProcessMode:           p.ProcessMode,
+		ServiceName:           p.ServiceName,
+		ExecStart:             p.ExecStart,
+		RunUser:               p.RunUser,
+		AutoStart:             p.AutoStart,
+		EnvVars:               p.EnvVars,
+		ConfigFiles:           p.ConfigFiles,
+		SharedDirs:            p.SharedDirs,
+		SharedPaths:           p.SharedPaths,
+		DockerConfig:          p.DockerConfig,
+		LegacyCheckCmd:        p.LegacyCheckCmd,
+		LegacyStartCmd:        p.LegacyStartCmd,
+		LegacyStopCmd:         p.LegacyStopCmd,
+		LegacyLogPath:         p.LegacyLogPath,
+		HealthCheckType:       p.HealthCheckType,
+		HealthCheckTarget:     p.HealthCheckTarget,
+		HealthCheckTimeout:    p.HealthCheckTimeout,
+		CaddyEnabled:          p.CaddyEnabled,
+		CaddyConfig:           p.CaddyConfig,
+		CurrentRelease:        p.CurrentRelease,
+		LastDeployedAt:        p.LastDeployedAt,
+		CreatedAt:             p.CreatedAt,
 	}
 }
 
@@ -155,6 +162,10 @@ func deploymentRecord(row DeploymentSyncRow, include bool) (syncer.ChangeRecord,
 // ExportAll 接受 ctx（context.Context）及 opts（syncer.ExportOpts），返回全部远端实例记录或查询、取消和编码错误。
 // 单次游标读取后释放连接，不在读锁内调用外部模块。
 func (b *DeploymentSyncV1) ExportAll(ctx context.Context, opts syncer.ExportOpts) ([]syncer.ChangeRecord, error) {
+	// 实例变更或删除尚未登记时保留原基线。只检查部署所有者的待办，机器通道故障不影响实例通道。
+	if err := requireDeploymentReceipts(b.st.db); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -162,7 +173,14 @@ func (b *DeploymentSyncV1) ExportAll(ctx context.Context, opts syncer.ExportOpts
 	if err != nil {
 		return nil, err
 	}
-	out := make([]syncer.ChangeRecord, 0, len(rows))
+	envs, err := readEnvironments(b.st.db, "", "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]syncer.ChangeRecord, 0, len(rows)+len(envs))
+	for _, e := range envs {
+		out = append(out, environmentRecord(e))
+	}
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -173,12 +191,20 @@ func (b *DeploymentSyncV1) ExportAll(ctx context.Context, opts syncer.ExportOpts
 		}
 		out = append(out, rec)
 	}
+	// 列举期间可能有新的业务事务提交。尚无登记回执时不能以这批正文建立恢复基线。
+	if err := requireDeploymentReceipts(b.st.db); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
 // ExportEntity 按 ctx（context.Context）、id（string）及 opts（syncer.ExportOpts）返回单条远端实例记录。
 // 不存在或属于本机时返回空结果，其他读取、编码和取消错误原样传递。单行查询无需额外锁。
 func (b *DeploymentSyncV1) ExportEntity(ctx context.Context, id string, opts syncer.ExportOpts) (*syncer.ChangeRecord, error) {
+	// 实例变更或删除尚未登记时保留原基线。只检查部署所有者的待办，机器通道故障不影响实例通道。
+	if err := requireDeploymentReceipts(b.st.db); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -203,6 +229,12 @@ func decodeDeployment(payload json.RawMessage, allow bool) (deploymentSyncPayloa
 	if json.Unmarshal(payload, &p) != nil || strings.TrimSpace(p.ProjectID) == "" || strings.TrimSpace(p.HostID) == "" || IsLocalHostID(p.HostID) {
 		return deploymentSyncPayload{}, errors.New("部署同步数据无效或目标属于本机")
 	}
+	if !validCurrentDigest(p.CurrentRelease, p.CurrentArtifactSHA256) {
+		return deploymentSyncPayload{}, errors.New("部署版本的产物摘要无效")
+	}
+	if p.EnvironmentID != nil && *p.EnvironmentID != "" && !validEnvironmentID(*p.EnvironmentID) {
+		return deploymentSyncPayload{}, errEnvironmentChanged
+	}
 	if !allow || !p.HasSecrets {
 		p.HasSecrets = false
 		p.EnvVars = nil
@@ -219,7 +251,10 @@ func (b *DeploymentSyncV1) ApplyRemote(ctx context.Context, rec syncer.ChangeRec
 	if err := ctx.Err(); err != nil {
 		return syncer.ApplyResult{}, err
 	}
-	if rec.EntityType != "deployment" || strings.TrimSpace(rec.EntityID) == "" {
+	if rec.EntityType == environmentKind {
+		return b.applyEnvironment(ctx, rec, base, opts)
+	}
+	if rec.EntityType != "deployment" || strings.TrimSpace(rec.EntityID) == "" || validEnvironmentID(rec.EntityID) {
 		return syncer.ApplyResult{}, errors.New("无效的部署同步标识")
 	}
 	var p deploymentSyncPayload
@@ -233,11 +268,30 @@ func (b *DeploymentSyncV1) ApplyRemote(ctx context.Context, rec syncer.ChangeRec
 			rec.Payload, rec.Hash = syncer.MarshalAndHash(p)
 		}
 	}
-	return syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
+	finishOperation, windowErr := b.st.BeginDeploymentOperation()
+	if windowErr != nil {
+		// 恢复占用时保留日志位置，持久的目录或文件保护故障应让同步界面报告失败。
+		if errors.Is(windowErr, ErrDeploymentRestoring) {
+			return syncer.ApplyResult{Deferred: true}, nil
+		}
+		return syncer.ApplyResult{}, windowErr
+	}
+	defer finishOperation()
+	// 读取待办、装载本机版本和实际合入共用一个 SQLite 快照。裁决回调只访问当前事务，
+	// 不能在单连接数据库内再次进入仓储公共入口。并发写入使事务失效时由下一轮重新裁决。
+	tx, err := b.st.db.BeginTx(ctx, nil)
+	if err != nil {
+		return syncer.ApplyResult{}, err
+	}
+	defer tx.Rollback()
+	if err = requireDeploymentReceipts(tx); err != nil {
+		return syncer.ApplyResult{Deferred: true}, nil
+	}
+	result, err := syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
 		Module: SyncModProjects, EntityType: "deployment", Rec: rec, Base: base, Opts: opts,
 		// 无参读取同一实例，返回存在性、哈希、安全载荷及名称，查询失败时禁止将其解释为删除。
 		LoadLocal: func() (bool, string, json.RawMessage, string, error) {
-			row, err := b.st.GetDeploymentForSync(rec.EntityID)
+			row, err := b.st.deploymentForSync(tx, rec.EntityID)
 			if errors.Is(err, ErrNotFound) {
 				return false, "", nil, "", nil
 			}
@@ -251,17 +305,33 @@ func (b *DeploymentSyncV1) ApplyRemote(ctx context.Context, rec syncer.ChangeRec
 		RemoteLabel: func() string { return cmp.Or(p.ServiceName, p.InstanceName) },
 		// 无参回调只在内核裁定远端胜出后写入，返回是否成功及写入错误。
 		ApplyRemote: func() (bool, error) {
-			err := b.st.SyncUpsertDeployment(fromDeploymentSyncPayload(rec.EntityID, p), p.HasSecrets)
+			err := b.st.upsertDeployment(tx, fromDeploymentSyncPayload(rec.EntityID, p), p.HasSecrets)
 			return err == nil, err
 		},
 		// 无参删除仅处理远端实例，返回数据库错误，不重新登记墓碑。
-		DeleteLocal: func() error { return b.st.SyncDeleteDeployment(rec.EntityID) },
+		DeleteLocal: func() error { return deleteSyncedDeployment(tx, rec.EntityID) },
 	})
+	if err != nil {
+		return syncer.ApplyResult{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return syncer.ApplyResult{}, err
+	}
+	return result, nil
 }
 
 // ResolveConflict 将用户在 ctx（context.Context）下对 id（string）的决定写回，deleted（bool）指示是否删除。
 // payload（json.RawMessage）按 opts（syncer.ApplyOpts）过滤。返回验证、写入或出站错误，普通同步不经过此入口。
 func (b *DeploymentSyncV1) ResolveConflict(ctx context.Context, id string, deleted bool, payload json.RawMessage, opts syncer.ApplyOpts) error {
+	finishOperation, windowErr := b.st.BeginDeploymentOperation()
+	if windowErr != nil {
+		return windowErr
+	}
+	defer finishOperation()
+	// 实例变更或删除尚未登记时保留原基线。只检查部署所有者的待办，机器通道故障不影响实例通道。
+	if err := requireDeploymentReceipts(b.st.db); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -269,30 +339,55 @@ func (b *DeploymentSyncV1) ResolveConflict(ctx context.Context, id string, delet
 		return errors.New("缺少部署标识")
 	}
 	if deleted {
-		if err := b.st.SyncDeleteDeployment(id); err != nil {
-			return err
-		}
-	} else {
-		p, err := decodeDeployment(payload, opts.IncludeCredentials)
-		if err != nil {
-			return err
-		}
-		if err := b.st.SyncUpsertDeployment(fromDeploymentSyncPayload(id, p), p.HasSecrets); err != nil {
-			return err
-		}
+		return b.st.resolveInstanceDeletion(ctx, id)
 	}
-	return b.st.wb.RecordSyncChange(SyncModProjects, "deployment", id, deleted)
+	p, err := decodeDeployment(payload, opts.IncludeCredentials)
+	if err != nil {
+		return err
+	}
+	// 人工决议属于新的本机编辑。与普通远端合入共用凭据规则，只在此事务额外写入补登时间。
+	tx, err := b.st.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = requireDeploymentReceipts(tx); err != nil {
+		return err
+	}
+	if err = b.st.upsertDeployment(tx, fromDeploymentSyncPayload(id, p), p.HasSecrets); err != nil {
+		return err
+	}
+	at := time.Now().UTC()
+	if err = requireReleaseWrite(tx.Exec("UPDATE deployments SET sync_pending_at=? WHERE id=?", at, id)); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return b.st.registerDeployment(id, at)
 }
 
 // RestoreSnapshot 接收 ctx（context.Context）、recs（[]syncer.ChangeRecord）和 opts（syncer.ApplyOpts）。
 // 在同一个部署事务中恢复整批实例，仅提交成功后返回数量。无效数据、取消或任一写入失败均返回零和错误。
 func (b *DeploymentSyncV1) RestoreSnapshot(ctx context.Context, recs []syncer.ChangeRecord, opts syncer.ApplyOpts) (int, error) {
+	// 兼容调用没有宿主持有的窗口，必须自行独占到部署事务返回，防止覆盖尚未提交回执的发布。
+	window, err := b.st.claimDeploymentWindow(ctx, true)
+	if err != nil {
+		return 0, err
+	}
+	defer window.leave(b.st.db, true)
 	return b.restoreSnapshot(ctx, recs, opts, nil)
 }
 
 // RestoreCheckedV1 接收 ctx（上下文）、recs（来源实例）、opts（本机授权）和 expected（安全副本的实例标识到摘要映射）。
 // 返回已提交数量或错误。未取得保护范围时拒绝执行，已确认本机无实例则允许传入非空指针的空映射。
 func (b *DeploymentSyncV1) RestoreCheckedV1(ctx context.Context, recs []syncer.ChangeRecord, opts syncer.ApplyOpts, expected map[string]string) (int, error) {
+	// 兼容调用没有宿主持有的窗口，必须自行独占到部署事务返回，防止覆盖尚未提交回执的发布。
+	window, err := b.st.claimDeploymentWindow(ctx, true)
+	if err != nil {
+		return 0, err
+	}
+	defer window.leave(b.st.db, true)
 	if expected == nil {
 		return 0, errors.New("缺少部署安全副本的版本")
 	}
@@ -302,26 +397,23 @@ func (b *DeploymentSyncV1) RestoreCheckedV1(ctx context.Context, recs []syncer.C
 // restoreSnapshot 接收 ctx（上下文）、recs（待恢复记录）、opts（授权）及 expected（可选的本机摘要）。
 // 返回提交数量或读取、版本、写入错误。条件恢复在同一事务读取和更新，任何版本漂移或锁冲突均回滚，无自动重试。
 func (b *DeploymentSyncV1) restoreSnapshot(ctx context.Context, recs []syncer.ChangeRecord, opts syncer.ApplyOpts, expected map[string]string) (int, error) {
+	// 实例变更或删除尚未登记时保留原基线。只检查部署所有者的待办，机器通道故障不影响实例通道。
+	if err := requireDeploymentReceipts(b.st.db); err != nil {
+		return 0, err
+	}
 	tx, err := b.st.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	// 在恢复事务内重新读取待办，覆盖外层预检后刚提交的本机编辑。整批共享同一个读写快照。
+	if err = requireDeploymentReceipts(tx); err != nil {
+		return 0, err
+	}
 	if expected != nil {
-		// 不比较运行状态与本机服务。完整摘要包含已有凭据，即使本次未获覆盖权限也不能漏掉并发修改。
-		rows, err := b.st.deploymentRowsForSync(tx)
-		if err != nil {
-			return 0, errors.New("无法复核本机部署保护记录")
-		}
-		changed := errors.New("生成安全副本后部署数据已变化，请重新核对")
-		if len(rows) != len(expected) {
-			return 0, changed
-		}
-		for _, row := range rows {
-			r, err := deploymentRecord(row, true)
-			if err != nil || expected[row.ID] != r.Hash {
-				return 0, changed
-			}
+		// 在实际写事务内重查，不能将获得恢复占用时的预检当作最终提交条件。
+		if err := b.checkDeploymentBaseline(ctx, tx, expected); err != nil {
+			return 0, err
 		}
 	}
 	seen := make(map[string]bool, len(recs))
@@ -329,7 +421,22 @@ func (b *DeploymentSyncV1) restoreSnapshot(ctx context.Context, recs []syncer.Ch
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		if r.EntityType != "deployment" || r.Deleted || strings.TrimSpace(r.EntityID) == "" || seen[r.EntityID] {
+		// 环境和实例在同一恢复事务内写入，安装顺序无关。任何一项校验失败都回滚整组。
+		if r.EntityType == environmentKind {
+			if seen[r.EntityID] {
+				return 0, errEnvironmentChanged
+			}
+			seen[r.EntityID] = true
+			e, err := decodeEnvironment(r)
+			if err != nil {
+				return 0, err
+			}
+			if err = putEnvironment(tx, e, nil); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if r.EntityType != "deployment" || r.Deleted || strings.TrimSpace(r.EntityID) == "" || seen[r.EntityID] || validEnvironmentID(r.EntityID) {
 			return 0, errors.New("部署恢复记录无效或重复")
 		}
 		seen[r.EntityID] = true
@@ -352,6 +459,13 @@ func (b *DeploymentSyncV1) restoreSnapshot(ctx context.Context, recs []syncer.Ch
 func (b *DeploymentSyncV1) RestoreComparisonV1(ctx context.Context, rec syncer.ChangeRecord) (string, string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", false, err
+	}
+	if rec.EntityType == environmentKind {
+		e, err := decodeEnvironment(rec)
+		if err != nil {
+			return "", "", false, err
+		}
+		return e.ProjectID, environmentRecord(e).Hash, false, nil
 	}
 	if rec.EntityType != "deployment" || rec.Deleted {
 		return "", "", false, errors.New("部署恢复记录类型不正确")

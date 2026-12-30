@@ -1,10 +1,5 @@
-// Package deploystore holds the deploy module's records: managed hosts (and their machine-local key
-// path overrides), artifacts, deployments, releases and init scripts.
-//
-// Multi-device sync (AGENTS.md 1.1): hosts, init scripts and host quick-action preferences sync in
-// the "hosts" module through HostsAdapter (sync_adapter.go); remote deployments sync as "deployment"
-// entities of the "projects" module (driven through this store by the projects adapter);
-// host_local_overrides, artifacts, releases and probe/runtime columns are machine-local and excluded.
+// 部署仓储负责机器、部署、产物、发布及初始化脚本。机器和脚本归入 hosts，远端实例保留 projects 身份。
+// 本机路径覆盖、探活和执行流水不进入跨设备同步或按模块备份。
 package deploystore
 
 import (
@@ -18,6 +13,7 @@ import (
 
 	"dashbord/modules/deploy/contract"
 	deploymodel "dashbord/modules/deploy/model"
+	"dashbord/modules/hostkit/dbguard"
 	"dashbord/modules/hostkit/model"
 )
 
@@ -37,23 +33,26 @@ type ManagedKey struct {
 	Passphrase string
 }
 
-// Hooks connect the store to records it does not own. All of them are called with no query
-// open: the flagship database has a single connection.
+// Hooks 是部署拥有的外部端口。调用前须关闭查询，防止在宿主的单连接数据库上等待自己释放连接。
 type Hooks struct {
+	// ConnectorEnabled 按 id（string）返回当前设备的连接器开关。未装配或不可用时按关闭处理。
+	ConnectorEnabled func(id string) bool
 	// ManagedKeyMu 由宿主在同库各入口之间共享。只协调本机绑定与删除，不同步、不写入备份。
 	ManagedKeyMu *sync.Mutex
 	// ManagedKeyExists 按 id（string）核对密钥是否存在，返回存在性或查询错误，不返回私钥。
-	ManagedKeyExists func(id string)(bool,error)
+	ManagedKeyExists func(id string) (bool, error)
 	// DeleteManagedKey 按 id（string）删除已经核对过主机引用的密钥，返回密钥库事务或出站登记错误。
-	DeleteManagedKey func(id string)error
-	// GetProject resolves a deployment's project (modules/projects). Required for deployments.
+	DeleteManagedKey func(id string) error
+	// GetProject 按项目标识读取单项发布配置，返回配置或授权与解析错误。
 	GetProject func(id string) (*Project, error)
 	// ProjectSummary 接受项目标识（string），返回展示字段和查询错误，避免列表加载发布凭据。
 	ProjectSummary func(id string) (*Project, error)
+	// ProjectSummaries 按去重标识列表读取展示字段，返回按标识索引的结果和调用错误。缺项保留实例。
+	ProjectSummaries func(ids []string) (map[string]*Project, error)
 	// ManagedKey resolves a vault key by id; nil or ok=false leaves managed-key hosts without one.
 	ManagedKey func(id string) (key ManagedKey, ok bool)
-	// LocalSudoPassword returns the sudo password stored for this machine (local services settings).
-	LocalSudoPassword func() string
+	// LocalSudo 只供当前设备执行器使用。设置的读取和解密归对应提供者管理，不进入主机记录。
+	LocalSudo model.LocalSudoSource
 	// OnHostDeleted cleans up other modules' records of a deleted host in-process (test fixtures);
 	// hosts normally rely on Publish and contract.EventHostDeleted instead.
 	OnHostDeleted func(hostID string)
@@ -61,18 +60,24 @@ type Hooks struct {
 	Publish func(events.Event)
 }
 
-// Store is the deploy records store over the host kernel store.
+// Store 管理部署数据和当前设备的操作占用。
 type Store struct {
-	wb     *wbstore.Store
-	db     *sql.DB
-	cipher *crypto.Cipher
-	hooks  Hooks
+	// 运行证据仅驻留在当前进程。数据库恢复、换机和重启均不得继承旧设备的在线结论。
+	inspections inspectionCache
+	// 主库位置只供本机操作协调，不写入业务表、同步载荷或恢复副本。
+	writeLocation dbguard.Location
+	wb            *wbstore.Store
+	db            *sql.DB
+	cipher        *crypto.Cipher
+	hooks         Hooks
 }
 
 // NewStore 接收 wb（内核存储）和 hooks（宿主端口），返回部署仓储。装配时不访问数据库，无错误。
 func NewStore(wb *wbstore.Store, hooks Hooks) *Store {
 	// 独立装配没有共享宿主时，同一仓储内仍须保护主机绑定和删除的先后顺序。
-	if hooks.ManagedKeyMu==nil{hooks.ManagedKeyMu=&sync.Mutex{}}
+	if hooks.ManagedKeyMu == nil {
+		hooks.ManagedKeyMu = &sync.Mutex{}
+	}
 	return &Store{wb: wb, db: wb.DB(), cipher: wb.Cipher(), hooks: hooks}
 }
 
@@ -83,15 +88,12 @@ func (s *Store) recordSyncChange(mod, entityType, entityID string, deleted bool)
 	_ = s.wb.RecordSyncChange(mod, entityType, entityID, deleted)
 }
 
+// localHost 无参数，返回仅当前调用可见的虚拟目标，不访问设置，无错误。
 func (s *Store) localHost() *Host {
-	sudo := ""
-	if s.hooks.LocalSudoPassword != nil {
-		sudo = s.hooks.LocalSudoPassword()
-	}
-	return deploymodel.LocalHost(sudo)
+	return deploymodel.LocalHost(s.hooks.LocalSudo)
 }
 
-// LocalHost returns the built-in deploy target for this machine.
+// LocalHost 无参数，返回本机执行目标，不访问数据库或远端，无错误。
 func (s *Store) LocalHost() *Host { return s.localHost() }
 
 func (s *Store) getProject(id string) (*Project, error) {

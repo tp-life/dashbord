@@ -1,6 +1,11 @@
 /** 项目模块的 HTTP 协议及本地展示类型。写操作与只读预览分开，避免旧端忽略用户确认的目标。 */
+import { COMMIT_PAGE } from './graph'
+import { workMatches } from './taskDraftVault'
+import { loadProjectPages, projectSummary, type ProjectPage } from './projectPages'
+import type { TaskType } from './taskTypes'
+import type { BoardColumn, ColumnCommand, ColumnReceipt, Semantic } from './boardColumns'
 import type { TaskPosition } from './taskPosition'
-import type { batchTarget, BatchAction } from './batchTargets'
+import type { batchTarget, BatchAction, BatchOutcome } from './batchTargets'
 import { api } from './runtime'
 import type { ArtifactMapping, DockerConfig, Project } from './runtime'
 
@@ -29,6 +34,7 @@ export interface ProjectLink {
 }
 
 export type HubProject = Project & {
+  ai_policy?: 'review' | 'disabled'
   kind: 'deploy' | 'code'
   repo_remote: string
   github_repo: string
@@ -36,11 +42,18 @@ export type HubProject = Project & {
   git_account_id?: string
   tags: string[]
   note_id: string
+  /** 空值为历史未设置，暂停用 paused: 加原阶段表示。归档标记独立保存。 */
+  stage?: string
   archived: boolean
   pinned?: boolean
   links?: ProjectLink[]
   git?: GitSnapshot
 }
+
+/** 目录展示与批量预览的公开字段。完整配置仅由详情接口和项目写入回执提供。 */
+export type ProjectSummary = Pick<HubProject,
+  'id' | 'name' | 'slug' | 'description' | 'service_type' | 'local_dir' | 'updated_at' | 'kind' |
+  'repo_remote' | 'github_repo' | 'tags' | 'stage' | 'archived' | 'pinned'> & { git?: GitSnapshot }
 
 export interface FileChange {
   path: string
@@ -142,6 +155,9 @@ export interface ProjectNoteTree {
 
 /** 批量预览与执行共用的项目回执，数量仅包含本模块保留的子项。 */
 export interface BatchItemResult {
+  /** 仅快进预览可见，执行时只回传确认摘要。 */
+  pull?: { root: string; to: string; group: string; proof: string }
+  outcome?: BatchOutcome
   tasks: number
   milestones: number
   updated_at: string
@@ -186,7 +202,33 @@ export interface ImportLocalInput {
   kind?: 'deploy' | 'code'
 }
 
+/** 接收 signal（目录取消信号）和 preview（首批只读入口），返回完整摘要数组。分页错误交给页面重试。 */
+function pagedProjects(signal: AbortSignal, preview?: (items: ProjectSummary[]) => void) {
+  /** 接收 after、revision（上页末键和目录代数），返回单页或 HTTP 错误。旧宿主可能忽略投影参数，立即丢弃额外配置。 */
+  async function read(after: string, revision: string) {
+    const query = new URLSearchParams({ view: 'summary' })
+    if (after) {
+      query.set('after', after)
+      query.set('revision', revision)
+    }
+    const page = await api<ProjectPage>('/api/projects-hub/list-page?' + query, { signal, cache: 'no-store', timeoutMs: 8000 })
+    return { ...page, items: page.items.map(projectSummary) }
+  }
+  return loadProjectPages(read, signal, preview)
+}
+
 export const projectsApi = {
+  pagedProjects,
+  /** 接收 id（项目标识）和 signal（可选取消信号），返回独立完整详情，超时、缺失、无权或身份不符时拒绝。 */
+  detail: async (id: string, signal?: AbortSignal) => {
+    const item = await api<HubProject>(`${base(id)}/detail`, { signal, cache: 'no-store', timeoutMs: 8000 })
+    if (!id || item.id !== id) throw new Error('项目标识不一致，请重新打开')
+    return item
+  },
+  /** 接收 name（项目名称）及 operation（表单 UUID），返回新建项目或原回执。冲突、无权和超时将拒绝请求。 */
+  createEmpty: (name: string, operation: string) => api<HubProject>('/api/projects-hub/empty', {
+    method: 'POST', body: JSON.stringify({ name, operation_id: operation }), timeoutMs: 10000,
+  }),
   list: () => api<HubProject[]>('/api/projects-hub'),
   refreshAll: () => api<HubProject[]>('/api/projects-hub/refresh', { method: 'POST' }),
   scan: (root: string, depth = 3, includeNonGit = true) =>
@@ -199,12 +241,40 @@ export const projectsApi = {
     api<{ project: HubProject; existed?: boolean }>('/api/projects-hub/import-local', { method: 'POST', body: JSON.stringify(input) }),
   meta: (id: string, m: ProjectMeta) => api<HubProject>(`${base(id)}/meta`, { method: 'PUT', body: JSON.stringify(m) }),
   /** 将 action（BatchAction）、targets（目标快照数组）和 preview（boolean）提交给宿主，返回回执 Promise，网络或版本错误向上抛出。 */
-  batch: (action: BatchAction, targets: ReturnType<typeof batchTarget>[], preview: boolean) =>
-    api<{ results: BatchItemResult[] }>('/api/projects-hub/batch/v2', { method: 'POST', body: JSON.stringify({ action, targets, preview }) }),
-  noteTree: (id: string) => api<ProjectNoteTree>(`${base(id)}/note-tree`),
+  batch: (action: BatchAction, targets: (ReturnType<typeof batchTarget> & { expected_tasks?: number; expected_milestones?: number; pull_proof?: string })[], preview: boolean) =>
+    api<{ results: BatchItemResult[] }>(action === 'pull_behind' ? '/api/projects-hub/batch/pull' : '/api/projects-hub/batch/v2', { method: 'POST', body: JSON.stringify({ action, targets, preview }), timeoutMs: action === 'pull_behind' ? (preview ? 60000 : 240000) : undefined }),
+  /** 接收 id（项目标识）和 signal（可选取消信号），返回本次授权的目录。权限变化、取消及读取错误由界面处理。 */
+  noteTree: (id: string, signal?: AbortSignal) => api<ProjectNoteTree>(`${base(id)}/note-tree`, { cache: 'no-store', signal }),
   refresh: (id: string) => api<HubProject>(`${base(id)}/refresh`, { method: 'POST' }),
-  status: (id: string) => api<GitStatus>(`${base(id)}/git/status`),
-  log: (id: string, opts: { skip?: number; limit?: number; all?: boolean; ref?: string; q?: string; author?: string; path?: string } = {}) => {
+  /** 接收 id（项目标识）与 signal（单仓取消信号），返回同一次检查的项目和文件，旧端只返回项目，失败抛出请求错误。 */
+  refreshStatus: (id: string, signal: AbortSignal) =>
+    api<{ project: HubProject; status: GitStatus } | HubProject>(`${base(id)}/refresh?include_status=1`, { method: 'POST', signal }),
+  /** 接收 id（string）、signal（可选取消信号）及 share（boolean，首次打开可共享扫描）。
+   * 返回工作区状态 Promise，路径失效或取消时拒绝。旧调用和写后重读默认要求新的扫描。
+   */
+  status: (id: string, signal?: AbortSignal, share = false) =>
+    api<GitStatus>(`${base(id)}/git/status${share ? '?share=1' : ''}`, { signal }),
+  /** 接收 id（项目）、opts（偏移、上一页令牌和筛选条件）与 signal（取消信号）。
+   * 返回按页摘要。旧端只返回数组时继续沿用原分页方式，版本漂移或取消向页面报告。
+   */
+  commitPage: async (id: string, opts: { skip: number; cursor?: string; all: boolean; q: string; author: string; path: string }, signal: AbortSignal) => {
+    const params = new URLSearchParams({ page: '1', skip: String(opts.skip), limit: String(COMMIT_PAGE) })
+    if (opts.all) params.set('all', '1')
+    if (opts.q) params.set('q', opts.q)
+    if (opts.author) params.set('author', opts.author)
+    if (opts.path) params.set('path', opts.path)
+    if (opts.cursor && opts.cursor !== 'legacy') params.set('cursor', opts.cursor)
+    const result = await api<Commit[] | { items: Commit[]; next?: string }>(`${base(id)}/git/log?${params}`, {
+      signal, cache: 'no-store', timeoutMs: 22000,
+    })
+    if (Array.isArray(result)) {
+      if (opts.cursor && opts.cursor !== 'legacy') throw Object.assign(new Error('历史接口已变化，请从头刷新'), { status: 409 })
+      return { items: result, next: result.length === COMMIT_PAGE ? 'legacy' : undefined }
+    }
+    return result
+  },
+  /** 接收 id（项目标识）、opts（分页及过滤）和可选 signal，返回提交页，取消、超时和查询错误由当前视图处理。 */
+  log: (id: string, opts: { skip?: number; limit?: number; all?: boolean; ref?: string; q?: string; author?: string; path?: string } = {}, signal?: AbortSignal) => {
     const q = new URLSearchParams()
     if (opts.skip) q.set('skip', String(opts.skip))
     if (opts.limit) q.set('limit', String(opts.limit))
@@ -213,46 +283,70 @@ export const projectsApi = {
     if (opts.q) q.set('q', opts.q)
     if (opts.author) q.set('author', opts.author)
     if (opts.path) q.set('path', opts.path)
-    return api<Commit[]>(`${base(id)}/git/log?${q}`)
+    return api<Commit[]>(`${base(id)}/git/log?${q}`, { signal, timeoutMs: 20000 })
   },
-  commit: (id: string, sha: string) => api<CommitDetail>(`${base(id)}/git/commits/${sha}`),
+  /** 接收 id（项目）、sha（提交）和可选取消信号，返回单个提交详情，无法读取或超时则拒绝。 */
+  commit: (id: string, sha: string, signal?: AbortSignal) =>
+    api<CommitDetail>(`${base(id)}/git/commits/${encodeURIComponent(sha)}`, { signal, timeoutMs: 20000 }),
   workDiff: (id: string, path: string, staged: boolean) =>
     api<FileDiff>(`${base(id)}/git/diff?${new URLSearchParams({ path, staged: staged ? '1' : '0' })}`),
-  refs: (id: string) => api<GitRef[]>(`${base(id)}/git/refs`),
-  remote: (id: string, op: RemoteOp) =>
-    api<{ ok: boolean; output: string; error?: string; project: HubProject }>(`${base(id)}/git/${op}`, { method: 'POST' }),
+  /** 接收 id（项目标识）与 signal（可选取消信号），返回本机引用，卸载或查询失败时拒绝。 */
+  refs: (id: string, signal?: AbortSignal) => api<GitRef[]>(`${base(id)}/git/refs`, { signal }),
+  /** 按项目 id 和远端操作 op 异步返回回执。localCI 为本次推送的运行号，检查失败不降级到普通推送。 */
+  remote: (id: string, op: RemoteOp, localCI?: string) =>
+    api<{ ok: boolean; output: string; error?: string; project: HubProject }>(`${base(id)}/git/${op}`, { method: 'POST', body: localCI ? JSON.stringify({ local_ci: localCI }) : undefined }),
   readme: (id: string, refresh = false) =>
     api<ProjectReadme>(`${base(id)}/readme${refresh ? '?refresh=1' : ''}`),
   readmeAssetUrl: (id: string, relPath: string) =>
     `${base(id)}/readme/asset?${new URLSearchParams({ path: relPath })}`,
 }
 
+/** 仅在当前机器查看，序号可能重排，恢复时须同时提交完整对象号。 */
 export interface StashEntry {
+  oid: string
+  base: string
   ref: string
   message: string
   at: string
 }
 
+/** 储藏操作请求中，恢复目标、是否恢复索引和动作均受同一次预览约束。 */
+export type StashSelection = {
+  action: 'apply' | 'pop' | 'branch' | 'drop'
+  ref: string; oid: string; restore_index: boolean; branch: string
+}
+export type StashPreview = { entry: StashEntry; branch: string; head: string; summary: string; token: string }
+
+/** 本机恢复原件包含工作树私有路径，禁止随项目元数据、任务草稿或备份发送。 */
+export type GitRecovery = { path: string; original: string; at: string; source?: 'index' | 'worktree' }
 export const gitOpsApi = {
   stage: (id: string, body: { paths?: string[]; all?: boolean }) =>
     api<{ status: GitStatus; project: HubProject }>(`${base(id)}/git/stage`, { method: 'POST', body: JSON.stringify(body) }),
   unstage: (id: string, body: { paths?: string[]; all?: boolean }) =>
     api<{ status: GitStatus; project: HubProject }>(`${base(id)}/git/unstage`, { method: 'POST', body: JSON.stringify(body) }),
-  discard: (id: string, path: string, untracked = false) =>
-    api<{ status: GitStatus; project: HubProject }>(`${base(id)}/git/discard`, { method: 'POST', body: JSON.stringify({ path, untracked }) }),
-  commit: (id: string, message: string, amend = false) =>
-    api<{ ok: boolean; output: string; status: GitStatus; project: HubProject }>(`${base(id)}/git/commit`, {
-      method: 'POST',
-      body: JSON.stringify({ message, amend }),
-    }),
-  stashes: (id: string) => api<{ stashes: StashEntry[] }>(`${base(id)}/git/stashes`).then((r) => r.stashes),
-  stash: (id: string, body: { action: 'push' | 'pop' | 'apply' | 'drop'; ref?: string; message?: string; include_untracked?: boolean }) =>
-    api<{ ok: boolean; output: string; status?: GitStatus; stashes: StashEntry[]; project: HubProject }>(`${base(id)}/git/stash`, {
+  /** 以项目、相对路径和预期分类读取丢弃范围，返回本次确认依据。状态漂移时拒绝。 */
+  discardPreview: (id: string, path: string, untracked: boolean) =>
+    api<{ token: string; size: number; missing: boolean; untracked: boolean }>(`${base(id)}/git/discard/preview`,
+      { method: 'POST', body: JSON.stringify({ path, untracked }) }),
+  /** 以项目、路径、分类和预览摘要执行丢弃，返回刷新结果与本机恢复位置，目录或文件变化时拒绝。 */
+  discard: (id: string, path: string, untracked: boolean, token: string) =>
+    api<{ status?: GitStatus | null; project: HubProject; recovery?: GitRecovery | null }>(`${base(id)}/git/discard`,
+      { method: 'POST', body: JSON.stringify({ path, untracked, token }) }),
+  /** 以项目键读取本工作树的恢复指引，返回原件路径列表。权限或目录异常由调用方显示。 */
+  recoveries: (id: string) => api<{ files: GitRecovery[] }>(`${base(id)}/git/recoveries`, { cache: 'no-store' }),
+  /** 接收项目键，返回最新本机储藏列表，Git 读取失败时拒绝。 */
+  stashes: (id: string) => api<{ stashes: StashEntry[] }>(`${base(id)}/git/stashes`, { cache: 'no-store' }).then((r) => r.stashes),
+  /** 接收项目键与操作选择，返回本次来源、目标、统计和版本，目标或对象不可用时拒绝。 */
+  stashPreview: (id: string, body: StashSelection) =>
+    api<StashPreview>(`${base(id)}/git/stash/preview`, { method: 'POST', body: JSON.stringify(body) }),
+  /** 接收项目键和保存参数或已批准选择，返回执行后的仓库状态。失败时需重新核对实际结果。 */
+  stash: (id: string, body: { action: 'push'; message: string; include_untracked: boolean } | (StashSelection & { token: string })) =>
+    api<{ ok: boolean; output: string; status?: GitStatus | null; stashes: StashEntry[] | null; project: HubProject }>(`${base(id)}/git/stash`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   branch: (id: string, body: { action: 'switch' | 'create' | 'delete'; name: string; base?: string; auto_stash?: boolean }) =>
-    api<{ ok: boolean; output: string; stashed?: boolean; status?: GitStatus; refs: GitRef[]; project: HubProject }>(`${base(id)}/git/branch`, {
+    api<{ ok: boolean; output: string; stashed?: boolean; saved?: StashEntry | null; status?: GitStatus; refs: GitRef[]; project: HubProject }>(`${base(id)}/git/branch`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -272,10 +366,11 @@ export const projectAiApi = {
   summaryUrl: (id: string) => `${base(id)}/ai/summary`,
   /** 接收项目 ID，返回拆解接口路径，编码标识后使用，无网络请求。 */
   decomposeUrl: (id: string) => `${base(id)}/ai/decompose-plan`,
-  /** 接收项目、需求、里程碑和一次性授权（均为字符串），返回候选任务，授权失效或网络失败时拒绝。 */
-  decomposePlan: (id: string, prompt: string, milestone_id: string, confirmation: string) =>
+  /** 接收项目、需求、里程碑和一次性授权（均为字符串）以及可选停止信号，返回候选任务，取消、授权失效或网络失败时拒绝。 */
+  decomposePlan: (id: string, prompt: string, milestone_id: string, confirmation: string, signal?: AbortSignal) =>
     api<{ tasks: DecomposedTask[] }>(`${base(id)}/ai/decompose-plan`, {
       method: 'POST',
+      signal,
       body: JSON.stringify({ prompt, milestone_id, confirmation }),
     }),
 }
@@ -306,6 +401,7 @@ export function relTime(iso?: string): string {
 export type TaskStatus = 'todo' | 'doing' | 'done'
 
 export interface Milestone {
+  weight?: number
   id: string
   project_id: string
   title: string
@@ -326,7 +422,40 @@ export interface TaskCommit {
   closes: boolean
 }
 
+/** 检查项按稳定标识保存，版本由服务端维护。移除历史不作为普通表单内容发送。 */
+export type TaskCheck = { text?: string; position?: number; done?: boolean; revision?: number; deleted?: boolean }
+/** 编辑时提交当前可见选择，不允许客户端自行写入关系版本或越过历史。 */
+export type DependencyEdit = { task_ids: string[]; blocked: boolean; waiting: boolean; override_reason?: string }
+export type DependencyGate = { unknown?: boolean; pending?: string[]; blocked?: boolean; waiting?: boolean }
+export type TaskWork = Pick<DependencyGate, 'blocked' | 'waiting'> & {
+  /** 平台来源由服务端核实，普通表单只能编辑本地标签集合。 */
+  issue?: { key: string; number: number; url: string }
+  issue_labels?: string[]
+  plan_span?: { start: string; end: string }
+  previous_numbers?: number[]
+  deliveries?: Record<string, { intent: 'fixes' | 'closes'; branch: string }>
+  development?: Record<string, { version: number; value?: string }>
+  source_todo?: string
+  timing?: { minutes?: number; earliest?: string }
+  iteration_id?: string
+  dependencies?: Record<string, number>
+  dependency_overrides?: Record<string, DependencyGate & { at: string; from?: Semantic; to: Semantic; reason: string }>
+  parent_task_id?: string; estimate?: number; acceptance?: string; checklist?: Record<string, TaskCheck> }
+export type Unfinished = { kind: 'task' | 'check'; id: string; text: string; version?: string }
+
 export interface Task {
+  end_reason?: 'cancelled'
+  iteration_label?: string
+  gate?: DependencyGate
+  schedulable?: boolean
+  column_id?: string
+  return_column_id?: string
+  return_semantic?: Semantic
+  /** 仅在完整项目看板中解析父任务标题，供过滤后的卡片展示，表单不回传此字段。 */
+  parent_label?: string
+  parent_unavailable?: boolean
+  work?: TaskWork
+  task_type?: TaskType
   id: string
   project_id: string
   milestone_id: string
@@ -346,8 +475,24 @@ export interface Task {
   done_at?: string | null
 }
 
-export type TaskInput = Pick<Task, 'title' | 'description' | 'status' | 'priority' | 'milestone_id' | 'all_day' | 'remind_minutes'> & { due_at: string | null }
-export type MilestoneInput = Pick<Milestone, 'title' | 'description' | 'done' | 'remind_minutes'> & { due_at: string | null }
+/** 需求只向服务端提交勾选集合，关联版本由项目仓储维护。 */
+/** 日期按项目日历传输，结束决议只保存任务与后继标识。 */
+export type IterationInput = { title: string; cadence: 'week' | 'fortnight' | 'month' | 'custom'; start: string; end: string }
+export type IterationResult = { next_id?: string; decisions: Record<string, 'next' | 'backlog' | 'keep'> }
+export type Iteration = IterationInput & { id: string; project_id: string; updated_at: string; ending?: IterationResult }
+export type ClosePreview = {
+  open: Pick<Task, 'id' | 'title' | 'number' | 'updated_at'>[]
+  targets: Iteration[]
+  generated?: Iteration
+  token: string
+  closed: boolean
+}
+export type RequirementText = { title: string; background: string; proposal: string; criteria: string; conclusion: string }
+export type RequirementInput = RequirementText & { task_ids: string[] }
+export type Requirement = RequirementText & { id: string; project_id: string; updated_at: string; task_links: Record<string, number> }
+
+export type TaskInput = Pick<Task, 'end_reason' | 'work' | 'task_type' | 'title' | 'description' | 'status' | 'priority' | 'milestone_id' | 'all_day' | 'remind_minutes'> & { due_at: string | null; iteration_id?: string; development_edit?: string[]; dependency_edit?: DependencyEdit; confirm_unfinished?: Unfinished[] }
+export type MilestoneInput = Pick<Milestone, 'weight' | 'title' | 'description' | 'done' | 'remind_minutes'> & { due_at: string | null }
 
 export const STATUS_LABEL: Record<TaskStatus, string> = { todo: '待办', doing: '进行中', done: '完成' }
 export const PRIORITY_LABEL = ['无', '低', '中', '高']
@@ -372,7 +517,7 @@ export interface DevelopmentSummary {
 
 /** 仅回收站可见的摘要。批次与版本原样传回，防止旧页面恢复了下一次回收。 */
 export interface RecycledPlanItem {
-  kind: 'task' | 'milestone'
+  kind: 'task' | 'milestone' | 'requirement' | 'iteration'
   id: string
   title: string
   number?: number
@@ -380,7 +525,57 @@ export interface RecycledPlanItem {
   lifecycle: { batch: string; revision: number; recycled_at: string; expires_at: string }
 }
 
+/** 仅供概览定位的标题与当前设备计数。引用消失时保留项目，服务不可用时不能显示零运行。 */
+export interface ResumeSummary {
+  project_id: string
+  ref?: string
+  title?: string
+  number?: number
+  done: boolean
+  services: { total: number; running: number; unknown: number; building: number } | null
+}
+
+/** 接收 saved（宿主返回的任务）和 input（用户提交的值），返回可确认的任务。
+ * 旧服务可能忽略新字段。分类未保存时提示先核对，保留表单与原操作号，避免创建入口误报成功后再重复创建。 */
+function acceptedTask(saved: Task, input: TaskInput): Task {
+  if (input.iteration_id !== undefined && input.iteration_id !== (saved.work?.iteration_id ?? '')) throw new Error('宿主未确认迭代归属，请核对已保存的任务')
+  if (!workMatches(input.work, saved.work, input.dependency_edit, input.development_edit)) throw new Error('宿主未确认任务明细，请核对已保存版本')
+  if (input.task_type && (saved.task_type ?? 'general') !== input.task_type) {
+    throw new Error('宿主未确认任务类型，请先核对已保存的任务和宿主版本')
+  }
+  return saved
+}
+
 export const planApi = {
+  /** 接收项目 ID 和列命令，返回预览或确认结果，版本不一致时由调用者保留表单并提示。 */
+  columns: (project: string, input: ColumnCommand) =>
+    api<ColumnReceipt>(base(project) + '/plan/columns', { method: 'POST', body: JSON.stringify(input) }),
+  /** 接收项目 ID 与取消信号，返回可见迭代。网络错误交由表单保留原归属。 */
+  iterations: (project: string, signal: AbortSignal) => api<Iteration[]>(base(project) + '/iterations', { signal }),
+  /** 接收项目、输入、稳定操作号与可选原记录，返回规范日期，拒绝过期版本。 */
+  saveIteration: (project: string, input: IterationInput, operation: string, original?: Iteration) =>
+    api<Iteration>(base(project) + '/iterations', { method: 'POST', body: JSON.stringify({
+      ...input, id: original?.id, expected_updated_at: original?.updated_at, operation_id: operation,
+    }) }),
+  /** 接收原迭代及可选确认摘要和决定，返回预览或关闭结果。清单变化时禁止自动重试。 */
+  closeIteration: (item: Iteration, confirm?: string, result?: IterationResult, signal?: AbortSignal) =>
+    api<ClosePreview>(base(item.project_id) + '/iterations/' + encodeURIComponent(item.id) + '/close', {
+      method: 'POST', signal, body: JSON.stringify({ expected_updated_at: item.updated_at, confirm, result }),
+    }),
+  /** 接收原迭代，返回回收回执，项目或版本不符时拒绝。 */
+  recycleIteration: (item: Iteration) => recyclePlanItem('iterations', item),
+  /** 接收项目、表单、操作号和可选原需求，返回已保存的需求。版本冲突保留在编辑器中处理。 */
+  saveRequirement: (project: string, input: RequirementInput, operation: string, original?: Requirement) =>
+    api<Requirement>(base(project) + '/requirements', { method: 'POST', body: JSON.stringify({
+      ...input, operation_id: operation, id: original?.id, expected_updated_at: original?.updated_at,
+    }) }),
+  /** 接收原需求，返回回收回执。拒绝以最新版本代替用户看到的版本。 */
+  recycleRequirement: (original: Requirement) => recyclePlanItem('requirements', original),
+  /** 接收 project（稳定标识）、ref（可选计划项）及 signal（取消信号），返回已核对位置。过期或无权拒绝请求。 */
+  resume: (project: string, ref: string | undefined, signal: AbortSignal) =>
+    api<ResumeSummary>('/api/projects-hub/development/resume', {
+      method: 'POST', body: JSON.stringify({ project_id: project, ref }), cache: 'no-store', signal, timeoutMs: 5000,
+    }),
   /** 按项目、取消信号和可选分页末项查询，返回一页摘要。无效游标或取消会拒绝 Promise。 */
   recycled: (project: string, signal: AbortSignal, after?: RecycledPlanItem) => {
     const cursor = after ? '?' + new URLSearchParams({ before: after.lifecycle.recycled_at, kind: after.kind, id: after.id }) : ''
@@ -400,28 +595,34 @@ export const planApi = {
     }),
   /** 接收取消信号，返回本次计划摘要的 Promise，取消或请求失败时拒绝，调用方保留已有内容。 */
   development: (signal: AbortSignal) => api<DevelopmentSummary>('/api/projects-hub/development', { signal }),
-  get: (id: string) => api<{ milestones: Milestone[]; tasks: Task[] }>(`${base(id)}/plan`),
-  allTasks: (opts: { status?: 'open' | 'done' | 'all'; project_id?: string; priority?: number; overdue?: boolean; q?: string } = {}) => {
+  /** 接收项目 ID 和可选取消信号，返回项目计划，网络、撤权和取消错误交由当前视图处理。 */
+  get: (id: string, signal?: AbortSignal) => api<{ milestones: Milestone[]; tasks: Task[]; iterations?: Iteration[]; requirements?: Requirement[]; columns?: BoardColumn[] }>(`${base(id)}/plan`, { signal }),
+  /** 接收任务筛选和可选取消信号，返回跨项目任务，旧筛选取消时拒绝该读取。 */
+  allTasks: (opts: { include_archived?: boolean; schedulable_only?: boolean; task_type?: TaskType; status?: 'open' | 'done' | 'all'; project_id?: string; priority?: number; overdue?: boolean; q?: string } = {}, signal?: AbortSignal) => {
     const p = new URLSearchParams()
+    if (opts.include_archived) p.set('include_archived', '1')
+    if (opts.schedulable_only) p.set('schedulable_only', '1')
+    if (opts.task_type) p.set('task_type', opts.task_type)
     if (opts.status) p.set('status', opts.status)
     if (opts.project_id) p.set('project_id', opts.project_id)
     if (opts.priority !== undefined && opts.priority >= 0) p.set('priority', String(opts.priority))
     if (opts.overdue) p.set('overdue', '1')
     if (opts.q) p.set('q', opts.q)
-    return api<{ tasks: AggregatedTask[] }>(`/api/projects-hub/tasks?${p}`).then((r) => r.tasks)
+    return api<{ tasks: AggregatedTask[] }>(`/api/projects-hub/tasks?${p}`, { signal }).then((r) => r.tasks)
   },
-  allMilestones: (opts: { include_done?: boolean; project_id?: string } = {}) => {
+  /** 接收里程碑范围和可选取消信号，返回跨项目里程碑，与同批任务一起刷新或取消。 */
+  allMilestones: (opts: { include_done?: boolean; project_id?: string } = {}, signal?: AbortSignal) => {
     const p = new URLSearchParams()
     if (opts.include_done) p.set('include_done', '1')
     if (opts.project_id) p.set('project_id', opts.project_id)
-    return api<{ milestones: AggregatedMilestone[] }>(`/api/projects-hub/milestones?${p}`).then((r) => r.milestones)
+    return api<{ milestones: AggregatedMilestone[] }>(`/api/projects-hub/milestones?${p}`, { signal }).then((r) => r.milestones)
   },
-  /** 根据 id（项目 ID）、t（TaskInput）和可选 operation（UUID）创建任务。返回任务 Promise，操作冲突向上传递。 */
-  createTask: (id: string, t: TaskInput, operation?: string) =>
-    api<Task>(`${base(id)}/tasks`, { method: 'POST', body: JSON.stringify({ ...t, operation_id: operation }) }),
+  /** 根据 id（项目 ID）、t（TaskInput）和可选 operation（UUID）、requirement（来源需求标识）创建任务。返回任务 Promise，操作冲突向上传递。 */
+  createTask: (id: string, t: TaskInput, operation?: string, requirement?: string) =>
+    api<Task>(base(id) + (requirement ? '/requirements/' + encodeURIComponent(requirement) : '') + '/tasks', { method: 'POST', body: JSON.stringify({ ...t, operation_id: operation }) }).then(saved => acceptedTask(saved, t)),
   /** 按 tid（任务 ID）、t（TaskInput）及可选 original（Task）更新。返回任务 Promise，过期编辑返回冲突。 */
   updateTask: (tid: string, t: TaskInput, original?: Task) =>
-    api<Task>(`/api/projects-hub/tasks/${tid}`, { method: 'PUT', body: JSON.stringify({ ...t, project_id: original?.project_id, expected_updated_at: original?.updated_at }) }),
+    api<Task>(`/api/projects-hub/tasks/${tid}`, { method: 'PUT', body: JSON.stringify({ ...t, project_id: original?.project_id, expected_updated_at: original?.updated_at }) }).then(saved => acceptedTask(saved, t)),
   /** 接收用户看到的 task（任务），返回回收回执 Promise，缺版本或并发变更时抛出请求错误。 */
   recycleTask: (task: Task) => recyclePlanItem('tasks', task),
   /** 向 id（项目标识）提交 position（TaskPosition）。返回实际变更数的 Promise，版本或列冲突向上传递。 */
@@ -445,15 +646,17 @@ export const planApi = {
  * kind 指定任务或里程碑，item 是用户确认的原记录。返回带同步提示的回收回执，失败时透传接口错误。
  * 使用独立路径使旧服务端不能忽略版本执行删除，保留原始时间字符串以免毫秒转换丢失精度。
  */
-function recyclePlanItem(kind: 'tasks' | 'milestones', item: Task | Milestone) {
+function recyclePlanItem(kind: 'tasks' | 'milestones' | 'requirements' | 'iterations', item: Task | Milestone | Requirement | Iteration) {
   const params = new URLSearchParams({ project_id: item.project_id, expected_updated_at: item.updated_at })
   return api<{ ok: true; sync_pending?: boolean; warning?: string }>(
     `/api/projects-hub/${kind}/${encodeURIComponent(item.id)}/recycle?${params}`, { method: 'POST' },
   )
 }
 
+/** 接收 t（当前版本的任务），返回可提交的字段副本。旧版本未提供分类时保留缺省，无异常。 */
 export function taskInput(t: Task): TaskInput {
   return {
+    task_type: t.task_type,
     title: t.title,
     description: t.description,
     status: t.status,
@@ -528,7 +731,11 @@ export interface LocalCI {
   account_name?: string
 }
 
+/** 运行版本绑定账号、仓库、完整提交、尝试和更新时间。旧端无版本时只允许浏览。 */
 export interface WorkflowRun {
+  /** 任务反查使用服务端十进制对象编号。旧服务端缺少该字段时只按可核对的手工页面查找。 */
+  task_object_id?: string
+  revision?: string
   id: number
   name: string
   display_title: string
@@ -556,7 +763,18 @@ export interface JobStep {
   completed_at?: string | null
 }
 
+/** 平台保管的构建产物摘要，不包含签名下载地址。 */
+export type CIArtifact = { name: string; size_in_bytes: number; expired: boolean; expires_at?: string; digest?: string; job?: string }
+export type CIAction = 'rerun' | 'rerun-failed' | 'cancel'
+export type CISelection = { sha: string; target: string }
+export type CIRunPage = {
+  runs: WorkflowRun[]; total: number; task_keys?: Record<string, string>; provider?: string
+  ci_unavailable?: boolean; ci_reason?: string; source?: string; checked_at?: string
+}
+export type CIApproval = { approval: string; repository: string; account: string; sha: string; branch: string; attempt: number; run_id: number }
+
 export interface Job {
+  artifacts?: CIArtifact[]
   id: number
   name: string
   status: string
@@ -568,7 +786,7 @@ export interface Job {
 }
 
 export interface CommitCI {
-  state: 'running' | 'success' | 'failure' | 'cancelled'
+  state: 'unknown' | 'running' | 'success' | 'failure' | 'cancelled'
   url: string
   runs: number
 }
@@ -592,17 +810,36 @@ export const ciApi = {
   saveWorkflowFile: (id: string, file: string, content: string) =>
     api<{ ok: boolean; workflow: LocalWorkflow }>(`${base(id)}/ci/local/${encodeURIComponent(file)}`, { method: 'PUT', body: JSON.stringify({ content }) }),
   workflows: (id: string) => api<{ workflows: Workflow[]; unpushed: LocalWorkflow[] }>(`${base(id)}/ci/workflows`),
-  runs: (id: string, opts: { branch?: string; workflow?: number; page?: number } = {}) => {
+  /** 按 id（项目）、opts（分支、工作流、页码和任务身份请求）和可选中止信号读取运行记录，返回结果页或平台、权限和取消错误。 */
+  runs: (id: string, opts: { branch?: string; workflow?: number; page?: number; task_refs?: boolean; selection?: CISelection } = {}, signal?: AbortSignal) => {
     const q = new URLSearchParams()
+    if (opts.task_refs) q.set('task_refs', '1')
+    if (opts.selection) {
+      q.set('sha', opts.selection.sha)
+      q.set('target', opts.selection.target)
+    }
     if (opts.branch) q.set('branch', opts.branch)
     if (opts.workflow) q.set('workflow', String(opts.workflow))
     if (opts.page && opts.page > 1) q.set('page', String(opts.page))
-    return api<{ runs: WorkflowRun[]; total: number; provider?: string; ci_unavailable?: boolean; ci_reason?: string }>(`${base(id)}/ci/runs?${q}`)
+    return api<CIRunPage>(`${base(id)}/ci/runs?${q}`, { signal })
   },
-  commits: (id: string) => api<Record<string, CommitCI>>(`${base(id)}/ci/commits`),
-  jobs: (id: string, runId: number) => api<Job[]>(`${base(id)}/ci/runs/${runId}/jobs`),
-  log: (id: string, jobId: number) => api<{ log: string; truncated: boolean }>(`${base(id)}/ci/jobs/${jobId}/log`),
-  action: (id: string, runId: number, action: 'rerun' | 'rerun-failed' | 'cancel') => api(`${base(id)}/ci/runs/${runId}/${action}`, { method: 'POST' }),
+  /** 接收 id（项目）和可选取消信号，返回按提交索引的运行状态，平台超时不阻塞本机历史。 */
+  commits: (id: string, signal?: AbortSignal) => api<Record<string, CommitCI>>(`${base(id)}/ci/commits`, { signal, timeoutMs: 8000 }),
+  /** 接收项目标识、运行编号、来源及可选中止信号，返回作业列表 Promise。绑定失效或平台不可用时拒绝。 */
+  jobs: (id: string, runId: number, source: string, signal?: AbortSignal) =>
+    api<Job[]>(`${base(id)}/ci/runs/${runId}/jobs?source=${encodeURIComponent(source)}`, { signal }),
+  /** 接收项目标识、运行编号、来源和中止信号，返回 GitHub 产物摘要 Promise。无权限或不支持时拒绝。 */
+  artifacts: (id: string, runId: number, source: string, signal: AbortSignal) =>
+    api<{ total_count: number; artifacts: CIArtifact[] }>(`${base(id)}/ci/runs/${runId}/artifacts?source=${encodeURIComponent(source)}`, { signal }),
+  /** 接收项目标识、作业编号、列表来源和中止信号，返回脱敏日志 Promise。失败不回显上游正文。 */
+  log: (id: string, jobId: number, source: string, signal: AbortSignal) =>
+    api<{ log: string; truncated: boolean; revision?: string }>(`${base(id)}/ci/jobs/${jobId}/log?source=${encodeURIComponent(source)}`, { signal, cache: 'no-store', timeoutMs: 30000 }),
+  /** 接收项目、选定快照、来源和操作，返回短期确认 Promise。运行已更新时拒绝。 */
+  preview: (id: string, run: WorkflowRun, source: string, action: CIAction) =>
+    api<CIApproval>(`${base(id)}/ci/runs/${run.id}/actions/preview`, { method: 'POST', body: JSON.stringify({ action, source, revision: run.revision }) }),
+  /** 接收与预览相同的项目、快照、来源、操作及一次性批准，返回受理结果 Promise。结果不明时不重发。 */
+  action: (id: string, run: WorkflowRun, source: string, action: CIAction, approval: string) =>
+    api<{ accepted: boolean }>(`${base(id)}/ci/runs/${run.id}/actions/confirm`, { method: 'POST', body: JSON.stringify({ action, source, revision: run.revision, approval }) }),
   dispatch: (id: string, workflow: string, ref: string, inputs: Record<string, string>) =>
     api(`${base(id)}/ci/dispatch`, { method: 'POST', body: JSON.stringify({ workflow, ref, inputs }) }),
   templates: (id: string) => api<{ templates: WorkflowTemplate[]; local: LocalWorkflow[] }>(`${base(id)}/ci/templates`),
@@ -611,23 +848,24 @@ export const ciApi = {
 }
 
 /** Display state of a run: running | success | failure | cancelled | skipped. */
-export function runState(r: { status: string; conclusion: string | null }): 'running' | 'success' | 'failure' | 'cancelled' | 'skipped' {
-  if (r.status !== 'completed') return 'running'
+/** 接收平台阶段与结论，返回界面状态。缺失或不认识的结论保持未知，无异常。 */
+export function runState(r: { status: string; conclusion: string | null }): 'running' | 'success' | 'failure' | 'cancelled' | 'skipped' | 'unknown' {
+  if (r.status !== 'completed') return ['queued', 'pending', 'in_progress', 'waiting', 'requested'].includes(r.status) ? 'running' : 'unknown'
   switch (r.conclusion) {
-    case 'success':
-      return 'success'
-    case 'cancelled':
-      return 'cancelled'
+    case 'success': return 'success'
+    case 'cancelled': return 'cancelled'
     case 'skipped':
-    case 'neutral':
-      return 'skipped'
-    default:
-      return 'failure'
+    case 'neutral': return 'skipped'
+    case 'failure':
+    case 'timed_out':
+    case 'startup_failure': return 'failure'
+    default: return 'unknown'
   }
 }
 
+/** 接收可选的起止时间，返回耗时，结束为空时计算至今。缺少真实开始时间或时间倒置时返回空串。 */
 export function fmtDuration(fromIso?: string | null, toIso?: string | null): string {
-  if (!fromIso) return ''
+  if (!fromIso || fromIso.startsWith('0001-')) return ''
   const a = new Date(fromIso).getTime()
   const b = toIso ? new Date(toIso).getTime() : Date.now()
   if (!a || !b || b < a) return ''
@@ -674,7 +912,16 @@ export interface CustomScript {
   env?: ScriptEnvVar[]
 }
 
+/** 本机运行记录。只有从工作树面板确认的命令带有实际根目录和可选端口。 */
 export interface ScriptRun {
+  local_ci?: 'manual' | 'commit' | 'amend' | 'push'
+  workflow?: boolean
+  workflow_owner?: string
+  timed_out?: boolean
+  matches?: number
+  match_truncated?: boolean
+  worktree?: string
+  port?: number
   id: string
   project_id: string
   script_id: string
@@ -687,10 +934,89 @@ export interface ScriptRun {
   finished_at?: string
 }
 
+/** 便携运行配置只引用变量名。实际路径、变量内容和执行票据均不进入定义。 */
+export interface RunProfile {
+  name: string
+  kind: 'task' | 'service'
+  program: string
+  args?: string[]
+  dir: string
+  env?: string[]
+  refs?: Record<string, string>
+  port?: number
+  files?: string[]
+  timeout?: number
+  success?: number[]
+  pattern?: string
+}
+
+/** 同一业务身份的所有历史。当前分支多于一个时，先合并或移除，再申请运行。 */
+export interface ProfileGroup {
+  id: string
+  heads: string[]
+  versions: { id: string; definition: RunProfile | null }[]
+}
+
+/** 审核界面只使用执行设备回读的实际定义，用户提交的草稿没有执行权限。 */
+export interface ProfilePreview {
+  token: string
+  version: string
+  root: string
+  dir: string
+  executable: string
+  sources: Record<string, string>
+  variables?: ProfileVariable[]
+  branch?: string
+  head?: string
+  port?: number
+  differences?: string[]
+  definition: RunProfile
+}
+
+/** 遮蔽的单个变量。空字符串是已设置的值，未设置时须补齐才能发起执行。 */
+export interface ProfileVariable {
+  fixed?: boolean
+  key: string
+  source: string
+  present: boolean
+  empty: boolean
+  device: boolean
+  tree: boolean
+  overridden?: string[]
+}
+
+/** 本机目录只能选择服务端列出的工作树。比较基线使过期编辑窗口不能覆盖另一窗口的输入。 */
+export interface ProfileTree { path: string; branch: string; head: string }
+export interface ProfileInputsView {
+  location: { tree: ProfileTree; choices: ProfileTree[]; port: number }
+  variables: ProfileVariable[]
+  base: string
+  unused: Partial<Record<'device' | 'tree', string[]>>
+}
+
+/** 本次执行的临时值只保存在弹窗内存中，预览和确认原样传递，不加入持久缓存。 */
+export interface ProfileRuntime { root: string; base: string; temporary: Record<string, string> }
+
+/** 修改项用 null 删除本机覆盖并恢复继承。未传递的键保持原状。 */
+export type ProfileInputPatch = Partial<Record<'device' | 'tree', Record<string, string | null>>>
+
 export const scriptsApi = {
+  /** 按项目、配置、版本与目标根目录读取本机来源，传入基线及补丁才保存。返回最新遮蔽状态，冲突拒绝。 */
+  profileInputs: (project: string, id: string, version: string, root: string, stamp?: string, patch?: ProfileInputPatch) =>
+    api<ProfileInputsView>(`${base(project)}/run-profiles/inputs`, {
+      method: 'POST', body: JSON.stringify({ id, version, root, base: stamp, ...patch }),
+    }),
+  /** 接收项目、配置身份、完整父版本和定义。空定义明确请求移除，版本变动或校验失败时拒绝。 */
+  saveProfile: (project: string, id: string, parents: string[], definition: RunProfile | null) =>
+    api<{ version: string }>(`${base(project)}/run-profiles`, { method: 'PUT', body: JSON.stringify({ id, parents, definition, remove: definition === null }) }),
+  /** 以项目、配置、版本与可选票据发起预检或一次运行，返回预览、运行回执或服务编辑器输入。禁止自动重试。 */
+  launchProfile: (project: string, id: string, version: string, token?: string, runtime?: ProfileRuntime) =>
+    api<{ preview?: ProfilePreview; run?: ScriptRun; service?: { name: string; command: string; dir: string } }>(
+      `${base(project)}/run-profiles/launch`, { method: 'POST', body: JSON.stringify({ id, version, token, ...runtime }) }),
+
   /** 按 id（项目标识）和 view（用途）异步读取快照，非编辑视图省略变量。网络或读取失败拒绝。 */
   list: (id: string, view: 'editor' | 'overview' | 'suggestions' = 'editor') =>
-    api<{ scripts: Script[]; custom: CustomScript[]; custom_version?: string; custom_warning?: string; runs: ScriptRun[]; run_targets?: RunTarget[] }>(`${base(id)}/scripts?view=${view}`),
+    api<{ profiles?: ProfileGroup[]; scripts: Script[]; custom: CustomScript[]; custom_version?: string; custom_warning?: string; runs: ScriptRun[]; run_targets?: RunTarget[] }>(`${base(id)}/scripts?view=${view}`),
   /** 按 id（项目标识）、version（打开时版本）和 list（命令草稿）保存，返回已分配标识的列表，版本过期时拒绝。 */
   saveCustom: (id: string, version: string, list: CustomScript[]) =>
     api<CustomScript[]>(`${base(id)}/scripts/custom`, { method: 'PUT', body: JSON.stringify({ custom_version: version, scripts: list }) }),
@@ -699,8 +1025,19 @@ export const scriptsApi = {
     if (script.source === 'custom' && !version) throw new Error('请升级服务端并重新读取自定义命令')
     return api<ScriptRun>(`${base(id)}/scripts/run`, { method: 'POST', body: JSON.stringify({ script_id: script.id, custom_version: version }) })
   },
-  output: (runId: string, since: number) =>
-    api<{ run: ScriptRun; output: string; next: number; truncated: boolean }>(`/api/projects-hub/script-runs/${runId}?since=${since}`),
+  /** 按历史标识重新查找当前定义，普通任务以新批准运行。配置和工作流返回各自的审核入口，绝不直接复用旧批准。 */
+  replay: (project: string, replay: string, approval?: string) =>
+    api<{ run?: ScriptRun; profile?: string; version?: string; token?: string; command?: string; directory?: string; has_env?: boolean }>(
+      `${base(project)}/scripts/run`, { method: 'POST', body: JSON.stringify({ replay, approval }) }),
+  /** 按项目读取内存运行索引，返回任务列表。不会扫描仓库或取回命令变量，离线时拒绝。 */
+  runs: (project: string) => api<{ runs: ScriptRun[] }>(`${base(project)}/console`, { cache: 'no-store' }),
+  /** 按运行、脱敏字节位置和所属项目读取完整行。切换任务只取消读取，不影响后台进程。 */
+  output: (runId: string, since: number, project: string, signal: AbortSignal) =>
+    api<{ run: ScriptRun; output: string; next: number; truncated: boolean }>(
+      `/api/projects-hub/script-runs/${encodeURIComponent(runId)}?since=${since}&project=${encodeURIComponent(project)}`, { signal, cache: 'no-store' }),
+  /** 用指定编辑器定位仍在本任务日志中的相对文件与行号，返回启动回执。路径变化或应用不支持时拒绝。 */
+  locate: (project: string, run: string, editor: string, path: string, line: number) =>
+    api(`${base(project)}/console/file`, { method: 'POST', body: JSON.stringify({ run, editor, path, line }) }),
   stop: (runId: string) => api(`/api/projects-hub/script-runs/${runId}/stop`, { method: 'POST' }),
 }
 
@@ -711,8 +1048,21 @@ export interface Opener {
 }
 
 export const openApi = {
-  openers: () => api<{ openers: Opener[]; display: boolean }>('/api/projects-hub/openers'),
-  open: (id: string, opener: string, path?: string) => api(`${base(id)}/open`, { method: 'POST', body: JSON.stringify({ opener, path }) }),
+  /** 按项目、可选绑定和相对目标预览本机终端，单独确认才消费一次性票据。返回是否已打开，错误不自动重发。 */
+  terminal: async (id: string, expected_local_dir?: string, path?: string) => {
+    const target = { opener: 'terminal', expected_local_dir, path }
+    const url = `${base(id)}/open`
+    const review = await api<{ dir: string; project: string; token: string }>(url, {
+      method: 'POST', body: JSON.stringify({ ...target, terminal_preview: true }),
+    })
+    if (!window.confirm('单独授权打开本机终端？\n项目 ' + review.project + '\n目录 ' + review.dir + '\n仅打开终端，不会填入或执行命令。')) return false
+    await api(url, { method: 'POST', body: JSON.stringify({ ...target, terminal_token: review.token }) })
+    return true
+  },
+  /** 无参数，返回宿主当前可用的图形程序列表，断线或鉴权失效时拒绝请求。 */
+  openers: () => api<{ openers: Opener[]; display: boolean }>('/api/projects-hub/openers', { cache: 'no-store' }),
+  /** 接收项目、应用、相对路径及可选的本机绑定基线、行号、完整提交或比较侧内容摘要，返回启动回执。路径变更或程序不可用时拒绝请求。 */
+  open: (id: string, opener: string, path?: string, expected_local_dir?: string, line?: number, head?: string, digest?: string) => api(`${base(id)}/open`, { method: 'POST', body: JSON.stringify({ opener, path, expected_local_dir, line, head, digest }) }),
 }
 
 /** 已确认的版本计划允许重新填入表单，不携带设备执行权限或完成标记。 */
@@ -727,8 +1077,30 @@ export interface ReleaseIntent {
   prerelease: boolean
 }
 
+/** 列表只带版本和目标等摘要，只有 selected 指向的条目携带完整说明。核实时间仅适用于本机回执。 */
+export interface ReleaseEntry {
+  id: string
+  plan: ReleaseIntent
+  state: import('./projectList').ReleaseState
+  local: boolean
+  remote: boolean
+  platform?: 'pending' | 'done'
+  verified_at?: string
+  conflict?: boolean
+}
+export type ReleaseCenterData = { entries: ReleaseEntry[]; unreadable: number; selected?: string }
+type ReleaseInput = ReleaseIntent & { source_key: string; head_sha: string }
+
 /** 新字段缺失表示旧服务端。列表仍可查看，无法固定目标时禁止发布。 */
+/** 变更范围是当前仓库的只读快照。候选任务标题仅供本机选择，不能自动写入发布说明。 */
+export interface ReleaseChanges {
+  from: string; to: string; count: number; notes: string; level: 'major' | 'minor' | 'patch'
+  tasks: { id: string; number: number; title: string }[]
+}
+
 export interface ReleasePlan {
+  base_sha?: string
+  range_warning?: string
   head_sha?: string
   source_key?: string
   target?: string
@@ -757,14 +1129,35 @@ export interface ReleasePlan {
 
 /** 发布接口的传输失败由对话框保留输入，任何请求都不得离线排队。 */
 export const releaseApi = {
+  /** 接收项目 id、固定仓库与提交范围 input 以及取消信号 signal，返回只读预览。来源或范围无效时拒绝。 */
+  changes: (id: string, input: { source_key: string; target: string; from: string; to: string }, signal: AbortSignal) =>
+    api<ReleaseChanges>(`${base(id)}/release/changes?${new URLSearchParams(input)}`, { signal, cache: 'no-store', timeoutMs: 25000 }),
+  /** 接收 id（项目标识）、selected（计划标识）与 signal（取消信号），返回只读列表 Promise。请求中止或项目已回收时拒绝。 */
+  center: (id: string, selected: string, signal: AbortSignal) =>
+    api<ReleaseCenterData>(`${base(id)}/release/center?plan=${encodeURIComponent(selected)}`, { signal }),
+  /** 接收 id（项目）、plan（待核实计划标识）、signal（取消信号），返回本机更新结果。旧接口、超时或不匹配均拒绝，不调用执行接口。 */
+  reconcile: (id: string, plan: string, signal: AbortSignal) =>
+    api<{ id: string; platform: 'done' }>(`${base(id)}/release/reconcile`, {
+      method: 'POST', cache: 'no-store', timeoutMs: 35000, signal, body: JSON.stringify({ id: plan }),
+    }),
+  /** 接收 id（项目标识）和 body（固定预览），返回保存的标识 Promise。权限、仓库或同步登记异常时拒绝，绝不改发执行请求。 */
+  save: (id: string, body: ReleaseInput) =>
+    api<{ id: string }>(`${base(id)}/release/plans`, { method: 'POST', body: JSON.stringify(body) }),
   /** 按 id（string，项目标识）返回预览 Promise，读取失败时拒绝。 */
   plan: (id: string) => api<ReleasePlan>(`${base(id)}/release`),
   /** 提交 id（string）与 body（版本计划和本机预览），返回分步结果 Promise。权限或网络错误时拒绝。 */
-  create: (id: string, body: ReleaseIntent & { source_key: string; head_sha: string }) =>
+  create: (id: string, body: ReleaseInput) =>
     api<{ ok: boolean; error?: string; steps: string[]; tag: string; release_url?: string }>(`${base(id)}/release/v2`, { method: 'POST', body: JSON.stringify(body) }),
 }
 
+/** 可用入口仅表示服务端已接入对应平台。写权限由当前用户和目标请求共同决定。 */
 export interface PlatformCapabilities {
+  review_actions?: ReviewAction[]
+  review_checks?: boolean
+  review_protection?: boolean
+  review_create?: boolean
+  review_draft?: boolean
+  review_source?: string
   provider: string
   provider_label: string
   repo_path: string
@@ -781,6 +1174,7 @@ export interface PlatformCapabilities {
 
 /** 预览时的完整提交和仓库标识必须原样交回服务端，旧服务端缺少这两个字段时只允许查看。 */
 export interface RemotePR {
+  object_id?: string
   head_sha?: string
   source_key?: string
   number: number
@@ -811,17 +1205,81 @@ export interface RemoteIssue {
   imported?: boolean
 }
 
+/** 评审写入针对稳定平台对象与完整源提交，浏览器不得向服务端指定外发地址。 */
+export type Proposal = { source_branch: string; target_branch: string; title: string; draft: boolean }
+export type ProposalInput = { action: 'create'; source_key: string; proposal: Proposal; body: string }
+export type ReviewAnchor = {
+  head: string; base: string; version: string; page: number
+  path: string; old_path: string; side: 'LEFT' | 'RIGHT'; line: number; context: string
+}
+export type ReviewLine = { old?: number; new?: number; kind: string; text: string; no_lf?: boolean; anchor?: ReviewAnchor }
+export type ReviewDiff = {
+  files: { path: string; old_path: string; lines?: ReviewLine[] }[]
+  base: string; head: string; more: boolean
+}
+export type ReviewPolicy = {
+  head: string; base: string; target: string; merge_state: string; protected?: boolean
+  approvals?: number; remaining?: number; required?: string[]
+  checks: { name: string; state: string }[]; partial: boolean
+}
+export type ReviewAction = 'comment' | 'inline' | 'approve' | 'merge' | 'close'
+export type ReviewIntent = {
+  anchor?: ReviewAnchor
+  object_id: string; source_key: string; head_sha: string; action: ReviewAction; body: string
+}
+export type ReviewPreview = {
+  line?: ReviewLine; policy?: ReviewPolicy
+  account: string; login: string; provider: string; instance: string; repo: string; ticket: string
+  title: string; source_branch: string; target_branch: string; head_sha: string; base_sha: string
+  draft: boolean; can_merge: boolean
+}
+export type ReviewReceipt = { outcome: 'ready' | 'running' | 'done' | 'unknown' | 'rejected'; message: string }
+
+/** 协作接口按项目隔离，任何平台写入都由用户显式触发。 */
 export const collabApi = {
+  /** 根据项目 id、请求 subject、页码和中断信号读取行坐标，返回服务端核验的差异或过期错误。 */
+  reviewLines: (id: string, subject: RemotePR, page: number, signal: AbortSignal) =>
+    api<ReviewDiff>(`${base(id)}/collab/prs/${subject.number}/review/lines`, {
+      method: 'POST', signal, timeoutMs: 30000,
+      body: JSON.stringify({ page, object_id: subject.object_id, source_key: subject.source_key, head_sha: subject.head_sha }),
+    }),
+  /** 传入项目 id、请求 subject 和取消信号，返回当前平台可见的检查及保护规则，来源变化时拒绝。 */
+  reviewPolicy: (id: string, subject: RemotePR, signal: AbortSignal) =>
+    api<ReviewPolicy>(`${base(id)}/collab/prs/${subject.number}/review/policy`, {
+      method: 'POST', signal, timeoutMs: 30000,
+      body: JSON.stringify({ object_id: subject.object_id, source_key: subject.source_key, head_sha: subject.head_sha }),
+    }),
+  /** 传入项目 id、来源摘要、页码和取消信号，返回当前页分支。平台失败时仍可手动填写名称。 */
+  reviewBranches: (id: string, source: string, page: number, signal: AbortSignal) =>
+    api<{ branches: string[]; more: boolean }>(`${base(id)}/collab/branches?source_key=${encodeURIComponent(source)}&page=${page}`, { signal }),
+  /** 以 id（项目）和 input（建单原文）获取实际账号与双侧提交，分支无效或权限不足时抛错。 */
+  previewProposal: (id: string, input: ProposalInput) =>
+    api<ReviewPreview>(`${base(id)}/collab/proposals/preview`, { method: 'POST', body: JSON.stringify(input), timeoutMs: 35000 }),
+  /** 根据项目、原文与一次性票据发起建单，返回回执。无明确回执时只查询，禁止自动重发。 */
+  confirmProposal: (id: string, input: ProposalInput, ticket: string) =>
+    api<ReviewReceipt>(`${base(id)}/collab/proposals/confirm`, { method: 'POST', body: JSON.stringify({ ...input, ticket }), timeoutMs: 35000 }),
+  /** 传入项目 id 和 ticket（票据）只读查询建单状态，返回回执，已过期时抛错。 */
+  proposalReceipt: (id: string, ticket: string) =>
+    api<ReviewReceipt>(`${base(id)}/collab/proposals/receipt`, { method: 'POST', body: JSON.stringify({ ticket }) }),
   capabilities: (id: string) => api<PlatformCapabilities>(`${base(id)}/remote/capabilities`),
-  prs: (id: string, state: 'open' | 'closed' | 'all' = 'open') =>
-    api<{ provider: string; provider_label: string; prs: RemotePR[] }>(`${base(id)}/collab/prs?state=${state}`),
+  /** 按 id（项目）、state（评审状态）、signal（取消信号）及 taskRefs（是否请求任务身份）读取平台评审候选，返回列表或请求错误。 */
+  prs: (id: string, state: 'open' | 'closed' | 'all' = 'open', signal?: AbortSignal, taskRefs = false) =>
+    api<{ provider: string; provider_label: string; prs: RemotePR[]; task_keys?: Record<string, string> }>(`${base(id)}/collab/prs?state=${state}${taskRefs ? '&task_refs=1' : ''}`, { signal }),
   /** 按 id（string）、num（number）及预览来源、提交、新分支（均为 string）检出。返回异步状态，冲突时拒绝。 */
   checkoutPR: (id: string, num: number, source_key: string, head_sha: string, branch: string) =>
     api<{ ok: boolean; branch: string; status: GitStatus; project: HubProject }>(`${base(id)}/collab/prs/${num}/checkout/v2`, {
       method: 'POST',
       body: JSON.stringify({ source_key, head_sha, branch }),
     }),
-  closePR: (id: string, num: number) => api<{ ok: boolean }>(`${base(id)}/collab/prs/${num}/close`, { method: 'POST' }),
+  /** 传入 id（项目）、num（编号）和 intent（选择），返回平台核验预览，身份或版本异常时拒绝。 */
+  previewReview: (id: string, num: number, intent: ReviewIntent) =>
+    api<ReviewPreview>(`${base(id)}/collab/prs/${num}/review/preview`, { method: 'POST', timeoutMs: 35000, body: JSON.stringify(intent) }),
+  /** 传入 id（项目）、num（编号）、intent（原选择）与 ticket（批准），返回单次回执，断线后只查询。 */
+  confirmReview: (id: string, num: number, intent: ReviewIntent, ticket: string) =>
+    api<ReviewReceipt>(`${base(id)}/collab/prs/${num}/review/confirm`, { method: 'POST', timeoutMs: 35000, body: JSON.stringify({ ...intent, ticket }) }),
+  /** 按 id（项目）、num（编号）与 ticket（批准）只读查询，返回回执，票据过期时抛错。 */
+  reviewReceipt: (id: string, num: number, ticket: string) =>
+    api<ReviewReceipt>(`${base(id)}/collab/prs/${num}/review/receipt`, { method: 'POST', body: JSON.stringify({ ticket }) }),
   issues: (id: string, state: 'open' | 'closed' | 'all' = 'open') =>
     api<{ provider: string; provider_label: string; issues: RemoteIssue[] }>(`${base(id)}/collab/issues?state=${state}`),
   closeIssue: (id: string, num: number) => api<{ ok: boolean }>(`${base(id)}/collab/issues/${num}/close`, { method: 'POST' }),
@@ -947,7 +1405,15 @@ export interface ManagedSSHKey {
   has_passphrase: boolean
 }
 
+/** 查重只返回已有项目的导航信息。绝不将另一个项目的路径或运行配置带到当前表单。 */
+export type ExistingRepository = Pick<HubProject, 'id' | 'name' | 'archived'>
+
 export const remoteApi = {
+  /** 接收项目标识、仓库地址和原始版本（均为 string）。返回关联结果或重复项目，版本冲突拒绝请求。 */
+  bindRemote: (id: string, repo_url: string, expected_updated_at: string) =>
+    api<{ bound: true } | { bound: false; existing: ExistingRepository }>(`${base(id)}/bind-remote`, {
+      method: 'POST', body: JSON.stringify({ repo_url, expected_updated_at }),
+    }),
   accounts: () => api<GitAccount[]>('/api/projects-hub/git-accounts'),
   createAccount: (input: GitAccountInput) =>
     api<GitAccount>('/api/projects-hub/git-accounts', { method: 'POST', body: JSON.stringify(input) }),
@@ -972,12 +1438,14 @@ export const remoteApi = {
     api<{ task: CloneTask; output: string; next: number; truncated: boolean }>(`/api/projects-hub/clone-tasks/${encodeURIComponent(tid)}?since=${since}`),
   cancelClone: (tid: string) =>
     api(`/api/projects-hub/clone-tasks/${encodeURIComponent(tid)}/cancel`, { method: 'POST' }),
+  /** 接收项目标识及带原版本的克隆参数，返回排队任务。原弹窗已过期或地址不匹配时请求失败。 */
   cloneProject: (
     id: string,
-    body: { target_root: string; dir_name?: string; repo_url?: string; branch?: string; depth?: number; git_account_id?: string; ssh_key_id?: string; via_proxy?: boolean },
+    body: { target_root: string; expected_updated_at: string; dir_name?: string; repo_url?: string; branch?: string; depth?: number; git_account_id?: string; ssh_key_id?: string; via_proxy?: boolean },
   ) => api<CloneTask>(`${base(id)}/clone`, { method: 'POST', body: JSON.stringify(body) }),
-  bindLocal: (id: string, local_dir: string) =>
-    api<HubProject>(`${base(id)}/bind-local`, { method: 'POST', body: JSON.stringify({ local_dir }) }),
+  /** 接收项目、路径与选取开始时的版本（均为 string），返回已绑定项目。版本或仓库已变更时拒绝。 */
+  bindLocal: (id: string, local_dir: string, expected_updated_at: string) =>
+    api<HubProject>(`${base(id)}/bind-local`, { method: 'POST', body: JSON.stringify({ local_dir, expected_updated_at }) }),
   sshKeys: () => api<{ ssh_keys: ManagedSSHKey[] }>('/api/deploy/ssh-keys').then((r) => r.ssh_keys || []),
 }
 

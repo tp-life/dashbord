@@ -10,6 +10,7 @@ package schedule
 
 import (
 	"context"
+	"dashbord/modules/hostkit/period"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -599,20 +600,27 @@ func (m *Module) Summary(ctx context.Context) (module.Summary, error) {
 	}, nil
 }
 
-// WeeklyStats implements module.WeeklyReporter（A14 修复：活动数仅统计纯日程事件，不混入带日期待办；
-// 并返回本周计划分布与目标推进，不从日历推算实测耗时）。
-func (m *Module) WeeklyStats(_ context.Context, from, to time.Time) (module.WeeklySection, error) {
-	span := to.Sub(from)
-	prevFrom := from.Add(-span)
+// WeeklyStats 接收 ctx（context.Context）、from、to（time.Time，左闭右开区间），返回日程统计或查询错误。
+// 同一条只读聚合统计两期完成情况，不持有写锁。复用一次事件读取展开两个区间，读取失败不能伪装成零场活动。
+func (m *Module) WeeklyStats(ctx context.Context, from, to time.Time) (module.WeeklySection, error) {
+	if !from.Before(to) {
+		return module.WeeklySection{}, errors.New("统计区间无效")
+	}
+	prevFrom := period.Previous(from, to)
 	var curDone, prevDone int
-	_ = m.st.db().QueryRow(`SELECT COUNT(*) FROM schedule_todos WHERE done=1 AND done_at >= ? AND done_at < ?`, from.UTC(), to.UTC()).Scan(&curDone)
-	_ = m.st.db().QueryRow(`SELECT COUNT(*) FROM schedule_todos WHERE done=1 AND done_at >= ? AND done_at < ?`, prevFrom.UTC(), from.UTC()).Scan(&prevDone)
-
+	err := m.st.db().QueryRowContext(ctx, `SELECT
+        COUNT(CASE WHEN done_at>=? THEN 1 END),
+        COUNT(CASE WHEN done_at<? THEN 1 END)
+        FROM schedule_todos WHERE done=1 AND done_at>=? AND done_at<?`, from.UTC(), from.UTC(), prevFrom.UTC(), to.UTC()).Scan(&curDone, &prevDone)
+	if err != nil {
+		return module.WeeklySection{}, err
+	}
+	evs, err := m.st.ListScheduleEvents()
+	if err != nil {
+		return module.WeeklySection{}, err
+	}
+	// 接收 a、b（time.Time，统计边界），返回区间内日程发生次数，无错误。纯日程不混入带日期待办。
 	countEvents := func(a, b time.Time) int {
-		evs, err := m.st.ListScheduleEvents()
-		if err != nil {
-			return 0
-		}
 		n := 0
 		for i := range evs {
 			n += len(Overlapping(&evs[i], a, b, m.Loc))

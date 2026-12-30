@@ -110,3 +110,48 @@ test('项目资料草稿仅保留变更字段，解除引用和取消置顶保�
   assert.throws(() => confirmedProject(draft, { ...reply, patch: { ...patch, local_dir: '/outside' } }))
   assert.equal(storage.length, 1)
 })
+
+/** 无参数，返回异步断言结果。迭代周期不能误识别成里程碑，任务回执未确认归属时必须保留原草稿。 */
+test('迭代表单密文往返和任务归属回执', async () => {
+  const storage = memory()
+  const scope = 'e'.repeat(64)
+  const access = await draftAccess({ scope, key: btoa('i'.repeat(32)) })
+  const draft = { scope, project_id: 'p', iteration_id: '', expected_updated_at: null, operation_id: 'period',
+    input: { title: '周计划', cadence: 'week', start: '2027-01-04', end: '' } }
+  await persistTaskDraft(access, draft, storage)
+  assert.deepEqual((await readTaskDrafts(access, storage)).entries[0].draft, draft)
+  const task = { scope, project_id: 'p', operation_id: 'move', task_id: 't', input: { iteration_id: 'i' } }
+  const receipt = { scope, operation_id: 'move', task: { project_id: 'p', id: 't', work: { iteration_id: 'other' } } }
+  assert.throws(() => confirmedTask(task, receipt))
+  receipt.task.work.iteration_id = 'i'
+  assert.equal(confirmedTask(task, receipt).id, 't')
+})
+
+/** 无参数、无返回值。忽略取消原因或零权重的旧回执不能删除浏览器草稿，误接受时失败。 */
+test('任务取消与零权重按原意图核对回执', () => {
+  const base = { scope: 'work', operation_id: 'op', project_id: 'p' }
+  const task = { ...base, task_id: 't', input: { status: 'done', end_reason: 'cancelled' } }
+  const reply = { ...base, task: { id: 't', project_id: 'p', status: 'done' } }
+  assert.throws(() => confirmedTask(task, reply))
+  reply.task.end_reason = 'cancelled'
+  assert.equal(confirmedTask(task, reply).id, 't')
+  const goal = { ...base, milestone_id: 'm', input: { weight: 0 } }
+  const receipt = { ...base, milestone: { id: 'm', project_id: 'p' } }
+  assert.throws(() => confirmedMilestone(goal, receipt))
+  receipt.milestone.weight = 0
+  assert.equal(confirmedMilestone(goal, receipt).weight, 0)
+})
+
+/** 无参数，返回同步断言结果。等价时区应通过，服务端漏存分钟或未执行清空时拒绝回执。 */
+test('任务草稿按绝对时刻与分钟核对排程约束', () => {
+  const timing = { minutes: 90, earliest: '2026-12-08T09:00:00+08:00' }
+  const draft = { scope: 'device', operation_id: 'plan', project_id: 'p', input: { work: { timing } } }
+  const receipt = { scope: 'device', operation_id: 'plan', task: { id: 't', project_id: 'p', work: { timing: { minutes: 90, earliest: '2026-12-08T01:00:00Z' } } } }
+  assert.equal(confirmedTask(draft, receipt).id, 't')
+  receipt.task.work.timing.minutes = 60
+  assert.throws(() => confirmedTask(draft, receipt))
+  draft.input.work.timing = {}
+  assert.throws(() => confirmedTask(draft, receipt))
+  receipt.task.work = {}
+  assert.equal(confirmedTask(draft, receipt).id, 't')
+})

@@ -24,7 +24,7 @@ func TestPlanDeletionProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := PlanDeletion{1, "p", "task", "t", first.Batch, first.Revision, strings.Repeat("a", 64), ""}
+	d := PlanDeletion{Version: 1, Project: "p", Kind: "task", ID: "t", Batch: first.Batch, Revision: first.Revision, Hash: strings.Repeat("a", 64)}
 	if err = d.Matches("p", "task", "t", first, d.Hash); err != nil {
 		t.Fatal(err)
 	}

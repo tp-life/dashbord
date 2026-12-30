@@ -1,3 +1,4 @@
+// 通用平台识别与当前机器的临时目标构造，不保存业务模块的设备设置。
 package model
 
 import (
@@ -116,8 +117,9 @@ func PlatformMatches(platforms, family string) bool {
 	return false
 }
 
-// LocalHost 接收 sudoPass（本机提权密码），返回临时执行目标，不读写持久化主机记录，用户名探测失败时使用默认值。
-func LocalHost(sudoPass string) *Host {
+// LocalHost 无参数，返回不携带凭据的临时目标，无存储操作。用户名探测失败时使用默认值。
+// 当前设备的认证只能在执行时按授权取得，不能借用远端登录口令。
+func LocalHost() *Host {
 	fam := OSLinux
 	if runtime.GOOS == "darwin" {
 		fam = OSDarwin
@@ -137,7 +139,5 @@ func LocalHost(sudoPass string) *Host {
 		OSFamily: fam,
 		OSInfo:   osInfo,
 		Arch:     arch,
-
-		SudoPassword: sudoPass,
 	}
 }

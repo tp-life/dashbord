@@ -1,3 +1,5 @@
+/** 部署页面的手工实例动作统一通过本次目标确认后提交。 */
+import { useInstanceControl } from '../components/InstanceControl'
 import { useMemo, useState } from 'react'
 import { Clock, FolderGit2, Plus } from 'lucide-react'
 import { useShell } from '../runtime'
@@ -88,7 +90,7 @@ export function OverviewPage({
       setSavingAutoInspect(false)
     }
   }
-  const [busyDepId, setBusyDepId] = useState<string | null>(null)
+  const { id: busyDepId, open: controlDep, dialog: controlDialog } = useInstanceControl(onRefresh, onNotify)
   const [search, setSearch] = useState('')
   const [onlyAbnormal, setOnlyAbnormal] = useState(false)
 
@@ -108,22 +110,6 @@ export function OverviewPage({
   const ackReboot = async (hostId: string) => {
     await api(`/api/hosts/${hostId}/ack-reboot`, { method: 'POST' })
     onRefresh()
-  }
-
-  const controlDep = async (dep: Deployment, action: 'start' | 'stop' | 'restart') => {
-    setBusyDepId(dep.id)
-    try {
-      await api(`/api/deployments/${dep.id}/control`, {
-        method: 'POST',
-        body: JSON.stringify({ action }),
-      })
-      onNotify(`${dep.project_name} 已执行 ${action}`)
-      onRefresh()
-    } catch (e: any) {
-      onNotify(e.message, true)
-    } finally {
-      setBusyDepId(null)
-    }
   }
 
   const hosts = data?.hosts || []
@@ -172,6 +158,7 @@ export function OverviewPage({
 
   return (
     <Page>
+      {controlDialog}
       <PageHeader
         title="部署概览"
         description="巡检机器和服务状态，确认异常原因后可单独启动实例。"
@@ -314,7 +301,7 @@ export function OverviewPage({
                         ) : (
                           <>
                             {d.runtime_status !== 'running' && d.process_mode !== 'static' && (
-                              <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn h-7 px-2.5 text-[12px]">
+                              <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn min-h-11 sm:min-h-7 px-2.5 text-[12px]">
                                 <Play className="h-3 w-3" /> 拉起
                               </button>
                             )}
@@ -499,7 +486,7 @@ export function OverviewPage({
                                   ) : (
                                     <>
                                       {d.runtime_status !== 'running' && d.process_mode !== 'static' && (
-                                        <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn h-7 px-2.5 text-[12px]">
+                                        <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn min-h-11 sm:min-h-7 px-2.5 text-[12px]">
                                           <Play className="h-3 w-3" /> 拉起
                                         </button>
                                       )}
@@ -507,7 +494,7 @@ export function OverviewPage({
                                         <button
                                           onClick={() => onOpenDeploy(d, true)}
                                           className="ui-btn h-7 px-2.5 text-[12px]"
-                                          title="不经二次确认，直接构建并全量重新上传发版"
+                                          title="发版前按环境风险核对发布参数"
                                         >
                                           <Zap className="h-3 w-3" /> 发版
                                         </button>

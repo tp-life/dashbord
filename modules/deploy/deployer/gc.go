@@ -82,6 +82,9 @@ func (e *Engine) pruneLocked(p *records.Project) {
 			keep--
 			continue
 		}
+		if a.Protection != "" {
+			continue
+		}
 		name := filepath.Base(a.FilePath)
 		if filepath.Join(dir, name) != a.FilePath || !strings.HasSuffix(name, ".tar.gz") {
 			continue
@@ -95,4 +98,74 @@ func (e *Engine) pruneLocked(p *records.Project) {
 			log.Printf("回收本地产物 %s 失败: %v", a.ID, err)
 		}
 	}
+}
+
+// RetainBatch 接收 p（批量部署项目），返回仅调用一次的释放函数，无错误。
+// 首个架构打包后可能还有其他架构尚未构建，不能仅靠单个实例开始传输时的计数保护前面的包。
+func (e *Engine) RetainBatch(p *records.Project) func() { return e.retainProject(p) }
+
+// ArtifactList 接收 project（项目标识），返回本机归档列表及保护提示或读取错误。
+// 复用引擎互斥锁中的使用计数，界面预览不构成授权，真正删除时重新判定。
+func (e *Engine) ArtifactList(project string) ([]deploymodel.Artifact, error) {
+	e.archiveMu.Lock()
+	defer e.archiveMu.Unlock()
+	list, err := e.Store.ListArtifacts(project)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].Protection == "" {
+			if e.activeProjects[project] > 0 {
+				list[i].Protection = "项目正在发布"
+			} else if _, _, ok := e.archiveLocation(list[i]); !ok {
+				list[i].Protection = "归档路径需要人工核对"
+			}
+		}
+	}
+	return list, nil
+}
+
+// archiveLocation 接收 a（本机归档），返回项目目录、直接子文件名和可清理标记，无错误。
+// 只允许归档根内的普通项目目录，历史外部路径、符号链接目录或非归档文件均留给人工核对。
+func (e *Engine) archiveLocation(a deploymodel.Artifact) (string, string, bool) {
+	dir, name := filepath.Join(e.ArtifactsDir, a.ProjectID), filepath.Base(a.FilePath)
+	if e.ArtifactsDir == "" || !filepath.IsLocal(a.ProjectID) || filepath.Base(a.ProjectID) != a.ProjectID || a.ProjectID == "." || filepath.Join(dir, name) != a.FilePath || !strings.HasSuffix(name, ".tar.gz") {
+		return "", "", false
+	}
+	info, err := os.Lstat(dir)
+	return dir, name, err == nil && info.IsDir()
+}
+
+// RemoveArtifact 接收 id（用户确认的归档标识），返回占用、路径、仓储或清理错误。
+// 手动删除与批量构建共享互斥区。先复核并移除记录，再通过受限目录删除同一文件，禁止裸路径删除。
+func (e *Engine) RemoveArtifact(id string) error {
+	e.archiveMu.Lock()
+	defer e.archiveMu.Unlock()
+	a, err := e.Store.GetArtifact(id)
+	if err != nil {
+		return err
+	}
+	if e.activeProjects[a.ProjectID] > 0 {
+		return errors.New("项目正在发布，请结束后再清理")
+	}
+	dir, name, ok := e.archiveLocation(*a)
+	if !ok {
+		return errors.New("归档路径需要人工核对")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	removed, err := e.Store.DeleteArtifact(id)
+	if err != nil {
+		return err
+	}
+	if removed.FilePath != a.FilePath || removed.ProjectID != a.ProjectID {
+		return errors.New("归档记录已变化，文件保留待核对")
+	}
+	if err = root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.New("归档登记已移除，本机文件未清理，请检查目录权限")
+	}
+	return nil
 }

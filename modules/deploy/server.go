@@ -1,3 +1,4 @@
+// 部署 HTTP 入口负责请求授权、目标版本核对及恢复占用提示。
 package deploy
 
 import (
@@ -29,7 +30,9 @@ import (
 	"dashbord/modules/hostkit/sshkit"
 )
 
+// Server 组合部署应用与机器同步声明，装配时不读取其他模块的存储。
 type Server struct {
+	deploystore.HostSyncCatalog
 	// 仅用于调用当前宿主注册的可选组件，不保留其他模块仓储。
 	bus         *broker.Broker
 	Store       records.Records
@@ -52,9 +55,12 @@ type Server struct {
 	// integration); nil means keys must be typed in.
 	TailnetKey TailnetKeyFunc
 
-	inspectMu      sync.Mutex
-	inspectEnabled bool
-	inspectCancel  context.CancelFunc
+	controls        controlReviews
+	recovery        recoveryBook
+	inspectMu       sync.Mutex
+	inspectEnabled  bool
+	inspectInterval time.Duration
+	inspectCancel   context.CancelFunc
 
 	sftpPoolMu sync.Mutex
 	sftpPool   *sshkit.SFTPPool
@@ -149,6 +155,9 @@ func (s *Server) SetEvents(bus *events.Bus) {
 func (s *Server) Start() {
 	s.inspectMu.Lock()
 	s.inspectEnabled = true
+	if s.DeployTasks != nil {
+		s.DeployTasks.SetAutomaticSession(true)
+	}
 	s.inspectMu.Unlock()
 	if s.AutoInspectMinutes != nil {
 		if min := s.AutoInspectMinutes(); min > 0 {
@@ -157,10 +166,15 @@ func (s *Server) Start() {
 	}
 }
 
-// Stop pauses the periodic auto-inspection loop without shutting down host data endpoints.
+// Stop 无参数、返回值或错误。先撤销本机许可再取消巡检，保留独立主机管理入口。
 func (s *Server) Stop() {
 	s.inspectMu.Lock()
 	s.inspectEnabled = false
+	if s.DeployTasks != nil {
+		s.DeployTasks.SetAutomaticSession(false)
+	}
+	s.inspectInterval = 0
+	s.recovery.reset(0)
 	if s.inspectCancel != nil {
 		s.inspectCancel()
 		s.inspectCancel = nil
@@ -185,6 +199,7 @@ func (s *Server) OnAutoInspectMinutes(minutes int) {
 	s.reloadAutoInspect(minutes)
 }
 
+// NewServer 接收 st（部署仓储）和 dep（执行器），返回本机服务，无错误。构造时不授予任何恢复权限。
 func NewServer(st records.Records, dep *deployer.Engine) *Server {
 	return &Server{
 		Store:       st,
@@ -195,19 +210,29 @@ func NewServer(st records.Records, dep *deployer.Engine) *Server {
 	}
 }
 
+// reloadAutoInspect 接收 minutes（周期分钟数），无返回值和错误。切换周期时撤权，旧周期的证据不能用于新周期。
 func (s *Server) reloadAutoInspect(minutes int) {
 	s.inspectMu.Lock()
 	defer s.inspectMu.Unlock()
+	// 保存其他面板选项也会广播当前周期，相同设置不得重建循环或意外撤权。
+	interval := time.Duration(minutes) * time.Minute
+	if s.inspectEnabled && s.inspectCancel != nil && interval == s.inspectInterval {
+		return
+	}
+	s.inspectInterval = 0
 	if s.inspectCancel != nil {
 		s.inspectCancel()
 		s.inspectCancel = nil
 	}
-	if !s.inspectEnabled || minutes <= 0 {
+	s.recovery.reset(0)
+	if !s.inspectEnabled || minutes <= 0 || interval <= 0 {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.inspectCancel = cancel
-	interval := time.Duration(minutes) * time.Minute
+	s.inspectInterval = interval
+	s.recovery.reset(interval)
+	// 无参定时任务，无返回值。串行处理每轮巡检，超时或取消时不得沿用旧观察。
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -217,7 +242,11 @@ func (s *Server) reloadAutoInspect(minutes int) {
 				return
 			case <-ticker.C:
 				runCtx, runCancel := context.WithTimeout(ctx, 45*time.Second)
-				_, _ = monitor.InspectAllWithProbes(runCtx, s.Store, s.processCtrl(), s.probeFRP)
+				summary, err := monitor.InspectAllWithProbes(runCtx, s.Store, s.processCtrl(), s.probeFRP)
+				s.processRecovery(runCtx, summary)
+				if err == nil {
+					s.notifyInspection()
+				}
 				runCancel()
 			}
 		}
@@ -284,6 +313,10 @@ func (s *Server) Mount(r chi.Router) {
 		r.Delete("/artifacts/{id}", s.handleDeleteArtifact)
 
 		// Deployments (Service x Host, supports multiple instances per service/host)
+		// 环境只管理实例分组，写入不会打开构建、终端或发布能力。
+		r.Get("/deployment-environments/{id}", s.handleEnvironments)
+		r.Post("/deployment-environments/{id}", s.handleEnvironments)
+		r.Put("/deployments/{id}/environment", s.handleAssignEnvironment)
 		r.Get("/deployments", s.handleListDeployments)
 		r.Post("/deployments", s.handleCreateDeployment)
 		r.Post("/deployments/batch", s.handleCreateDeploymentsBatch)
@@ -291,10 +324,19 @@ func (s *Server) Mount(r chi.Router) {
 		r.Put("/deployments/{id}", s.handleUpdateDeployment)
 		r.Delete("/deployments/{id}", s.audited("删除部署实例", s.handleDeleteDeployment))
 		r.Post("/deployments/{id}/check", s.handleCheckDeployment)
-		r.Post("/deployments/{id}/control", s.audited("控制部署实例", s.handleControlDeployment))
+		r.Post("/deployments/{id}/inspect-health", s.handleInspectHealth)
+		r.Post("/deployments/{id}/target-receipt", s.audited("核对目标机发布回执", s.handleTargetReceipt))
+		r.Get("/deployments/{id}/recovery", s.handleRecovery)
+		r.Post("/deployments/{id}/recovery", s.audited("设置实例有限恢复", s.handleRecovery))
+		// 确认路径独立，避免新版页面把预览误发到旧服务的直接执行入口。
+		r.Post("/deployments/{id}/control/preview", s.handleControlPreview)
+		r.Post("/deployments/{id}/control/confirm", s.audited("控制部署实例", s.handleControlDeployment))
+		r.Post("/deployments/{id}/control", s.audited("过期实例控制入口", rejectUnreviewedControl))
 		r.Get("/deployments/{id}/releases", s.handleListReleases)
 		r.Get("/deployments/{id}/remote-releases", s.handleListRemoteReleases)
 		r.Get("/deployments/{id}/config-preview", s.handleConfigPreview)
+		r.Get("/deployments/{id}/config-history", s.handleConfigurationHistory)
+		r.Post("/deployments/{id}/config-history/copy", s.audited("复制本机配置到草稿", s.handleCopyConfiguration))
 		r.Get("/deployments/{id}/shared-status", s.handleDeploymentSharedStatus)
 		r.Get("/deployments/{id}/shared-diff", s.handleDeploymentSharedDiff)
 		r.Put("/deployments/{id}/shared-file", s.audited("写入共享配置", s.handleWriteDeploymentSharedFile))
@@ -306,6 +348,7 @@ func (s *Server) Mount(r chi.Router) {
 
 		// Detached Background Deploy Tasks (Single & Multi-Instance Batch)
 		r.Get("/deploy-tasks", s.handleListDeployTasks)
+		r.Post("/deploy-tasks/review", s.handleReviewDeployTask)
 		r.Post("/deploy-tasks", s.audited("提交部署任务", s.handleStartDeployTask))
 		r.Post("/deploy-tasks/clear", s.handleClearFinishedDeployTasks)
 		r.Get("/deploy-tasks/{id}", s.handleGetDeployTask)
@@ -350,6 +393,8 @@ var (
 
 // ---------- Overview ----------
 
+// handleOverview 接收 w（响应）与 r（读取请求），返回主机、实例及本机巡检摘要，无函数返回值。
+// 读取失败按原语义报告错误，运行证据不可用时单独返回空值，不把失败次数或已运行数量推断为零。
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	hosts, err := s.Store.ListHosts()
 	if err != nil {
@@ -387,7 +432,15 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	now := time.Now().UTC()
+	signals, signalErr := s.Store.RuntimeSignals(r.Context(), deps, now)
+	if signalErr != nil {
+		signals = nil
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
+		"signals": signals, "sampled_at": now,
+		"recovery":       s.recovery.snapshot(deps, now),
 		"hosts":          hosts,
 		"deployments":    deps,
 		"projects_count": projectCount,
@@ -399,12 +452,14 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleInspectAll 接收 w（响应）和 r（全量巡检请求），无函数返回值。读取失败时保留原错误，采样完成后再通知其他页面刷新。
 func (s *Server) handleInspectAll(w http.ResponseWriter, r *http.Request) {
 	summary, err := monitor.InspectAllWithProbes(r.Context(), s.Store, s.processCtrl(), s.probeFRP)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.notifyInspection()
 	writeJSON(w, http.StatusOK, summary)
 }
 
@@ -459,14 +514,28 @@ func (s *Server) handleUpdateHost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h)
 }
 
+// handleDeleteHost 接收 w（http.ResponseWriter）与 r（*http.Request，含机器标识）。
+// 无返回值。运行中的初始化任务或已有绑定会阻止移除，仅在成功后失效文件会话。
 func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if err := s.Store.DeleteHost(id); err != nil {
+	// 任务列表是本机瞬时快照，仅用于提前提示，持久化关联由仓储在删除时原子复核。
+	if s.InitTasks != nil {
+		for _, task := range s.InitTasks.List(false) {
+			if task.HostID == id && task.Status == "running" {
+				writeErr(w, http.StatusConflict, errors.New("机器正在初始化，请等任务结束后再删除"))
+				return
+			}
+		}
+	}
+	err := s.Store.DeleteHost(id)
+	pending := errors.Is(err, deploystore.ErrRemovalPending)
+	if err != nil && !pending {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	// 机器档案已经提交删除。即使登记失败也要立即失效旧连接，客户端应刷新并提示补登。
 	s.invalidateHostSFTP(id)
-	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true, "sync_pending": pending})
 }
 
 func (s *Server) handleProbeHost(w http.ResponseWriter, r *http.Request) {
@@ -500,9 +569,16 @@ func (s *Server) handleResetHostKey(w http.ResponseWriter, r *http.Request) {
 
 // ---------- Projects & Artifacts ----------
 
+// handleListArtifacts 接收 w（响应）、r（按项目查询请求），无返回值。引擎存在时附加传输保护原因，读取失败时不返回部分列表。
 func (s *Server) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	arts, err := s.Store.ListArtifacts(id)
+	var arts []deploymodel.Artifact
+	var err error
+	if s.Deployer != nil {
+		arts, err = s.Deployer.ArtifactList(id)
+	} else {
+		arts, err = s.Store.ListArtifacts(id)
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -647,15 +723,15 @@ func (s *Server) handleUpdateArtifact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, art)
 }
 
+// handleDeleteArtifact 接收 w（响应）、r（本机归档删除请求），无返回值。归档占用或引擎缺席时拒绝删除。
 func (s *Server) handleDeleteArtifact(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	art, err := s.Store.DeleteArtifact(id)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+	if s.Deployer == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("本机归档服务不可用"))
 		return
 	}
-	if art.FilePath != "" {
-		_ = os.Remove(art.FilePath)
+	if err := s.Deployer.RemoveArtifact(chi.URLParam(r, "id")); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
@@ -673,6 +749,18 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, deps)
 }
 
+// beginInstanceChange 接收 w（HTTP 响应），返回无参幂等释放函数。恢复中写入 409 并返回 nil。
+// 多步操作的登记须覆盖第一次目标读取和最后一次撤回或登记，不能只保护其中一条数据库语句。
+func (s *Server) beginInstanceChange(w http.ResponseWriter) func() {
+	done, err := s.Store.BeginDeploymentOperation()
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return nil
+	}
+	return done
+}
+
+// handleCreateDeployment 接收 w（HTTP 响应）与 r（实例创建请求），无返回值。授权或目标核对失败时不创建。
 func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) {
 	var in deploymodel.Deployment
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -686,6 +774,11 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 	if !s.checkLocalHostAllowed(w, in.HostID) {
 		return
 	}
+	finishOperation := s.beginInstanceChange(w)
+	if finishOperation == nil {
+		return
+	}
+	defer finishOperation()
 	if !model.IsLocalHostID(in.HostID) {
 		proj, pErr := s.Store.GetProject(in.ProjectID)
 		if pErr != nil {
@@ -728,6 +821,10 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	d, err := s.Store.CreateDeployment(in)
+	if errors.Is(err, deploystore.ErrDeploymentReceipt) {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -735,6 +832,8 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusCreated, d)
 }
 
+// handleCreateDeploymentsBatch 接收 w（http.ResponseWriter）和 r（*http.Request，批量目标与模板），无返回值。
+// 创建失败时仅撤回本次仍未变化的新实例，无法确认撤回时返回冲突，防止误删并发发布记录。
 func (s *Server) handleCreateDeploymentsBatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ProjectID       string                   `json:"project_id"`
@@ -760,12 +859,36 @@ func (s *Server) handleCreateDeploymentsBatch(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	finishOperation := s.beginInstanceChange(w)
+	if finishOperation == nil {
+		return
+	}
+	defer finishOperation()
 	created := make([]deploymodel.Deployment, 0)
-	// All-or-nothing: if any instance fails validation or creation, remove the ones already created.
-	rollbackCreated := func() {
+	// failBatch 接收 cause（error，创建失败原因），无返回值。逐条撤回并向请求方报告未完成的撤回数量。
+	failBatch := func(cause error) {
+		// 本机撤回和同步登记有不同的提交时点。已删除的实例只需启动补登，不能引导用户再次清理。
+		uncertain, pending := 0, 0
 		for _, d := range created {
-			_ = s.Store.DeleteDeployment(d.ID)
+			err := s.Store.DeleteDeploymentIfUnchanged(d, true)
+			if errors.Is(err, deploystore.ErrRemovalPending) {
+				pending++
+			} else if err != nil {
+				uncertain++
+			}
 		}
+		if uncertain > 0 || pending > 0 {
+			message := "批量创建中断"
+			if uncertain > 0 {
+				message += fmt.Sprintf("，有 %d 个实例未能确认撤回，请刷新核对后再重试", uncertain)
+			}
+			if pending > 0 {
+				message += fmt.Sprintf("，有 %d 个实例已在本机撤回，请检查存储后重启补登同步记录", pending)
+			}
+			writeErr(w, http.StatusConflict, errors.New(message))
+			return
+		}
+		writeErr(w, http.StatusBadRequest, cause)
 	}
 	if len(req.Instances) > 0 {
 		for _, item := range req.Instances {
@@ -773,17 +896,18 @@ func (s *Server) handleCreateDeploymentsBatch(w http.ResponseWriter, r *http.Req
 				item.ProjectID = req.ProjectID
 			}
 			if item.ProjectID == "" || item.HostID == "" {
-				rollbackCreated()
-				writeErr(w, http.StatusBadRequest, errors.New("每个实例都必须指定服务和目标机器"))
+				failBatch(errors.New("每个实例都必须指定服务和目标机器"))
 				return
 			}
 			d, err := s.Store.CreateDeployment(item)
+			// 业务提交后回读失败仍保留原版本用于条件撤回，不能把新的绑定加入撤回范围。
+			if d != nil {
+				created = append(created, *d)
+			}
 			if err != nil {
-				rollbackCreated()
-				writeErr(w, http.StatusBadRequest, err)
+				failBatch(err)
 				return
 			}
-			created = append(created, *d)
 		}
 		writeJSON(w, http.StatusCreated, created)
 		return
@@ -807,7 +931,11 @@ func (s *Server) handleCreateDeploymentsBatch(w http.ResponseWriter, r *http.Req
 		prefix = "node"
 	}
 
-	existing, _ := s.Store.ListDeployments(req.ProjectID, "")
+	existing, err := s.Store.ListDeployments(req.ProjectID, "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	countByHost := make(map[string]int)
 	for _, d := range existing {
 		countByHost[d.HostID]++
@@ -835,12 +963,14 @@ func (s *Server) handleCreateDeploymentsBatch(w http.ResponseWriter, r *http.Req
 				item.DockerConfig.ContainerName = ""
 			}
 			d, err := s.Store.CreateDeployment(item)
+			// 业务提交后回读失败仍保留原版本用于条件撤回，不能把新的绑定加入撤回范围。
+			if d != nil {
+				created = append(created, *d)
+			}
 			if err != nil {
-				rollbackCreated()
-				writeErr(w, http.StatusBadRequest, err)
+				failBatch(err)
 				return
 			}
-			created = append(created, *d)
 		}
 		countByHost[hostID] += replicas
 	}
@@ -858,7 +988,14 @@ func (s *Server) handleGetDeployment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+// handleUpdateDeployment 接收 w（http.ResponseWriter）与 r（*http.Request，配置及可选版本）。
+// 无返回值。若客户端未传版本，仍用授权时的版本作条件写入。冲突返回 409，已提交的同步待办由响应实体携带。
 func (s *Server) handleUpdateDeployment(w http.ResponseWriter, r *http.Request) {
+	finishOperation := s.beginInstanceChange(w)
+	if finishOperation == nil {
+		return
+	}
+	defer finishOperation()
 	id := chi.URLParam(r, "id")
 	existing, err := s.Store.GetDeployment(id)
 	if err != nil {
@@ -873,7 +1010,14 @@ func (s *Server) handleUpdateDeployment(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if in.UpdatedAt.IsZero() {
+		in.UpdatedAt = existing.UpdatedAt
+	}
 	d, err := s.Store.UpdateDeployment(id, in)
+	if errors.Is(err, deploystore.ErrDeploymentChanged) || errors.Is(err, deploystore.ErrDeploymentReceipt) {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -881,7 +1025,14 @@ func (s *Server) handleUpdateDeployment(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, d)
 }
 
+// handleDeleteDeployment 接收 w（http.ResponseWriter）与 r（*http.Request，含实例及清理选项）。
+// 无返回值。目标缺失或链路不完整时返回冲突，强制选项仅允许忽略已核对目标上的清理错误。
 func (s *Server) handleDeleteDeployment(w http.ResponseWriter, r *http.Request) {
+	finishOperation := s.beginInstanceChange(w)
+	if finishOperation == nil {
+		return
+	}
+	defer finishOperation()
 	id := chi.URLParam(r, "id")
 	dep, err := s.Store.GetDeployment(id)
 	if err != nil {
@@ -889,7 +1040,26 @@ func (s *Server) handleDeleteDeployment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// 发布历史依赖实例。机器失联时必须保留核实入口，不能把远端不可达当成已完成资源清理。
+	if dep.HostMissing {
+		writeErr(w, http.StatusConflict, errors.New("原机器记录缺失，请恢复后再处理部署实例"))
+		return
+	}
+	if _, err := s.Store.GetHost(dep.HostID); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+
 	q := r.URL.Query()
+	// 新客户端携带确认页看到的绑定与版本。若另一端已改绑，在任何远端动作之前拒绝旧确认。
+	// 旧客户端没有这些字段时，仍保留清理完成后对本次读取快照的条件删除。
+	if q.Has("expected_updated_at") || q.Has("expected_host_id") || q.Has("expected_project_id") {
+		at, parseErr := time.Parse(time.RFC3339Nano, q.Get("expected_updated_at"))
+		if parseErr != nil || !at.Equal(dep.UpdatedAt) || q.Get("expected_host_id") != dep.HostID || q.Get("expected_project_id") != dep.ProjectID {
+			writeErr(w, http.StatusConflict, errors.New("部署绑定或版本已变化，请刷新后重新确认，未执行远端清理"))
+			return
+		}
+	}
 	opts := deployer.CleanupOptions{
 		CleanupService: q.Get("cleanup_service") == "1" || q.Get("cleanup_service") == "true",
 		CleanupCaddy:   q.Get("cleanup_caddy") == "1" || q.Get("cleanup_caddy") == "true",
@@ -914,17 +1084,25 @@ func (s *Server) handleDeleteDeployment(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	if err := s.Store.DeleteDeployment(id); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+	err = s.Store.DeleteDeploymentIfUnchanged(*dep, false)
+	pending := errors.Is(err, deploystore.ErrRemovalPending)
+	if err != nil && !pending {
+		// 即使远端清理已经完成，也不能据此删除期间被重新绑定或修改的本机资料。
+		if opts.CleanupService || opts.CleanupCaddy || opts.CleanupFiles {
+			err = fmt.Errorf("远端清理已尝试，请先核实实际资源状态。%w", err)
+		}
+		writeErr(w, http.StatusConflict, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted":      true,
 		"logs":         logs,
 		"cleanup_warn": cleanupWarn,
+		"sync_pending": pending,
 	})
 }
 
+// handleCheckDeployment 接收 w（响应）和 r（实例检查请求），无函数返回值。缺少本机授权或实例失效时不执行检查。
 func (s *Server) handleCheckDeployment(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	dep, err := s.Store.GetDeployment(id)
@@ -940,35 +1118,8 @@ func (s *Server) handleCheckDeployment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.notifyInspection()
 	writeJSON(w, http.StatusOK, d)
-}
-
-func (s *Server) handleControlDeployment(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	existing, err := s.Store.GetDeployment(id)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	if !s.checkLocalHostAllowed(w, existing.HostID) {
-		return
-	}
-	var body struct {
-		Action string `json:"action"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	dep, out, err := monitor.ControlDeploymentWithController(r.Context(), s.Store, s.processCtrl(), id, body.Action)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"deployment": dep,
-		"output":     out,
-	})
 }
 
 func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request) {
@@ -1017,7 +1168,14 @@ func (s *Server) handleCaddyPreview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleCaddyApply 接收 w（http.ResponseWriter）与 r（*http.Request，站点配置及预期版本）。
+// 无返回值。过期请求在连接前拒绝，远端执行后的本机保存仍核对相同版本，失败时提示先核实目标。
 func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
+	finishOperation := s.beginInstanceChange(w)
+	if finishOperation == nil {
+		return
+	}
+	defer finishOperation()
 	id := chi.URLParam(r, "id")
 	dep, err := s.Store.GetDeployment(id)
 	if err != nil {
@@ -1028,11 +1186,16 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		CaddyEnabled *bool                   `json:"caddy_enabled"`
-		CaddyConfig  deploymodel.CaddyConfig `json:"caddy_config"`
+		ExpectedUpdatedAt time.Time               `json:"expected_updated_at"`
+		CaddyEnabled      *bool                   `json:"caddy_enabled"`
+		CaddyConfig       deploymodel.CaddyConfig `json:"caddy_config"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if !body.ExpectedUpdatedAt.IsZero() && !body.ExpectedUpdatedAt.Equal(dep.UpdatedAt) {
+		writeErr(w, http.StatusConflict, deploystore.ErrDeploymentChanged)
 		return
 	}
 	dep.CaddyEnabled = true
@@ -1040,7 +1203,7 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 		dep.CaddyEnabled = *body.CaddyEnabled
 	}
 	dep.CaddyConfig = body.CaddyConfig
-	// Hash once up front so the snippet applied on target is byte-identical to what gets saved.
+	// 只生成一次口令摘要，确保远端配置和最终保存的内容一致。
 	if err := deploystore.HashBasicAuthPass(&dep.CaddyConfig); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -1074,6 +1237,14 @@ func (s *Server) handleCaddyApply(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	dep, err = s.Store.UpdateDeployment(id, *dep)
+	if errors.Is(err, deploystore.ErrDeploymentReceipt) {
+		writeErr(w, http.StatusConflict, fmt.Errorf("远端已应用 Caddy 配置，%w", err))
+		return
+	}
+	if errors.Is(err, deploystore.ErrDeploymentChanged) {
+		writeErr(w, http.StatusConflict, errors.New("远端已应用 Caddy 配置，本机实例已变化，未覆盖新配置，请先核实远端状态"))
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("Caddy 已生效，但保存配置失败: %w", err))
 		return

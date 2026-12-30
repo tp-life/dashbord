@@ -12,6 +12,20 @@ import (
 	"github.com/tp-life/workbench/syncer"
 )
 
+// snapshotTask 接收 rec（快照中的单条任务），返回已校验的便携任务或格式、归属、类型与生命周期错误。
+// 预览与实际恢复共用纯解析步骤，未知分类不得在预览时通过、写入时降格。此处不查询或锁定数据库。
+func snapshotTask(rec syncer.ChangeRecord) (projectTaskPayload, error) {
+	version, err := decodePlan("task", rec.EntityID, rec.Payload)
+	t := version.task
+	if err != nil {
+		return projectTaskPayload{}, err
+	}
+	if strings.TrimSpace(t.Title) == "" || t.Number <= 0 || (t.Status != "" && !validTaskStatus[t.Status]) {
+		return projectTaskPayload{}, errors.New("任务数据无效")
+	}
+	return t, nil
+}
+
 // projectRestorePolicy 按适配器实例限定恢复权限，常规同步和其他所有者无法复用本次请求。
 type projectRestorePolicy struct{ adapter *ProjectsAdapter }
 
@@ -28,7 +42,7 @@ func (a *ProjectsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 	var res syncer.RestoreResult
 	// 同时约束项目自有字段和委托部署所有者的选项，不改变内核传给其他适配器的值。
 	session, _ := ctx.Value(projectRestorePolicy{a}).(*restoreSession)
-	if err := a.st.enterProjectWrite(session); err != nil {
+	if err := a.st.enterProjectWrite(ctx, session, true); err != nil {
 		return res, err
 	}
 	defer a.st.endProjectWrite()
@@ -85,14 +99,15 @@ func (a *ProjectsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 			}
 		}
 	}
-	deps := groups["deployment"]
+	// 环境与实例由同一部署分区在一个事务恢复，项目所有者只传递版本化信封。
+	deps := append(groups["deploy_environment"], groups["deployment"]...)
 	bridge := a.st.hooks.DeploymentSync
 	if len(deps) != 0 && bridge == nil {
 		return res, errors.New("快照含部署记录，部署恢复能力不可用")
 	}
 	// 先确认部署所有者支持条件写入，避免项目提交后才发现无法检查实例版本。
 	checked, _ := bridge.(checkedDeploymentRestoreV1)
-	if session != nil && len(deps) > 0 && checked == nil {
+	if session != nil && len(deps) > 0 && session.deliverDeployments == nil && checked == nil {
 		return res, errors.New("部署模块无法核对安全副本，请升级后重试")
 	}
 	// 预览之后仍可能记录新的冲突。直接调用恢复接口也必须重新核对完整范围，不能以旧预览代替提交条件。
@@ -115,7 +130,7 @@ func (a *ProjectsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 			}
 		}
 		// 先恢复来源明确覆盖的项目归属，再写组清理凭证。仍在使用原组的本机独有项目由触发器保护，整批回滚。
-		for _, kind := range []string{projectDeletionKind, taskDeletionKind, milestoneDeletionKind, "group", "project", groupDeletionKind, "release_plan", "milestone", "task"} {
+		for _, kind := range []string{projectDeletionKind, taskDeletionKind, milestoneDeletionKind, iterationDeletionKind, requirementDeletionKind, "group", "project", groupDeletionKind, "release_plan", "run_profile", "workflow", "milestone", "iteration", "requirement", "task"} {
 			for _, rec := range groups[kind] {
 				if err := ctx.Err(); err != nil {
 					return res, err
@@ -123,6 +138,25 @@ func (a *ProjectsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 				if err := a.st.restoreRecord(tx, rec, opts.IncludeCredentials); err != nil {
 					return res, fmt.Errorf("恢复 %s/%s 失败：%w", kind, rec.EntityID, err)
 				}
+			}
+		}
+		// 快照顺序不保证父项在前。等全部行落入同一事务后，逐个复核受影响的上下游，违规时整批回滚。
+		// 仅核对本次写入的迭代及引用它的任务。无关项目的遗留数据不应阻止单项恢复。
+		// 任务与迭代均可先到，内连接只在两端都存在时判定归属，缺失的目标留待同步。
+		for _, rec := range groups["iteration"] {
+			var invalid bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM projects_iterations i JOIN projects_tasks t ON t.iteration_id=i.id
+ WHERE i.id=? AND i.project_id<>t.project_id)`, rec.EntityID).Scan(&invalid); err != nil {
+				return res, err
+			}
+			if invalid {
+				return res, errIterationConflict
+			}
+		}
+		for _, rec := range groups["task"] {
+			if err := validateRestoredHierarchy(tx, rec.EntityID); err != nil {
+				return res, err
 			}
 		}
 		// 与本模块首批写入原子登记中断标记，避免进程在部署事务或同步账本提交前退出而丢失暂停状态。
@@ -140,6 +174,8 @@ func (a *ProjectsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 		if err := tx.Commit(); err != nil {
 			return res, err
 		}
+		// 恢复可能替换授权、任务和关联笔记，旧会话不能跨越恢复边界。
+		a.st.aiRuns.cancel("")
 		res.Restored = len(seen) - len(deps)
 	}
 	if len(deps) == 0 {
@@ -151,7 +187,10 @@ func (a *ProjectsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 	}
 	var n int
 	var err error
-	if session != nil {
+	if session != nil && session.deliverDeployments != nil {
+		// 部署所有者已预检该版本，只有本次专用交付函数获准进入恢复事务，不向普通接口开放绕行。
+		n, err = session.deliverDeployments(ctx, deps, opts)
+	} else if session != nil {
 		n, err = checked.RestoreCheckedV1(ctx, deps, opts, session.deployments)
 	} else {
 		n, err = bridge.RestoreSnapshot(ctx, deps, opts)
@@ -178,7 +217,7 @@ func (s *Store) restoreRecord(tx *sql.Tx, rec syncer.ChangeRecord, includeCreden
 			return err
 		}
 		return putProjectDeletion(tx, d)
-	case groupDeletionKind, taskDeletionKind, milestoneDeletionKind:
+	case groupDeletionKind, taskDeletionKind, iterationDeletionKind, requirementDeletionKind, milestoneDeletionKind:
 		// 备份只补齐本机缺少的保护，不允许靠恢复操作清理现存任务。数据库触发器在同一事务中复核互斥性。
 		d, err := decodeDeletion(rec.Payload, strings.TrimSuffix(rec.EntityType, "_deletion"), rec.EntityID)
 		if err != nil {
@@ -196,8 +235,45 @@ func (s *Store) restoreRecord(tx *sql.Tx, rec syncer.ChangeRecord, includeCreden
 		if decodePortable(rec.Payload, &p) != nil || strings.TrimSpace(p.Name) == "" {
 			return errors.New("项目数据无效")
 		}
-		_, err := s.upsertProject(tx, fromProjectPayload(rec.EntityID, p), includeCredentials && p.HasSecrets)
+		// 快照表达期望的有效引用。恢复旧选择也需保留更高的删除版本，避免旧设备重放后再次翻转。
+		if err := p.Knowledge.Validate(); err != nil {
+			return err
+		}
+		if err := p.BriefTemplates.Validate(); err != nil {
+			return err
+		}
+		var previous, templatesJSON string
+		err := tx.QueryRow("SELECT knowledge_json,brief_templates_json FROM projects_items WHERE id=?", rec.EntityID).Scan(&previous, &templatesJSON)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			// 显式恢复以快照时的模板为准。把快照后新增的模板记为移除，避免离线设备把它们再次带回。
+			templates, e := decodeBriefTemplates(templatesJSON)
+			if e != nil {
+				return e
+			}
+			p.BriefTemplates, e = templates.Restore(p.BriefTemplates)
+			if e != nil {
+				return e
+			}
+			current, e := decodeKnowledge(previous)
+			if e != nil {
+				return e
+			}
+			p.Knowledge, err = current.Restore(p.Knowledge)
+			if err != nil {
+				return err
+			}
+		}
+		_, err = s.upsertProject(tx, fromProjectPayload(rec.EntityID, p), includeCredentials && p.HasSecrets)
 		return err
+	case "run_profile", "workflow":
+		v, err := decodeRunProfile(rec.EntityType, rec.EntityID, rec.Payload)
+		if err != nil {
+			return err
+		}
+		return insertRunProfile(tx, v, false)
 	case "release_plan":
 		p, err := decodeReleasePlan(rec.EntityID, rec.Payload)
 		if err != nil {
@@ -205,6 +281,12 @@ func (s *Store) restoreRecord(tx *sql.Tx, rec syncer.ChangeRecord, includeCreden
 		}
 		_, err = insertReleasePlan(tx, p, false)
 		return err
+	case "iteration", "requirement":
+		p, err := decodePlan(rec.EntityType, rec.EntityID, rec.Payload)
+		if err != nil {
+			return err
+		}
+		return p.write(tx)
 	case "milestone":
 		var m projectMilestonePayload
 		if decodePortable(rec.Payload, &m) != nil || m.ProjectID == "" || strings.TrimSpace(m.Title) == "" {
@@ -212,11 +294,11 @@ func (s *Store) restoreRecord(tx *sql.Tx, rec syncer.ChangeRecord, includeCreden
 		}
 		return upsertMilestone(tx, fromMilestonePayload(rec.EntityID, m))
 	case "task":
-		var t projectTaskPayload
-		if decodePortable(rec.Payload, &t) != nil || t.ProjectID == "" || strings.TrimSpace(t.Title) == "" || t.Number <= 0 || (t.Status != "" && !validTaskStatus[t.Status]) {
-			return errors.New("任务数据无效")
+		t, err := snapshotTask(rec)
+		if err != nil {
+			return err
 		}
-		_, err := upsertTask(tx, fromTaskPayload(rec.EntityID, t), true)
+		_, err = upsertTask(tx, fromTaskPayload(rec.EntityID, t), true)
 		return err
 	default:
 		return errors.New("无法识别的项目记录")

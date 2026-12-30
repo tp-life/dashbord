@@ -9,6 +9,14 @@ import (
 
 // localsvcCapabilitySpecs 由注册入口和宿主清单共用，避免漏掉进程控制的执行权限。
 var localsvcCapabilitySpecs = []module.CapabilitySpec{
+	{
+		ID:              sudoInputV1,
+		Title:           "提供本机提权认证输入",
+		Description:     "仅向授权的内置执行器填写当前命令的一次性认证输入，不返回密码或执行命令",
+		Effect:          "privileged",
+		Visibility:      "compiled_only",
+		RequiredHostCap: "local.services",
+	},
 	{ID: referenceLookupV1, Title: "查询本机服务关联", Description: "仅按指定标识向内置反向引用索引返回本机服务的可见名称和关联标识", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取本机服务关联摘要"},
 	{
 		ID:          projectImpactV1,
@@ -16,6 +24,12 @@ var localsvcCapabilitySpecs = []module.CapabilitySpec{
 		Description: "仅向内置项目模块提供服务数量、最近采样和重建统计，不读取命令或凭据",
 		Effect:      "read",
 		Visibility:  "compiled_only",
+	},
+	{
+		ID:          workflowProcessV1,
+		Title:       "托管项目工作流服务",
+		Description: "仅为内置项目工作流核对已登记的关联进程、等待就绪和释放本次启动的实例",
+		Effect:      "privileged", Visibility: "compiled_only", RequiredHostCap: "local.services",
 	},
 	{
 		ID:              deploymentProcessV1,

@@ -1,9 +1,11 @@
+// 宿主负责本机同步设置、设备身份与账本接线。连接凭据及本机密钥代次不登记为跨端业务变更。
 package store
 
 import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 
 	"github.com/google/uuid"
@@ -218,8 +220,21 @@ CREATE INDEX IF NOT EXISTS idx_sync_conflicts_open ON sync_conflicts(resolved, c
 	return nil
 }
 
-// GetSyncSettings returns the independent sync configuration, initializing a stable device_id once.
+// GetSyncSettings 无参数，返回本机同步设置或解密、读取、初始化错误。
+// 常规读取只依赖 SQLite 的单行快照。首次初始化需要与设置保存串行，防止两个请求生成不同设备身份。
 func (s *Store) GetSyncSettings() (SyncSettings, error) {
+	current, err := s.readSyncSettings()
+	if err != nil || strings.TrimSpace(current.DeviceID) != "" {
+		return current, err
+	}
+	s.syncSettingsMu.Lock()
+	defer s.syncSettingsMu.Unlock()
+	return s.ensureSyncSettingsLocked()
+}
+
+// readSyncSettings 无参数，只读并归一化设置，返回现有值或存储、解码错误。
+// 读取本身不创建身份，避免在取得写锁前生成后续请求无法复用的设备标识。
+func (s *Store) readSyncSettings() (SyncSettings, error) {
 	def := DefaultSyncSettings()
 	var raw json.RawMessage
 	found, err := s.getEncryptedSetting(syncSettingsKey, &raw)
@@ -232,18 +247,56 @@ func (s *Store) GetSyncSettings() (SyncSettings, error) {
 			return def, err
 		}
 	}
-	if strings.TrimSpace(out.DeviceID) == "" {
-		out.DeviceID = uuid.NewString()
-		out = out.Normalized(def)
-		_ = s.saveEncryptedSetting(syncSettingsKey, out)
-		return out, nil
-	}
 	return out.Normalized(def), nil
 }
 
-// SaveSyncSettings persists sync settings while preserving SecretKey and Passphrase if omitted.
+// ensureSyncSettingsLocked 无参数，返回已持久化身份的本机设置或存储错误。调用方必须持有 syncSettingsMu。
+// 等锁期间可能已经保存过设备和授权，必须重新读取；单行加密写入由 SQLite 原子提交，无需跨表事务。
+func (s *Store) ensureSyncSettingsLocked() (SyncSettings, error) {
+	current, err := s.readSyncSettings()
+	if err != nil || strings.TrimSpace(current.DeviceID) != "" {
+		return current, err
+	}
+	current.DeviceID = uuid.NewString()
+	current = current.Normalized(DefaultSyncSettings())
+	if err := s.saveEncryptedSetting(syncSettingsKey, current); err != nil {
+		return SyncSettings{}, err
+	}
+	return current, nil
+}
+
+// BackupLedger 无参数，返回独立的内核账本句柄，无错误。共用原库连接和密钥，不建新表。
+// 临时备份引擎初始化时会安装时钟和出站回调，单独的句柄可避免覆盖常驻同步引擎的回调。
+func (s *Store) BackupLedger() *wbstore.SyncTables {
+	return wbstore.NewSyncTables(s.db, s.cipher)
+}
+
+// ConfirmBackupEpoch 接收 base（SyncSettings，导出时设置）和 epoch（int，内核确认的远端密钥代次）。
+// 返回确认后的设置或冲突、存储错误。与同一宿主的配置保存共用锁，只改本机代次，不登记出站。
+// 复核时禁止拿过期配置覆盖新桶、设备和凭据授权。单行密文替换由 SQLite 原子提交。
+func (s *Store) ConfirmBackupEpoch(base SyncSettings, epoch int) (SyncSettings, error) {
+	s.syncSettingsMu.Lock()
+	defer s.syncSettingsMu.Unlock()
+	current, err := s.ensureSyncSettingsLocked()
+	if err != nil {
+		return SyncSettings{}, err
+	}
+	if !reflect.DeepEqual(current, base) || epoch <= 0 {
+		return SyncSettings{}, errors.New("备份期间同步设置已变化，请重新备份")
+	}
+	current.KeyEpoch = epoch
+	if err := s.saveEncryptedSetting(syncSettingsKey, current); err != nil {
+		return SyncSettings{}, err
+	}
+	return current, nil
+}
+
+// SaveSyncSettings 接收 in（SyncSettings，用户设置），返回实际保存值或读取、加密错误。
+// 本机同一仓储串行执行读取与保存，保留省略的凭据，避免备份确认代次时覆盖并行编辑。
 func (s *Store) SaveSyncSettings(in SyncSettings) (SyncSettings, error) {
-	cur, err := s.GetSyncSettings()
+	s.syncSettingsMu.Lock()
+	defer s.syncSettingsMu.Unlock()
+	cur, err := s.ensureSyncSettingsLocked()
 	if err != nil {
 		return SyncSettings{}, err
 	}

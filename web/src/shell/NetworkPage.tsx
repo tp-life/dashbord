@@ -1,29 +1,27 @@
-/** 宿主只负责插槽的装配与开关，不转发任何业务类型或设备数据。 */
-import { shellApi, useFeatures } from '@workbench/shell'
+/** 组网页组合根只装配各模块公开的第一版插槽，业务数据由提供者读取并裁剪。 */
+import { useFeatures } from '@workbench/shell'
 import { CredentialChoicesV1, remoteAccessV1 } from '@workbench-modules/remoteaccess/setup'
+import { useNetworkMachinesV1 } from '@workbench-modules/deploy/networkPorts'
+import { FrpMachinesV1, useFrpNetworkV1 } from '@workbench-modules/frp/NetworkWorkspace'
 import { TailscaleModule } from '../modules/tailscale/TailscaleModule'
+import { NetworkMachinesV1 } from '../modules/tailscale/machines'
 
-/** 适配宿主保留的机器和密钥目录接口，无参数。返回展示字段，任一来源不可用时只清空对应列表。 */
-async function readCredentialChoices() {
-  type Host = { id: string; name: string; username: string; host: string }
-  type Key = { id: string; name: string; fingerprint?: string }
-  const [hosts, keys] = await Promise.all([
-    shellApi<Host[]>('/api/hosts').catch(() => []),
-    shellApi<{ ssh_keys: Key[] }>('/api/ssh-keys').then((res) => res.ssh_keys).catch(() => []),
-  ])
-  return {
-    hosts: (hosts ?? []).map(({ id, name, username, host }) => ({ id, name, username, host })),
-    sshKeys: (keys ?? []).map(({ id, name, fingerprint }) => ({ id, name, fingerprint })),
-  }
-}
-
-/** 按 active（布尔前台标记）装配组网页，返回页面。停用时移除远程动作和工作区。 */
+/** 接收 active（boolean，前台状态），返回组网页。功能关闭时撤下端口，避免隐藏页面继续持有凭据候选或会话入口。 */
 export function NetworkPage({ active }: { active: boolean }) {
   const { enabled } = useFeatures()
-  const available = enabled('network') && enabled('remote_access')
+  const network = enabled('network')
+  const available = network && enabled('remote_access')
+  const directory = useNetworkMachinesV1()
+  const machines = network && enabled('projects') ? directory : null
+  const tunnels = useFrpNetworkV1(active && network)
+  if (!network) return null
   return (
-    <CredentialChoicesV1.Provider value={available ? readCredentialChoices : null}>
-      <TailscaleModule active={active} remote={available ? remoteAccessV1 : undefined} />
+    <CredentialChoicesV1.Provider value={available && machines ? machines.readCredentialChoices : null}>
+      <NetworkMachinesV1.Provider value={machines?.navigation ?? null}>
+        <FrpMachinesV1.Provider value={machines?.installers ?? null}>
+          <TailscaleModule active={active} tunnels={tunnels} remote={available ? remoteAccessV1 : undefined} />
+        </FrpMachinesV1.Provider>
+      </NetworkMachinesV1.Provider>
     </CredentialChoicesV1.Provider>
   )
 }

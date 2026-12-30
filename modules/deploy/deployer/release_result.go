@@ -2,14 +2,17 @@
 package deployer
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"strings"
 
 	"dashbord/modules/deploy/caddy"
 	"dashbord/modules/deploy/domain/delivery"
 	"dashbord/modules/deploy/model"
+	"dashbord/modules/deploy/targetguard"
 	"dashbord/modules/hostkit/sshkit"
 )
 
@@ -18,6 +21,11 @@ import (
 func verifyPackage(a *deploymodel.Artifact, project, platform string) error {
 	if err := delivery.ValidateArtifact(project, platform, a.ProjectID, a.Arch, a.Version); err != nil {
 		return err
+	}
+	// 旧记录可能没有大小，仍需核对内容摘要。新记录如长度漂移，必须在连接主机前停止。
+	info, err := os.Lstat(a.FilePath)
+	if err != nil || !info.Mode().IsRegular() || a.SizeBytes > 0 && info.Size() != a.SizeBytes {
+		return errors.New("本机产物缺失、文件类型或大小不匹配，请重新打包")
 	}
 	digest, err := fileSHA256(a.FilePath)
 	if err != nil {
@@ -40,15 +48,18 @@ func verifyCurrent(client sshkit.Target, dir, version string) error {
 	return nil
 }
 
-// applyProxy 将 dep（*deploymodel.Deployment）的代理配置交给 client（sshkit.Target），emit 转发阶段日志。
-// 返回配置校验或重载错误。单实例测试可注入隔离实现，避免写入开发机的系统配置。
-func (e *Engine) applyProxy(client sshkit.Target, dep *deploymodel.Deployment, emit func(string, string, ...any)) error {
-	apply := e.ApplyCaddy
-	if apply == nil {
-		apply = caddy.Apply
+// applyProxy 接收 ctx（任务上下文）、client（目标）、dep（部署配置）、emit（阶段日志）与 check（代理重载后的检查），返回代理或检查错误。
+// 自定义适配器不提供现场恢复能力，失败后不推断旧站点已生效。默认适配器持有现场直至检查完成。
+func (e *Engine) applyProxy(ctx context.Context, client sshkit.Target, dep *deploymodel.Deployment, emit func(string, string, ...any), check func() error) error {
+	// 接收代理进度 msg（string），无返回值。保持原文，不作为格式字符串解释。
+	log := func(msg string) { emit("caddy", "%s", msg) }
+	if e.ApplyCaddy == nil {
+		return caddy.ApplyChecked(ctx, client, dep, log, check)
 	}
-	// 参数 msg（string）来自代理工具，不允许作为格式字符串。无返回值，失败由 apply 返回。
-	return apply(client, dep, func(msg string) { emit("caddy", "%s", msg) })
+	if err := e.ApplyCaddy(client, dep, log); err != nil {
+		return err
+	}
+	return check()
 }
 
 // finishAttempt 保存 r（deploymodel.Release）与 dep（实例初始快照），runtime 为可选实例结果，cause 为最初执行错误。
@@ -67,4 +78,17 @@ func (e *Engine) finishAttempt(r deploymodel.Release, dep *deploymodel.Deploymen
 		fallback = &r
 	}
 	return fallback, errors.Join(cause, writeErr, second)
+}
+
+// finishTargetClaim 接收 claim（目标占用）、result（本机最终流水）及 cause（交付错误），返回包含目标收尾失败的原始错误。
+// 已取消或本机回执丢失时不能推断成功。终态仅描述本实例的一次操作，不代表整批完成或之后仍然健康。
+func finishTargetClaim(claim *targetguard.Claim, result *deploymodel.Release, cause error) error {
+	status := "unverified"
+	if result != nil && (result.Status == "failed" || result.Status == "success" && cause == nil) {
+		status = result.Status
+	}
+	if err := claim.Finish(status); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
 }

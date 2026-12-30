@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/modules/projects/domain/disclosure"
 	"github.com/go-chi/chi/v5"
 	ai "github.com/tp-life/workbench/ai"
 )
@@ -60,7 +61,22 @@ func (e *aiSSE) Finish(res ai.Result, err error) {
 
 // mountAI 接收 chi 路由器并注册项目助手，无返回值。独立预览路由避免旧服务器忽略参数后直接发送。
 func (m *Module) mountAI(r chi.Router) {
+	r.Get("/projects-hub/{id}/handoff-templates", m.handleBriefTemplates)
+	r.Post("/projects-hub/{id}/handoff-templates", m.handleBriefTemplates)
 	r.Get("/projects-hub/ai/status", m.handleAIStatus)
+	r.Post("/projects-hub/{id}/tasks/{tid}/handoff/materials", m.handleAssistantCandidates)
+	r.Post("/projects-hub/{id}/tasks/{tid}/handoff/{operation}", m.handleHandoff)
+	r.Get("/projects-hub/{id}/ai/policy", m.handleAIPolicy)
+	r.Post("/projects-hub/{id}/ai/stop", m.handleAIStop)
+	r.Post("/projects-hub/{id}/ai/policy", m.handleAIPolicy)
+	r.Get("/projects-hub/{id}/ai/context", m.handleAIContext)
+	r.Post("/projects-hub/{id}/ai/materials", m.handleAssistantCandidates)
+	r.Post("/projects-hub/{id}/ai/commits", m.handleAssistantCommits)
+	r.Post("/projects-hub/{id}/ai/commit-files", m.handleAssistantFiles)
+	r.Post("/projects-hub/{id}/ai/ask/preview", m.handleAIAsk)
+	r.Post("/projects-hub/{id}/ai/ask", m.handleAIAsk)
+	r.Post("/projects-hub/{id}/ai/report-polish/preview", m.handleReportPolish)
+	r.Post("/projects-hub/{id}/ai/report-polish", m.handleReportPolish)
 	r.Post("/projects-hub/{id}/ai/commit-message", m.handleAICommitMessage)
 	r.Post("/projects-hub/{id}/ai/commit-message/preview", m.handleAICommitMessage)
 	r.Post("/projects-hub/{id}/ai/diagnose", m.handleAIDiagnose)
@@ -71,8 +87,13 @@ func (m *Module) mountAI(r chi.Router) {
 	r.Post("/projects-hub/{id}/ai/summary/preview", m.handleAISummary)
 }
 
-// requireAI 接收 HTTP 响应，返回模型是否可用。未配置时写出前置条件错误。
-func (m *Module) requireAI(w http.ResponseWriter) bool {
+// requireAI 接收 HTTP 响应与请求，返回是否允许采集上下文。先检查身份与项目限制，失败时不读取仓库或远端日志。
+func (m *Module) requireAI(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Set("Cache-Control", "no-store")
+	if m.aiOwner(r) == "" || !m.st.allowsAI(r.Context(), chi.URLParam(r, "id")) {
+		writeErr(w, 403, errors.New("项目不可用或已禁止 AI 使用"))
+		return false
+	}
 	if m.AI == nil || !m.AI.Configured() {
 		writeErr(w, http.StatusPreconditionFailed, errors.New("尚未配置 AI 模型，请先前往面板设置 › AI 进行配置"))
 		return false
@@ -104,11 +125,7 @@ func tailUTF8(s string, maxBytes int) string {
 
 // handleAICommitMessage 接收 HTTP 响应与请求，读取本项目允许的文件并预览或生成提交说明。无返回值，来源无效时写出错误。
 func (m *Module) handleAICommitMessage(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w) {
-		return
-	}
-	p, dir, ok := m.project(w, r)
-	if !ok {
+	if !m.requireAI(w, r) {
 		return
 	}
 	var in struct {
@@ -117,7 +134,16 @@ func (m *Module) handleAICommitMessage(w http.ResponseWriter, r *http.Request) {
 		Style        string   `json:"style"` // conventional | plain
 		Lang         string   `json:"lang"`  // zh | en
 	}
-	if !decode(w, r, &in) || !m.aiReviews.allowAIRead(w, r, in.Confirmation) {
+	if !decode(w, r, &in) {
+		return
+	}
+	r, permit := m.beginAIRead(w, r, "commit-message", &in, &in.Confirmation)
+	if permit == nil {
+		return
+	}
+	defer permit.release()
+	p, dir, ok := m.project(w, r)
+	if !ok {
 		return
 	}
 	if in.Style == "" {
@@ -132,7 +158,7 @@ func (m *Module) handleAICommitMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	scope := aiScope{action: "commit-message", source: dir, files: files, selected: in.Files, confirmation: in.Confirmation}
+	scope := aiScope{aiReadPermit: permit, source: dir, files: files, selected: in.Files}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "项目：%s\n%s", p.Name, changes)
 
@@ -156,40 +182,86 @@ func (m *Module) handleAICommitMessage(w http.ResponseWriter, r *http.Request) {
 
 // handleAIDiagnose 接收 HTTP 响应与请求，按项目和运行标识重新取日志。无返回值，缺失、跨项目或不完整的来源直接拒绝。
 func (m *Module) handleAIDiagnose(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w) {
+	if !m.requireAI(w, r) {
 		return
 	}
+	var in struct {
+		Confirmation string `json:"confirmation"`
+		Source       string `json:"source"`
+		// 选段使用独立来源值，旧服务不认识时必须拒绝，不能静默退回整个日志尾部。
+		LogSource   string                 `json:"log_source,omitempty"`
+		LogRevision string                 `json:"log_revision,omitempty"`
+		Lines       *disclosure.CILogRange `json:"lines,omitempty"`
+		RunID       string                 `json:"run_id"`
+		JobID       int64                  `json:"job_id"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	r, permit := m.beginAIRead(w, r, "diagnose", &in, &in.Confirmation)
+	if permit == nil {
+		return
+	}
+	defer permit.release()
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	var in struct {
-		Confirmation string `json:"confirmation"`
-		Source       string `json:"source"` // ci | script
-		RunID        string `json:"run_id"`
-		JobID        int64  `json:"job_id"`
-	}
-	if !decode(w, r, &in) || !m.aiReviews.allowAIRead(w, r, in.Confirmation) {
-		return
-	}
 	// 请求只标识来源，命令、标题和客户端缓存的日志均不可信。先校验归属，再读运行缓冲区。
 	var logText, source string
 	var truncated bool
+	scope := aiScope{aiReadPermit: permit}
+	if in.Source != "ci-lines" && (in.Lines != nil || in.LogSource != "" || in.LogRevision != "") {
+		writeErr(w, 400, errors.New("日志选段必须单独核对"))
+		return
+	}
 	switch {
 	case in.Source == "script" && in.RunID != "":
 		m.runs.mu.Lock()
 		run := m.runs.byID[in.RunID]
 		m.runs.mu.Unlock()
-		if run == nil || run.snapshot().ProjectID != p.ID {
+		if run == nil || run.snapshot().ProjectID != p.ID || run.binding != "" && run.binding != p.LocalDir {
 			writeErr(w, 404, errors.New("找不到本项目运行记录"))
 			return
 		}
-		logText, _, truncated = run.output(0)
+		// 新运行只允许诊断和界面相同的脱敏流。旧记录保留原有的全量过滤与截断拒绝规则。
+		if run.directory != nil {
+			state, safe, _, cut := run.consoleOutput(0)
+			if state.Status == "running" {
+				writeErr(w, 409, errors.New("请等待任务结束再诊断"))
+				return
+			}
+			logText, truncated = safe, cut
+		} else {
+			logText, _, truncated = run.output(0)
+		}
 		source = "script/" + in.RunID
-	case in.Source == "ci" && in.JobID > 0:
-		logText, truncated, err = m.fetchCIJobLog(r.Context(), p, in.JobID)
-		source = fmt.Sprintf("ci/%d", in.JobID)
+	case in.Source == "ci-lines" && in.JobID > 0 && in.RunID == "":
+		if in.Lines == nil || !in.Lines.Valid() || len(in.LogRevision) != 64 || len(in.LogSource) != 64 {
+			writeErr(w, 400, errors.New("请重新选择日志与连续行范围"))
+			return
+		}
+		snapshot, remote, readErr := m.readJobSnapshot(r.Context(), p, in.LogSource, in.JobID)
+		if readErr != nil || snapshot.Revision != in.LogRevision {
+			writeErr(w, 409, errCILogChanged)
+			return
+		}
+		logText, err = in.Lines.Excerpt(snapshot.Log, snapshot.Truncated)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		source = fmt.Sprintf("ci/%d · 第 %d–%d 行", in.JobID, in.Lines.From, in.Lines.To)
+		// recheck 接收 ctx（已登记停止的模型上下文），返回身份及平台授权是否保持一致。
+		// 发送阶段已经重新下载并核对整份日志。配置读取期间只再核对本机授权，避免替换已展示的选段。
+		scope.recheck = func(ctx context.Context) bool {
+			return m.currentLogSource(ctx, p.ID, in.LogSource, remote) && permit.valid(ctx, m, m.aiOwner(r), p.ID, permit.policy)
+		}
+	case in.Source == "ci":
+		// 旧客户端没有提供快照和行号。保留明确的升级提示，防止凭同号作业读取另一份日志。
+		writeErr(w, 409, errors.New("请刷新页面并选择需要诊断的日志行"))
+		return
 	default:
 		writeErr(w, 400, errors.New("请选择本项目的脚本或 CI 作业"))
 		return
@@ -199,7 +271,7 @@ func (m *Module) handleAIDiagnose(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("日志缺失或已截断，无法安全诊断"))
 		return
 	}
-	scope := aiScope{action: "diagnose", source: fmt.Sprintf("%s/%x", source, sha256.Sum256([]byte(logText))), confirmation: in.Confirmation}
+	scope.source = fmt.Sprintf("%s/%s/%x", source, in.LogRevision, sha256.Sum256([]byte(logText)))
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "项目：%s\n来源：%s\n失败日志：\n%s", p.Name, source, boundedAIText(logText, 16000, true))
 
@@ -212,29 +284,6 @@ func (m *Module) handleAIDiagnose(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// fetchCIJobLog 接收上下文、项目指针和作业号（int64），返回当前仓库作业日志、是否截断和上游错误。
-func (m *Module) fetchCIJobLog(ctx context.Context, p *Project, jobID int64) (string, bool, error) {
-	rr := m.resolveProjectRemote(ctx, p)
-	if p.GitAccountID != "" && rr.AccountID != p.GitAccountID {
-		return "", false, errors.New("项目账号不可用")
-	}
-	if rr.Provider == GitProviderGitLab {
-		return m.gitlabJobLog(ctx, rr, jobID)
-	}
-	// 与 CI 面板复用同一账号及平台；自定义账号缺少凭据时不能隐式退回本机默认账号。
-	if rr.Provider == GitProviderGitHub && rr.RepoPath != "" {
-		if rr.AccountID != "" && rr.AccountID != BuiltinGitHubAccountID && strings.TrimSpace(rr.Token) == "" {
-			return "", false, errors.New("当前账号没有 CI 凭据")
-		}
-		gh, err := m.githubClientFor(ctx, rr)
-		if err != nil {
-			return "", false, err
-		}
-		return gh.jobLog(ctx, rr.RepoPath, jobID)
-	}
-	return "", false, errors.New("未关联 CI 仓库")
-}
-
 // DecomposedTask 是尚未经过用户确认的任务草稿。
 type DecomposedTask struct {
 	Title            string `json:"title"`
@@ -245,12 +294,7 @@ type DecomposedTask struct {
 
 // handleAIDecomposePlan 接收 HTTP 响应与请求，预览或输出待人工审核的任务，绝不直接写库。无返回值，模型或解析失败写出错误。
 func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w) {
-		return
-	}
-	p, err := m.st.GetProject(chi.URLParam(r, "id"))
-	if err != nil {
-		storeErr(w, err)
+	if !m.requireAI(w, r) {
 		return
 	}
 	var in struct {
@@ -258,7 +302,17 @@ func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
 		Prompt       string `json:"prompt"`
 		MilestoneID  string `json:"milestone_id"`
 	}
-	if !decode(w, r, &in) || !m.aiReviews.allowAIRead(w, r, in.Confirmation) {
+	if !decode(w, r, &in) {
+		return
+	}
+	r, permit := m.beginAIRead(w, r, "decompose-plan", &in, &in.Confirmation)
+	if permit == nil {
+		return
+	}
+	defer permit.release()
+	p, err := m.st.GetProject(chi.URLParam(r, "id"))
+	if err != nil {
+		storeErr(w, err)
 		return
 	}
 	prompt := strings.TrimSpace(in.Prompt)
@@ -267,6 +321,11 @@ func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 列表查询本身不接收请求上下文，上一项取材被停止时不得再开始下一项。
+	if r.Context().Err() != nil {
+		writeErr(w, 409, errAIContext)
+		return
+	}
 	existingTasks, _ := m.st.ListTasks(TaskFilter{ProjectID: p.ID, Open: true})
 	var existingTitles []string
 	for _, t := range existingTasks {
@@ -277,6 +336,11 @@ func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	msTitle := ""
 	if in.MilestoneID != "" {
+		// 列表查询本身不接收请求上下文，上一项取材被停止时不得再开始下一项。
+		if r.Context().Err() != nil {
+			writeErr(w, 409, errAIContext)
+			return
+		}
 		if ms, merr := m.st.ListMilestones(p.ID); merr == nil {
 			for _, mi := range ms {
 				if mi.ID == in.MilestoneID {
@@ -309,7 +373,7 @@ func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
 		Messages:  []ai.Message{{Role: "user", Content: sb.String()}},
 		MaxTokens: 1400,
 	}
-	scope := aiScope{action: "decompose-plan", source: in.MilestoneID, confirmation: in.Confirmation}
+	scope := aiScope{aiReadPermit: permit, source: in.MilestoneID}
 	client := m.reviewAI(w, r, p.ID, scope, &req)
 	if client == nil {
 		return
@@ -367,25 +431,30 @@ func parseDecomposedTasks(raw string) ([]DecomposedTask, error) {
 
 // handleAISummary 接收 HTTP 响应与请求，从当前项目读取区间内的提交与计划。无返回值，模型或授权错误经 HTTP 返回。
 func (m *Module) handleAISummary(w http.ResponseWriter, r *http.Request) {
-	if !m.requireAI(w) {
-		return
-	}
-	p, err := m.st.GetProject(chi.URLParam(r, "id"))
-	if err != nil {
-		storeErr(w, err)
+	if !m.requireAI(w, r) {
 		return
 	}
 	var in struct {
 		Confirmation string `json:"confirmation"`
 		Days         int    `json:"days"` // 默认最近七天
 	}
-	if !decode(w, r, &in) || !m.aiReviews.allowAIRead(w, r, in.Confirmation) {
+	if !decode(w, r, &in) {
+		return
+	}
+	r, permit := m.beginAIRead(w, r, "summary", &in, &in.Confirmation)
+	if permit == nil {
+		return
+	}
+	defer permit.release()
+	p, err := m.st.GetProject(chi.URLParam(r, "id"))
+	if err != nil {
+		storeErr(w, err)
 		return
 	}
 	if in.Days <= 0 || in.Days > 90 {
 		in.Days = 7
 	}
-	scope := aiScope{action: "summary", source: fmt.Sprint(in.Days), confirmation: in.Confirmation}
+	scope := aiScope{aiReadPermit: permit, source: fmt.Sprint(in.Days)}
 	cutoff := time.Now().AddDate(0, 0, -in.Days)
 
 	var sb strings.Builder
@@ -412,13 +481,18 @@ func (m *Module) handleAISummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 列表查询本身不接收请求上下文，上一项取材被停止时不得再开始下一项。
+	if r.Context().Err() != nil {
+		writeErr(w, 409, errAIContext)
+		return
+	}
 	if tasks, terr := m.st.ListTasks(TaskFilter{ProjectID: p.ID}); terr == nil {
 		var doneRecent, doing, overdue []string
 		now := time.Now()
 		for _, t := range tasks {
 			switch t.Status {
 			case TaskDone:
-				if t.DoneAt != nil && !t.DoneAt.Before(cutoff) {
+				if t.EndReason == "" && t.DoneAt != nil && !t.DoneAt.Before(cutoff) {
 					doneRecent = append(doneRecent, fmt.Sprintf("- #%d %s", t.Number, t.Title))
 				}
 			case TaskDoing:
@@ -440,6 +514,11 @@ func (m *Module) handleAISummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 列表查询本身不接收请求上下文，上一项取材被停止时不得再开始下一项。
+	if r.Context().Err() != nil {
+		writeErr(w, 409, errAIContext)
+		return
+	}
 	if ms, merr := m.st.ListMilestones(p.ID); merr == nil && len(ms) > 0 {
 		var msLines []string
 		for _, mi := range ms {

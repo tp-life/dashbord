@@ -1,3 +1,5 @@
+/** 项目部署插槽承载配置、运行证据和实例定位。所有运行数据来自部署自身的概览。 */
+import type { InspectionView } from '../inspection'
 import { useEffect, useRef, useState } from 'react'
 import { Download, Edit2, KeyRound, Rocket } from 'lucide-react'
 import type { ConfirmState } from '../runtime'
@@ -30,6 +32,7 @@ export interface ProjectDeployPanelProps extends ProjectDeployPanelExtras {
   deployProject?: Project
   projects: Project[]
   deployments: Deployment[]
+  inspections: ReadonlyMap<string, InspectionView>
   hosts: Host[]
   cfConfig?: CloudflareConfig | null
   /** Deploy data changed (configuration saved). */
@@ -51,6 +54,7 @@ export interface ProjectDeployPanelProps extends ProjectDeployPanelExtras {
 }
 
 /** 项目 › 部署: configuration, instances on machines and the artifact library of one project. */
+/** 接收 props（项目及部署能力），返回独立项目面板。未启用部署时降级到引导，不发起巡检。 */
 export function ProjectDeployPanel(props: ProjectDeployPanelProps) {
   const { project, deployProject: dp, onNotify } = props
   const [editing, setEditing] = useState<'enable' | 'edit' | null>(null)
@@ -224,6 +228,7 @@ export function ProjectDeployPanel(props: ProjectDeployPanelProps) {
 
       <DeploymentsPage
         projectId={dp.id}
+        inspections={props.inspections}
         deployments={props.deployments}
         projects={props.projects}
         hosts={props.hosts}

@@ -63,5 +63,5 @@ export const CAP = {
   projectScripts: 'projects.scripts',
   localServices: 'local.services',
   localBuild: 'local.build',
-  fileBrowser: 'local.file_browser',
+  fileBrowser: 'deploy.fs',
 } as const

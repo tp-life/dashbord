@@ -69,9 +69,13 @@ func (s *Store) scope(ctx context.Context, tx *sql.Tx, id string) (projectScope,
 		return scope, err
 	}
 	scope.Scripts = len(definitions)
-	rows, err := tx.QueryContext(ctx, `SELECT 'task' kind,id,coalesce(milestone_id,''),lifecycle_json,CAST(updated_at AS TEXT),recycle_pending_at IS NOT NULL FROM projects_tasks WHERE project_id=?
- UNION ALL SELECT 'milestone',id,'',lifecycle_json,CAST(updated_at AS TEXT),recycle_pending_at IS NOT NULL FROM projects_milestones WHERE project_id=?
- UNION ALL SELECT 'release_plan',id,'','','',needs_outbox FROM projects_release_plans WHERE project_id=? ORDER BY kind,id`, id, id, id)
+	rows, err := tx.QueryContext(ctx, `SELECT 'task' kind,id,coalesce(milestone_id,''),coalesce(iteration_id,''),lifecycle_json,CAST(updated_at AS TEXT),recycle_pending_at IS NOT NULL FROM projects_tasks WHERE project_id=?
+ UNION ALL SELECT 'milestone',id,'','',lifecycle_json,CAST(updated_at AS TEXT),recycle_pending_at IS NOT NULL FROM projects_milestones WHERE project_id=?
+ UNION ALL SELECT 'iteration',id,'','',lifecycle_json,CAST(updated_at AS TEXT),recycle_pending_at IS NOT NULL FROM projects_iterations WHERE project_id=?
+ UNION ALL SELECT 'requirement',id,'','',lifecycle_json,CAST(updated_at AS TEXT),recycle_pending_at IS NOT NULL FROM projects_requirements WHERE project_id=?
+ UNION ALL SELECT 'release_plan',id,'','','','',needs_outbox FROM projects_release_plans WHERE project_id=?
+ UNION ALL SELECT 'run_profile',id,'','','','',needs_outbox FROM projects_run_profiles WHERE project_id=?
+ UNION ALL SELECT 'workflow',id,'','','','',needs_outbox FROM projects_workflows WHERE project_id=? ORDER BY kind,id`, id, id, id, id, id, id, id)
 	if err != nil {
 		return scope, err
 	}
@@ -80,7 +84,7 @@ func (s *Store) scope(ctx context.Context, tx *sql.Tx, id string) (projectScope,
 		var item lifecycle.Member
 		// 版本只用于比较同一设备的两次读取。显式转文本避免联合查询丢失时间类型，内容寻址的版本计划由标识判定变化。
 		var at string
-		if err = rows.Scan(&item.Kind, &item.ID, &item.Milestone, &raw, &at, &pending); err != nil {
+		if err = rows.Scan(&item.Kind, &item.ID, &item.Milestone, &item.Iteration, &raw, &at, &pending); err != nil {
 			return scope, err
 		}
 		state, err := readLifecycle(raw)
@@ -132,23 +136,27 @@ func (m *Module) deploymentSummary(ctx context.Context, id string) *deploymentIm
 
 // projectImpact 是浏览器可见的只读预检摘要。项目批次仅在恢复时提供，状态与数量均不含凭据或私有路径。
 type projectImpact struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Updated     time.Time         `json:"updated_at"`
-	Batch       string            `json:"batch,omitempty"`
-	Archived    bool              `json:"archived"`
-	Tasks       int               `json:"tasks"`
-	Milestones  int               `json:"milestones"`
-	Plans       int               `json:"plans"`
-	Scripts     int               `json:"scripts"`
-	Independent int               `json:"independent"`
-	Changed     int               `json:"changed"`
-	Pending     int               `json:"pending"`
-	Conflicts   int               `json:"conflicts"`
-	Active      int               `json:"active"`
-	References  projectReferences `json:"references"`
-	Deployment  *deploymentImpact `json:"deployment"`
-	Token       string            `json:"token"`
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Updated      time.Time         `json:"updated_at"`
+	Batch        string            `json:"batch,omitempty"`
+	Archived     bool              `json:"archived"`
+	Tasks        int               `json:"tasks"`
+	Iterations   int               `json:"iterations"`
+	Requirements int               `json:"requirements"`
+	Milestones   int               `json:"milestones"`
+	Workflows    int               `json:"workflows"`
+	Profiles     int               `json:"profiles"`
+	Plans        int               `json:"plans"`
+	Scripts      int               `json:"scripts"`
+	Independent  int               `json:"independent"`
+	Changed      int               `json:"changed"`
+	Pending      int               `json:"pending"`
+	Conflicts    int               `json:"conflicts"`
+	Active       int               `json:"active"`
+	References   projectReferences `json:"references"`
+	Deployment   *deploymentImpact `json:"deployment"`
+	Token        string            `json:"token"`
 }
 
 // scopeLedger 只保存预检需要的计数和摘要，逐项基线及冲突正文不会返回浏览器。
@@ -269,8 +277,16 @@ func (m *Module) previewProject(ctx context.Context, id string) (projectImpact, 
 		switch r.Kind {
 		case "task":
 			out.Tasks++
+		case "iteration":
+			out.Iterations++
+		case "requirement":
+			out.Requirements++
 		case "milestone":
 			out.Milestones++
+		case "workflow":
+			out.Workflows++
+		case "run_profile":
+			out.Profiles++
 		case "release_plan":
 			out.Plans++
 		}

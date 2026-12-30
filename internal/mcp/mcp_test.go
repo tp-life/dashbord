@@ -31,7 +31,7 @@ func TestMCPHTTPEndpointAuthAndToolsList(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 
 	b := broker.New(func(string) bool { return true }, func() bool { return false }, nil)
-	sMod := search.New(search.DefaultProviders(st, nil)...)
+	sMod := search.New(search.DefaultProviders(nil, nil)...)
 	sMod.RegisterCapabilities(b)
 	reg := toolregistry.New(st, b, func(string) bool { return true })
 	toolregistry.RegisterFlagshipTools(reg, st, b)

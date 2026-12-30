@@ -21,6 +21,7 @@ import (
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 
+	"dashbord/modules/hostkit/dbguard"
 	"dashbord/modules/hostkit/sealjson"
 	"dashbord/modules/projects/contract"
 )
@@ -140,20 +141,28 @@ type StoreHooks struct {
 	GitAccounts GitAccountStore
 	// GetSSHKey resolves an optional managed SSH private key by ID for SSH git clone/fetch/push.
 	GetSSHKey func(id string) (*SSHKeyMaterial, error)
-	// DeploymentSync bridges legacy deployment entities into ProjectsAdapter.
+	// DeploymentSync 仅在部署所有者已注册时装配。空端口表示无法取得历史实例，不能解释为实例已删除。
 	DeploymentSync DeploymentSyncV1
 	// RepoRefreshMinutes returns the host's configured background git auto-refresh interval (0 = disabled).
 	RepoRefreshMinutes func() int
 }
 
-// Store encapsulates SQLite persistence for the standalone projects module.
+// Store 管理项目模块自己的数据及当前设备的写入保护。
 type Store struct {
+	// 只记录本进程在途请求，撤权或恢复快照时用于取消。
+	aiRuns aiRunBook
+	// 主库位置只供本机操作协调，不写入业务表、同步载荷或恢复副本。
+	writeLocation dbguard.Location
 	// 回执端口和恢复标志均为本机运行态，不持久化、不进入同步与备份。
 	peerMu    sync.RWMutex
 	peers     projectPeerPort
 	restoring atomic.Bool
 	// 串行化同一订阅者的事件投递与启动恢复。数据库唯一键负责跨实例去重。
 	unlinkMu sync.Mutex
+	// 视图实体在偏好通道独立登记。只串行本仓储的视图写入和补登，不占用项目回收锁。
+	viewMu sync.Mutex
+	// 键位、显示偏好与补登记串行，防止旧回执清除新待办。远端逐项合入也使用此锁。
+	optionMu sync.Mutex
 	// 串行本仓储任务增改、删除和补登记。数据库事务负责多连接写冲突，序号区分新旧操作。
 	removalMu sync.Mutex
 	wb        *wbstore.Store
@@ -686,6 +695,130 @@ CREATE TRIGGER projects_block_retired_group_update BEFORE UPDATE OF group_id ON 
  SELECT RAISE(ABORT,'不能关联已经永久清理的项目组');
 END;`,
 		},
+		{
+			// 命名视图属于全局偏好通道，数据由项目模块持有。组标识只是筛选条件，解散组不能级联清掉用户视图。
+			// 空正文保留已删除身份，防止迟到的创建重试复活旧视图。并发版本及补登时间均不随备份传递。
+			Version: 16,
+			UpSQL: `CREATE TABLE projects_list_views (
+ id TEXT PRIMARY KEY NOT NULL,
+ body TEXT CHECK(body IS NULL OR json_valid(body)),
+ revision TEXT NOT NULL,
+ pending_at DATETIME
+);
+CREATE INDEX projects_list_views_pending ON projects_list_views(pending_at) WHERE pending_at IS NOT NULL;`,
+		},
+		{
+			// 阶段和暂停前的原值为一个不可拆分字段。旧项目没有阶段依据，保留空值直到用户指定。
+			// 归档沿用独立标记，解除归档时不重置阶段。回执按计划汇总只需要本机索引。
+			Version: 17,
+			UpSQL: `ALTER TABLE projects_items ADD COLUMN stage TEXT NOT NULL DEFAULT ''
+ CHECK(stage IN ('','idea','planning','development','maintenance','paused:idea','paused:planning','paused:development','paused:maintenance'));
+CREATE INDEX projects_release_receipts_plan ON projects_release_receipts(plan_id);`,
+		},
+		{
+			// 仅本机分页使用的失效标记。和目录编辑在同一事务内更换，不进入同步、备份或项目版本。
+			// 频繁重建的 Git 缓存不改变项目集合，不能让后台定时探测持续使后续页失效。
+			Version: 18,
+			UpSQL: `CREATE TABLE projects_list_revision (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL
+);
+INSERT INTO projects_list_revision VALUES(1,hex(randomblob(16)));
+CREATE TRIGGER projects_list_added AFTER INSERT ON projects_items BEGIN
+ UPDATE projects_list_revision SET revision=hex(randomblob(16));
+END;
+CREATE TRIGGER projects_list_removed AFTER DELETE ON projects_items BEGIN
+ UPDATE projects_list_revision SET revision=hex(randomblob(16));
+END;
+CREATE TRIGGER projects_list_edited AFTER UPDATE OF id,updated_at,recycled_at,archived,stage,group_id ON projects_items BEGIN
+ UPDATE projects_list_revision SET revision=hex(randomblob(16));
+END;`,
+		},
+		{
+			// 键位归项目模块所有，经偏好通道按动作同步。空串表示停用，空值表示已删除覆盖并恢复默认。
+			// 版本与待登记时间仅用于本机并发控制和崩溃恢复，不导出。
+			Version: 19,
+			UpSQL: `CREATE TABLE projects_shortcuts (
+ action TEXT PRIMARY KEY NOT NULL,
+ binding TEXT,
+ revision TEXT NOT NULL,
+ pending_at DATETIME
+);`,
+		},
+		{
+			// 每个预设或单项覆盖独占一个偏好身份。与业务表无外键，删除覆盖不删除项目数据。
+			// 与键位共用本机登记逻辑，空值仅保留删除的并发版本，不导出临时状态。
+			Version: 20,
+			UpSQL: `CREATE TABLE projects_display_options (
+ action TEXT PRIMARY KEY NOT NULL,
+ binding TEXT,
+ revision TEXT NOT NULL,
+ pending_at DATETIME
+);`,
+		},
+		{
+			// 最近计划按更新时间各取少量记录。只为可见行维护顺序，回收与恢复由同一写事务自动更新索引。
+			// 索引不含标题或正文，属于本机可重建结构，不参与同步和备份载荷。
+			Version: 21,
+			UpSQL: `CREATE INDEX projects_tasks_latest ON projects_tasks(updated_at DESC,id) WHERE recycled_at IS NULL;
+CREATE INDEX projects_milestones_latest ON projects_milestones(updated_at DESC,id) WHERE recycled_at IS NULL;
+CREATE INDEX projects_milestones_due ON projects_milestones(due_at,id) WHERE recycled_at IS NULL;`,
+		},
+		{
+			// 由内核持有迁移事务，原任务（含回收项）按通用读取，不改编辑版本、不触发全量出站。
+			// 可见任务视图已投影任务所有列。组合索引同时服务跨项目和单项目的类型筛选。
+			Version: 22,
+			UpSQL: `ALTER TABLE projects_tasks ADD COLUMN task_type TEXT NOT NULL DEFAULT 'general';
+CREATE INDEX projects_tasks_type ON projects_tasks(task_type,project_id,sort_order,number) WHERE recycled_at IS NULL;`,
+		},
+		// 新增项目需求，并将原有回收、清理基线和出站机制扩展到需求实体。
+		{Version: 23, UpSQL: requirementSchema},
+		// 旧任务按空明细读取，已有版本和出站标记保持不变。
+		{Version: 24, UpSQL: taskWorkSchema},
+		// 布局随项目配置，完成前所在列随任务。迁移不改变旧卡片的状态、编号和时间。
+		{Version: 25, UpSQL: boardSchema},
+		// 迭代独立于里程碑；旧任务默认未分配，保留原版本与待登记水位。
+		{Version: 26, UpSQL: iterationSchema},
+		// v27 在模块迁移事务内追加，旧任务按原列计算，空权重沿用等权。进度由当前范围派生，不保存快照值。
+		{Version: 27, UpSQL: `
+ALTER TABLE projects_milestones ADD COLUMN weight INTEGER CHECK(weight IS NULL OR (typeof(weight)='integer' AND weight BETWEEN 0 AND 1000000));
+ALTER TABLE projects_tasks ADD COLUMN end_reason TEXT NOT NULL DEFAULT '' CHECK(end_reason='' OR (end_reason='cancelled' AND status='done'));
+-- 全项目件数统计先排除取消和回收，再排除仍有有效子项的父任务。子项可属于另一目标。
+CREATE VIEW projects_effective_tasks AS
+ SELECT t.id,t.project_id,t.active_milestone_id AS milestone_id,t.status FROM projects_live_tasks t
+ WHERE t.end_reason='' AND NOT EXISTS (
+ SELECT 1 FROM projects_live_tasks c WHERE c.project_id=t.project_id AND c.parent_task_id=t.id AND c.end_reason=''
+ AND c.id<>t.id AND t.parent_task_id IS NULL);`},
+		// v28 只对可重建的编号查询加索引，旧任务不生成改号记录，既有删除凭证保留原摘要。
+		{Version: 28, UpSQL: taskNumberSchema},
+		{Version: 29, UpSQL: runProfileSchema},
+		{Version: 30, UpSQL: workflowSchema},
+		// v31 仅保存本机密钥加密的设备与工作树覆盖，不参与项目同步或便携备份。项目永久删除才级联清理。
+		{Version: 31, UpSQL: `CREATE TABLE projects_profile_inputs(
+ project_id TEXT NOT NULL REFERENCES projects_items(id) ON DELETE CASCADE,
+ profile_id TEXT NOT NULL,
+ scope TEXT NOT NULL,
+ revision TEXT NOT NULL,
+ sealed TEXT NOT NULL CHECK(substr(sealed,1,7)='enc:v1:'),
+ PRIMARY KEY(project_id,profile_id,scope)
+ );`},
+		// v32 在内核独占迁移事务中追加本机回执的核实时间，旧回执没有可靠时刻，留空。设备执行证据不进入同步和备份。
+		{Version: 32, UpSQL: `ALTER TABLE projects_release_receipts ADD COLUMN verified_at TEXT NOT NULL DEFAULT '';`},
+		// 项目只同步外发限制。空值兼容旧版逐次预览，任何状态都不直接授予模型调用权。
+		{Version: 33, UpSQL: `ALTER TABLE projects_items ADD COLUMN ai_policy TEXT NOT NULL DEFAULT '' CHECK(ai_policy IN ('','disabled','review'));`},
+		// 资料引用附属于项目，单项版本包含解除历史。正文和标题仅由笔记所有者保存，不建跨模块外键。
+		{Version: 34, UpSQL: `ALTER TABLE projects_items ADD COLUMN knowledge_json TEXT NOT NULL DEFAULT '{}';`},
+		// v35 由内核在独占迁移事务中建立跨项目时间排序索引。索引仅由原始行重建，无需额外同步或备份。
+		{Version: 35, UpSQL: `
+CREATE INDEX projects_activity_tasks ON projects_tasks(updated_at DESC,project_id,id) WHERE recycled_at IS NULL;
+CREATE INDEX projects_activity_requirements ON projects_requirements(updated_at DESC,project_id,id) WHERE recycled_at IS NULL;
+CREATE INDEX projects_activity_commits ON projects_task_commits(at DESC,sha,task_id);
+CREATE INDEX projects_activity_commit_owner ON projects_task_commits(sha,task_id);
+CREATE INDEX projects_activity_runs ON projects_workflow_runs(updated_at DESC,project_id,id);
+CREATE INDEX projects_activity_plans ON projects_release_plans(project_id,id);`},
+		// 仅本机活动。由原编辑事务追加，远端合入和恢复不模拟本机用户操作。
+		{Version: 36, UpSQL: planActivitySchema},
+		// 交接模板归属项目，迁移事务只增加空集合，不补造用户模板和出站。旧项目首次明确保存后再同步。
+		{Version: 37, UpSQL: `ALTER TABLE projects_items ADD COLUMN brief_templates_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(brief_templates_json) AND json_type(brief_templates_json)='object');`},
 	}
 }
 
@@ -795,4 +928,12 @@ func NormalizeSharedPaths(in []SharedPathRule) []SharedPathRule {
 		out = append(out, SharedPathRule{Path: p, Mode: mode})
 	}
 	return out
+}
+
+// deploymentEnvironmentSyncV1 是兼容分区的独立扩展。项目仅转发版本化信封，不解析环境字段、访问部署表或推断风险。
+type deploymentEnvironmentSyncV1 interface {
+	// ExportEnvironmentV1 接收 ctx（请求）和 id（稳定键），返回便携记录、缺失或导出错误。
+	ExportEnvironmentV1(ctx context.Context, id string) (*syncer.ChangeRecord, error)
+	// ResolveEnvironmentV1 接收 ctx（用户选择）、id（稳定键）、deleted（删除意图）及 payload（原始正文），返回所属模块的决定。
+	ResolveEnvironmentV1(ctx context.Context, id string, deleted bool, payload json.RawMessage) error
 }

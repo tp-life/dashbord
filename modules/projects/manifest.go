@@ -11,7 +11,9 @@ import (
 var projectsCapabilitySpecs = []module.CapabilitySpec{
 	{ID: localBindingV1, Title: "核对本机服务关联", Description: "仅返回指定项目能否建立新的服务关联，不读取私有配置", Effect: "read", Visibility: "compiled_only", PermissionLabel: "核对本机服务关联的项目"},
 	{ID: projectNamesV1, Title: "按标识解析项目名称", Description: "仅供素材模块解析关联项目名称，不返回本机路径或账号", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取素材关联的项目名称"},
-	{ID: "projects.deployment.v1", Title: "读取发布所需项目配置", Description: "仅供部署执行器按项目标识读取构建与运行默认值，或统计可部署项目数量", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取单个项目发布配置"},
+	{ID: deploymentCIV1, Title: "核对发布归档的 CI 运行", Description: "仅供部署执行器按项目和运行号核实完整提交及平台产物摘要", Effect: "read", Visibility: "compiled_only", PermissionLabel: "核对单次发布的 CI 运行"},
+	{ID: "projects.deployment.v1", Title: "读取发布所需项目配置", Description: "仅供部署执行器按标识读取单项发布配置、批量展示摘要或统计可部署项目数量", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取单项发布配置与项目展示摘要"},
+	{ID: decisionTasksV1, Title: "核对决策关联任务", Description: "仅供内置笔记核对主目录绑定和已指定的任务，返回当前摘要及版本", Effect: "read", Visibility: "compiled_only"},
 	{ID: "projects.references.v1", Title: "读取项目引用元数据", Description: "向宿主反向引用索引提供项目标识、名称和关联笔记标识", Effect: "read", Visibility: "compiled_only", PermissionLabel: "读取项目关联标识"},
 	{
 		ID: "projects.search.v1", Title: "检索项目与看板任务", Description: "按关键词、标签返回项目与任务导航摘要，助手查询先过滤敏感信息再匹配", Effect: "read", Visibility: "compiled_only", PermissionLabel: "检索项目与任务摘要",
@@ -35,7 +37,7 @@ var projectsCapabilitySpecs = []module.CapabilitySpec{
 	{
 		ID:              "projects.list_tasks.v1",
 		Title:           "查询项目看板任务列表",
-		Description:     "按项目、状态（open / done / all）、里程碑、优先级、逾期标记或关键词查询任务列表",
+		Description:     "按项目、任务类型、状态（open / done / all）、里程碑、优先级、逾期标记或关键词查询任务列表",
 		Effect:          "read",
 		Visibility:      "public",
 		PermissionLabel: "读取项目看板任务与里程碑关联",
@@ -51,7 +53,7 @@ var projectsCapabilitySpecs = []module.CapabilitySpec{
 	{
 		ID:              "projects.create_task.v1",
 		Title:           "新建项目看板任务",
-		Description:     "向指定项目写入带自动编号（#N）的看板任务，同步刷新项目看板与日历视图",
+		Description:     "向指定项目写入带自动编号（#N）和可选类型的看板任务，同步刷新项目看板与日历视图",
 		Effect:          "write",
 		Visibility:      "public",
 		PermissionLabel: "在指定项目下创建看板任务",
@@ -59,7 +61,7 @@ var projectsCapabilitySpecs = []module.CapabilitySpec{
 	{
 		ID:              "projects.update_task.v1",
 		Title:           "更新项目看板任务或流转状态",
-		Description:     "更新已有项目看板任务的标题、描述、状态、优先级、里程碑或截止时间（支持仅传 status 的快捷流转）",
+		Description:     "更新已有项目看板任务的标题、描述、类型、状态、优先级、里程碑或截止时间（支持仅传 status 的快捷流转）",
 		Effect:          "write",
 		Visibility:      "public",
 		PermissionLabel: "修改项目看板任务或变更任务状态",
@@ -111,7 +113,15 @@ func (m *Module) Manifest() module.Manifest {
 			{PointID: extScheduleCalendarRemindedV1, Description: "记录项目任务与里程碑已发送的提醒状态", Optional: true},
 		},
 		Consumes: []module.ConsumedCapability{
+			{ID: todayPreview, Optional: true, Degradation: "暂停预览今日安排，项目任务仍可编辑"},
+			{ID: todayConfirm, Optional: true, Degradation: "仅预览今日安排，不创建时间块"},
+			{ID: todayPending, Optional: true, Degradation: "任务照常结束，恢复后核对未来安排"},
+			{ID: todayRelease, Optional: true, Degradation: "暂时保留占用，恢复后重新核对"},
+			{ID: capKnowledgeSelection, Optional: true, Degradation: "助手暂停使用所选资料，仍可单独核对项目或任务"},
+			{ID: capKnowledgeQuery, Optional: true, Degradation: "笔记检索暂停，其余来源仍可单独查询"},
+			{ID: capKnowledgeCreate, Optional: true, Degradation: "知识模板暂不可用，可查看原资料或手工创建空白笔记"},
 			{ID: capNotesSubtreeV1, Optional: true, Degradation: "保留原笔记引用，暂停读取目录和建立新关联，允许解除关联"},
+			{ID: localWorkflowProcessV1, Optional: true, Degradation: "服务步骤无法执行，短任务工作流仍可用"},
 			{ID: localProjectImpactV1, Optional: true, Degradation: "回收和清理时提示本机服务关联未核实，保留服务及独立管理入口"},
 			{ID: "deploy.project_impact.v1", Optional: true, Degradation: "回收前明确标记实例与运行状态未核实，保留部署管理入口"},
 			{ID: "deploy.detect_project.v1", Optional: true, Degradation: "导入本地目录时不自动识别构建与部署类型"},

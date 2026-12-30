@@ -291,6 +291,15 @@ CREATE TABLE IF NOT EXISTS schedule_search_cache (
 );
 `,
 		},
+		{
+			Version: 4,
+			UpSQL: `
+-- 外部引用只存不透明标识。保留历史块用于重复确认，未来核对按调用方和稳定游标分页。
+CREATE INDEX IF NOT EXISTS idx_schedule_ref_day ON schedule_time_blocks(external_source,external_ref,plan_date,id);
+CREATE INDEX IF NOT EXISTS idx_schedule_ref_pending ON schedule_time_blocks(external_source,id,start_at)
+ WHERE status='planned' AND deleted_at IS NULL AND external_ref<>'';
+`,
+		},
 	}
 }
 

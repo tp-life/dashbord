@@ -8,7 +8,9 @@ import (
 	"maps"
 	"strings"
 
+	"dashbord/modules/projects/domain/board"
 	"dashbord/modules/projects/domain/changes"
+	"dashbord/modules/projects/domain/requirement"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 )
@@ -265,9 +267,14 @@ func incomingFields(rec syncer.ChangeRecord, view fieldView) map[string]string {
 
 // 冲突摘要只展示业务字段名称，禁止暴露命令、凭据及对比值。
 var fieldTitles = map[string]string{
-	"membership": "所属项目组", "name": "名称", "title": "标题", "description": "说明", "tags": "标签", "links": "链接", "note": "关联笔记", "pinned": "置顶", "archived": "归档",
-	"repository": "仓库关联", "scripts": "脚本", "delivery": "构建与部署配置", "priority": "优先级", "milestone": "所属里程碑",
-	"schedule": "截止与提醒", "workflow": "状态和位置", "position": "位置", "done": "完成状态",
+	"weight":       "里程碑权重",
+	"iteration_id": "所属迭代", "period": "迭代周期", "ending": "结束与结转决定",
+	"plan_span": "计划起止日期", "issue": "议题来源", "issue_labels": "议题标签", "development": "研发关联", "dependencies": "前置任务", "dependency_overrides": "越过记录", "blocked": "阻塞", "waiting": "等待",
+	"parent_task_id": "父任务", "source_todo": "原个人待办", "timing": "排程时长和最早开始", "estimate": "估算点数", "acceptance": "验收结果", "checklist": "检查项",
+	"background": "背景", "proposal": "方案或资料", "criteria": "验收条件", "conclusion": "验收结论", "task_links": "关联任务",
+	"membership": "所属项目组", "name": "名称", "title": "标题", "description": "说明", "tags": "标签", "links": "链接", "note": "关联笔记", "pinned": "置顶", "ai_policy": "项目 AI 使用限制", "knowledge": "引用资料与交接模板", "archived": "归档", "stage": "项目阶段", "columns": "看板列",
+	"repository": "仓库关联", "scripts": "脚本", "delivery": "构建与部署配置", "task_type": "任务类型", "priority": "优先级", "milestone": "所属里程碑",
+	"schedule": "截止与提醒", "workflow": "状态、结束原因和位置", "position": "位置", "done": "完成状态",
 }
 
 // fieldMerge 接收 local、remote（已过滤的两份正文）、base（账本）、opts（编辑设备）、label（本地标题）、patch（旧端文本范围）与 res（内核选择）。
@@ -321,9 +328,56 @@ func fieldMerge(local, remote syncer.ChangeRecord, base *wbstore.SyncState, opts
 	var conflicts []string
 	var disputed []changes.Group
 	merged := maps.Clone(left.values)
+	if local.EntityType == "task" {
+		if err := mergeTaskRelations(local.Payload, remote.Payload, merged); err != nil {
+			return nil, err
+		}
+	}
 	localClock := syncer.EffectiveLocalHLC(base, opts.LocalDeviceID)
 	for _, group := range changes.Groups(local.EntityType) {
 		key := group.Name
+		// 资料关联与交接模板具有独立版本，项目写入前统一合并两端，禁止作为互斥正文交给用户二选一。
+		if local.EntityType == "project" && key == "knowledge" {
+			continue
+		}
+		if local.EntityType == "task" && (key == "issue" || key == "development" || key == "dependencies" || key == "dependency_overrides") {
+			continue
+		}
+		// 每条关联有独立版本。先合并再生成两侧正文候选，用户选择任一正文都不会撤销另一端的关联。
+		if local.EntityType == "requirement" && key == "task_links" {
+			var a, b requirement.Links
+			if json.Unmarshal(left.values[key], &a) != nil || json.Unmarshal(right.values[key], &b) != nil {
+				return nil, errors.New("需求关联无法合并")
+			}
+			data, err := json.Marshal(a.Merge(b))
+			if err != nil {
+				return nil, err
+			}
+			merged[key] = data
+			continue
+		}
+		// 按稳定子项合并。竞争项待选择时，两个候选都先吸收无争议的新增、勾选及移除。
+		if local.EntityType == "task" && key == "checklist" {
+			a, b, conflict, err := mergeChecks(left.values[key], right.values[key])
+			if err != nil {
+				return nil, err
+			}
+			if len(a) == 0 {
+				delete(merged, key)
+				continue
+			}
+			merged[key] = a
+			if conflict {
+				left.values[key], right.values[key] = a, b
+				conflicts = append(conflicts, fieldTitles[key])
+				disputed = append(disputed, group)
+				// 两端在用户核对前也要选择相同的临时版本，避免传输顺序导致反复回推。
+				if string(b) > string(a) {
+					merged[key] = b
+				}
+			}
+			continue
+		}
 		l, r := left.hashes[key], right.hashes[key]
 		localChanged, remoteChanged := l != base.FieldHLCs["h:"+key], r != base.FieldHLCs["h:"+key]
 		clock := localClock
@@ -337,6 +391,15 @@ func fieldMerge(local, remote syncer.ChangeRecord, base *wbstore.SyncState, opts
 		winner, conflict, valid := (changes.Difference{Local: l, Remote: r, LocalChanged: localChanged, RemoteChanged: remoteChanged, Clock: syncer.CompareHLC(clock, res.NewFieldHLCs["t:"+key])}).Choose()
 		if !valid {
 			return nil, nil
+		}
+		// 两端同时改动外发策略时优先禁用。仍保留两份选择供人工核对，时钟较新不能自动放宽范围。
+		if key == "ai_policy" && local.EntityType == "project" {
+			if right.values[key] == nil {
+				continue
+			}
+			if conflict {
+				winner = string(right.values[key]) == `"disabled"`
+			}
 		}
 		if conflict {
 			conflicts = append(conflicts, fieldTitles[key])
@@ -384,4 +447,78 @@ func copyGroup(dst, src map[string]json.RawMessage, group changes.Group) {
 			dst[name] = v
 		}
 	}
+}
+
+// mergeChecks 接收 a、b（两端原始检查清单），返回合并后的两侧候选、是否需人工确认及格式错误。
+// 历史空字段和空集合等价，导出时统一省略。只操作本次比较的副本，不改写传入的同步正文。
+func mergeChecks(a, b json.RawMessage) (json.RawMessage, json.RawMessage, bool, error) {
+	var local, remote board.Checklist
+	if len(a) > 0 && json.Unmarshal(a, &local) != nil || len(b) > 0 && json.Unmarshal(b, &remote) != nil {
+		return nil, nil, false, errors.New("无法解析任务检查清单")
+	}
+	left, right, conflict := local.Merge(remote)
+	if len(left) == 0 {
+		return nil, nil, false, nil
+	}
+	l, err := json.Marshal(left)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if !conflict {
+		return l, l, false, nil
+	}
+	r, err := json.Marshal(right)
+	return l, r, true, err
+}
+
+// mergeTaskRelations 接收 left、right（已校验的两侧任务正文）和 merged（候选字段表），只更新关系及历史，返回解析或历史冲突错误。
+// 合并后两侧争议候选都使用同一份子项，避免用户选择标题时顺带抹掉其他设备添加的依赖或人工说明。
+func mergeTaskRelations(left, right json.RawMessage, merged map[string]json.RawMessage) error {
+	var a, b board.Work
+	if err := json.Unmarshal(left, &a); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(right, &b); err != nil {
+		return err
+	}
+	history, err := a.History.Merge(b.History)
+	if err != nil {
+		return err
+	}
+	// 只合并用户已确认的共同版本。平台页面和方向由下次在线核对决定，合并不触发外部操作。
+	if link := a.Issue.Merge(b.Issue); link != nil {
+		merged["issue"], err = json.Marshal(link)
+		if err != nil {
+			return err
+		}
+	}
+	if numbers := a.PreviousNumbers.Merge(b.PreviousNumbers); len(numbers) > 0 {
+		merged["previous_numbers"], err = json.Marshal(numbers)
+		if err != nil {
+			return err
+		}
+	}
+	if log := a.Deliveries.Merge(b.Deliveries); len(log) > 0 {
+		merged["deliveries"], err = json.Marshal(log)
+		if err != nil {
+			return err
+		}
+	}
+	if refs := a.Development.Merge(b.Development); len(refs) > 0 {
+		merged["development"], err = json.Marshal(refs)
+		if err != nil {
+			return err
+		}
+	}
+	edges := a.Requires.Merge(b.Requires)
+	if len(edges) > 0 {
+		merged["dependencies"], err = json.Marshal(edges)
+		if err != nil {
+			return err
+		}
+	}
+	if len(history) > 0 {
+		merged["dependency_overrides"], err = json.Marshal(history)
+	}
+	return err
 }

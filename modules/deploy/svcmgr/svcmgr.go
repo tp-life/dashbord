@@ -219,6 +219,9 @@ func Status(client sshkit.Target, dep *deploymodel.Deployment) (string, string) 
 	switch {
 	case err == nil && active == "active":
 		return "running", fmt.Sprintf("systemd active (自启: %s)", enabled)
+	case err != nil:
+		// 断线时可能只收到部分标准输出，不能把失败字样作为可靠的进程故障证据。
+		return "unknown", "无法核对 systemd 状态"
 	case active == "failed":
 		return "failed", fmt.Sprintf("systemd failed (自启: %s)", enabled)
 	default:

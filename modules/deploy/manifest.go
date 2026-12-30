@@ -6,6 +6,7 @@ import (
 
 	"dashbord/modules/deploy/contract"
 	"dashbord/modules/deploy/monitor"
+	"dashbord/modules/deploy/records"
 
 	"dashbord/modules/hostkit/model"
 )
@@ -71,9 +72,11 @@ func (s *Server) Manifest() module.Manifest {
 		HomeBlocks:      s.HomeBlocks(),
 		Capabilities:    deployCapabilitySpecs,
 		Consumes: []module.ConsumedCapability{
+			{ID: records.SudoInputV1, Optional: true, Degradation: "未安装本机服务时只使用系统免密模式，停用或拒绝授权时停止本机提权操作"},
 			{ID: frpProbeV1, Optional: true, Degradation: "保留上次成功采集的穿透组件状态"},
 			{ID: frpComponentV1, Optional: true, Degradation: "保留主机巡检结果，禁用穿透组件操作"},
 			{ID: monitor.DeploymentProcessV1, Optional: true, Degradation: "本机进程无法托管、巡检和清理，远端实例不受影响"},
+			{ID: "projects.deployment_ci.v1", Optional: true, Degradation: "指定 CI 运行的预检中止，保留独立的人工核对流程"},
 			{ID: "projects.deployment.v1", Optional: true, Degradation: "保留主机和历史实例，停止需要项目配置的构建与发布"},
 		},
 		Emits: []module.EventSpec{

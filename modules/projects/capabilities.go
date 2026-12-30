@@ -10,7 +10,10 @@ import (
 	"time"
 
 	"dashbord/modules/hostkit/safetext"
+	"dashbord/modules/projects/domain/board"
+	"dashbord/modules/projects/domain/disclosure"
 	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
 )
 
 // ProjectSummaryItem 是公开项目列表的最小状态视图。
@@ -30,6 +33,10 @@ func publicTask(t Task) Task {
 	t.Title = safetext.Clean(t.Title)
 	t.Description = safetext.Clean(t.Description)
 	t.Commits = nil
+	t.Gate, t.DependencyEdit, t.ConfirmUnfinished, t.IterationChoice = nil, nil, nil, nil
+	if t.Work != nil {
+		t.Work = &board.Work{Estimate: t.Work.Estimate}
+	}
 	t.ClosedByCommit = ""
 	return t
 }
@@ -41,9 +48,15 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return
 	}
 	man := m.Manifest()
+	for _, id := range []string{todayPreview, todayConfirm, todayPending, todayRelease} {
+		b.DeclareConsumer(m.ID(), id)
+	}
 	m.contributeCalendar(b)
 	m.provideLocalRefs(b)
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(decisionTasksV1), nil, m.readDecisionTasks)
 	_ = m.st.ProvideDeploymentReader(b)
+	// 运行号和提交只能由受信部署端在本机查询，通用能力路由不得代为请求远端。
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(deploymentCIV1), nil, m.readDeploymentCI)
 	_ = b.Provide("projects", man.MustCapability("projects.references.v1"), m.projectReferences)
 	_ = b.Provide("projects", man.MustCapability("projects.search.v1"), m.searchProjects)
 
@@ -54,7 +67,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	_ = b.Provide(
 		"projects",
 		man.MustCapability("projects.list.v1"),
-		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
+		func(ctx context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var in struct {
 				Query           string `json:"query"`
 				IncludeArchived bool   `json:"include_archived"`
@@ -69,6 +82,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			}
 			out := make([]ProjectSummaryItem, 0, len(list))
 			for _, p := range list {
+				if !caller.Internal && !disclosure.Reviewable(p.AIPolicy) {
+					continue
+				}
 				if p.Archived && !in.IncludeArchived {
 					continue
 				}
@@ -106,7 +122,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	_ = b.Provide(
 		"projects",
 		man.MustCapability("projects.get.v1"),
-		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
+		func(ctx context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var in struct {
 				ID string `json:"id"`
 			}
@@ -121,10 +137,16 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			if err != nil {
 				return nil, err
 			}
+			if !caller.Internal && !disclosure.Reviewable(p.AIPolicy) {
+				return nil, ErrNotFound
+			}
 			ms, _ := m.st.ListMilestones(p.ID)
 			tasks, _ := m.st.ListTasks(TaskFilter{ProjectID: p.ID})
 			openCount, doneCount := 0, 0
 			for _, t := range tasks {
+				if t.EndReason != "" {
+					continue
+				}
 				if t.Status == TaskDone {
 					doneCount++
 				} else {
@@ -185,15 +207,17 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	_ = b.Provide(
 		"projects",
 		man.MustCapability("projects.list_tasks.v1"),
-		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
+		func(ctx context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var in struct {
-				ProjectID       string `json:"project_id,omitempty"`
-				Status          string `json:"status,omitempty"`
-				MilestoneID     string `json:"milestone_id,omitempty"`
-				Priority        *int   `json:"priority,omitempty"`
-				Overdue         bool   `json:"overdue,omitempty"`
-				Query           string `json:"q,omitempty"`
-				IncludeArchived bool   `json:"include_archived,omitempty"`
+				ProjectID       string         `json:"project_id,omitempty"`
+				TaskType        board.TaskType `json:"task_type,omitempty"`
+				Status          string         `json:"status,omitempty"`
+				MilestoneID     string         `json:"milestone_id,omitempty"`
+				Priority        *int           `json:"priority,omitempty"`
+				Overdue         bool           `json:"overdue,omitempty"`
+				Query           string         `json:"q,omitempty"`
+				SchedulableOnly bool           `json:"schedulable_only,omitempty"`
+				IncludeArchived bool           `json:"include_archived,omitempty"`
 			}
 			if len(raw) > 0 {
 				if err := json.Unmarshal(raw, &in); err != nil {
@@ -204,7 +228,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			if status == "" {
 				status = "open"
 			}
-			f := TaskFilter{ProjectID: strings.TrimSpace(in.ProjectID)}
+			f := TaskFilter{SchedulableOnly: in.SchedulableOnly, ProjectID: strings.TrimSpace(in.ProjectID), TaskType: in.TaskType}
 			switch status {
 			case "open":
 				f.Open = true
@@ -223,6 +247,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			if ps, err := m.st.ListProjects(); err == nil {
 				for _, p := range ps {
 					if !caller.Internal {
+						if !disclosure.Reviewable(p.AIPolicy) {
+							continue
+						}
 						p.Name = safetext.Clean(p.Name)
 					}
 					pNames[p.ID] = p.Name
@@ -244,6 +271,10 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			now := time.Now()
 			out := make([]AggregatedTask, 0, len(tasks))
 			for _, t := range tasks {
+				// 聚合查询没有单一父项目。仅放行本次已核准列表中的任务，读取父列表失败时不泄露孤立任务。
+				if _, ok := pNames[t.ProjectID]; !caller.Internal && !ok {
+					continue
+				}
 				if !includeArchived && archived[t.ProjectID] {
 					continue
 				}
@@ -287,7 +318,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	_ = b.Provide(
 		"projects",
 		man.MustCapability("projects.get_task.v1"),
-		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
+		func(ctx context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var in struct {
 				ID string `json:"id"`
 			}
@@ -301,6 +332,9 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			t, err := m.st.GetTask(id)
 			if err != nil {
 				return nil, err
+			}
+			if !caller.Internal && !m.st.allowsAI(ctx, t.ProjectID) {
+				return nil, ErrNotFound
 			}
 			var projName, msTitle string
 			if p, err := m.st.GetProject(t.ProjectID); err == nil {
@@ -332,14 +366,39 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	_ = b.ProvideWithLocal(
 		"projects",
 		man.MustCapability("projects.create_task.v1"),
-		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
-			var in Task
-			if err := json.Unmarshal(raw, &in); err != nil {
+		// 消息处理器接收上下文、认证身份和任务输入，返回任务或校验、授权、存储错误。待办标识不信任公开调用者。
+		func(ctx context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
+			var msg struct {
+				Task
+				SourceTodo string `json:"source_todo"`
+			}
+			if err := json.Unmarshal(raw, &msg); err != nil {
 				return nil, err
+			}
+			in := msg.Task
+			if msg.SourceTodo != "" {
+				if !caller.Internal || caller.Kind != module.KindBuiltin || caller.ID != "schedule" {
+					return nil, broker.ErrCapabilityDenied
+				}
+				task, created, err := m.st.promoteTodo(in, msg.SourceTodo)
+				if err != nil {
+					return nil, err
+				}
+				if created {
+					m.planChanged(fmt.Sprintf("待办转入任务 #%d", task.Number))
+				}
+				return task, nil
 			}
 			in.ProjectID = strings.TrimSpace(in.ProjectID)
 			if in.ProjectID == "" {
 				return nil, errors.New("缺少 project_id")
+			}
+			if !caller.Internal && !m.st.allowsAI(ctx, in.ProjectID) {
+				return nil, ErrNotFound
+			}
+			// 公共调用没有人工确认上下文，不能代用户签发例外。
+			if !caller.Internal && (in.DevelopmentEdit != nil || in.DependencyEdit != nil || len(in.ConfirmUnfinished) > 0) {
+				return nil, errors.New("请在项目看板中确认研发关联、前置关系和完成例外")
 			}
 			t, err := m.st.CreateTask(in)
 			if err != nil {
@@ -351,7 +410,7 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			}
 			return t, nil
 		},
-		func(_ context.Context, caller broker.Caller, arg any) (any, error) {
+		func(ctx context.Context, caller broker.Caller, arg any) (any, error) {
 			in, ok := arg.(Task)
 			if !ok {
 				return nil, errors.New("invalid Task")
@@ -359,6 +418,13 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			in.ProjectID = strings.TrimSpace(in.ProjectID)
 			if in.ProjectID == "" {
 				return nil, errors.New("缺少 project_id")
+			}
+			if !caller.Internal && !m.st.allowsAI(ctx, in.ProjectID) {
+				return nil, ErrNotFound
+			}
+			// 公共调用没有人工确认上下文，不能代用户签发例外。
+			if !caller.Internal && (in.DevelopmentEdit != nil || in.DependencyEdit != nil || len(in.ConfirmUnfinished) > 0) {
+				return nil, errors.New("请在项目看板中确认研发关联、前置关系和完成例外")
 			}
 			t, err := m.st.CreateTask(in)
 			if err != nil {
@@ -375,22 +441,23 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 	_ = b.Provide(
 		"projects",
 		man.MustCapability("projects.update_task.v1"),
-		func(_ context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
+		func(ctx context.Context, caller broker.Caller, raw json.RawMessage) (any, error) {
 			var rawKeys map[string]json.RawMessage
 			if err := json.Unmarshal(raw, &rawKeys); err != nil {
 				return nil, err
 			}
 			var in struct {
-				ID            string     `json:"id"`
-				ProjectID     string     `json:"project_id,omitempty"`
-				MilestoneID   *string    `json:"milestone_id,omitempty"`
-				Title         *string    `json:"title,omitempty"`
-				Description   *string    `json:"description,omitempty"`
-				Status        *string    `json:"status,omitempty"`
-				Priority      *int       `json:"priority,omitempty"`
-				DueAt         *time.Time `json:"due_at,omitempty"`
-				AllDay        *bool      `json:"all_day,omitempty"`
-				RemindMinutes *int       `json:"remind_minutes,omitempty"`
+				ID            string         `json:"id"`
+				ProjectID     string         `json:"project_id,omitempty"`
+				MilestoneID   *string        `json:"milestone_id,omitempty"`
+				Title         *string        `json:"title,omitempty"`
+				Description   *string        `json:"description,omitempty"`
+				TaskType      board.TaskType `json:"task_type,omitempty"`
+				Status        *string        `json:"status,omitempty"`
+				Priority      *int           `json:"priority,omitempty"`
+				DueAt         *time.Time     `json:"due_at,omitempty"`
+				AllDay        *bool          `json:"all_day,omitempty"`
+				RemindMinutes *int           `json:"remind_minutes,omitempty"`
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return nil, err
@@ -403,7 +470,13 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			if err != nil {
 				return nil, err
 			}
+			if !caller.Internal && !m.st.allowsAI(ctx, existing.ProjectID) {
+				return nil, ErrNotFound
+			}
 			merged := *existing
+			if in.TaskType != "" {
+				merged.TaskType = in.TaskType
+			}
 			if in.Title != nil && strings.TrimSpace(*in.Title) != "" {
 				merged.Title = strings.TrimSpace(*in.Title)
 			}
@@ -428,7 +501,8 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 			if in.RemindMinutes != nil {
 				merged.RemindMinutes = *in.RemindMinutes
 			}
-			updated, err := m.st.UpdateTask(id, merged)
+			// 局部修改依赖刚才读取的原值。并发编辑改变了类型或标题时拒绝整份旧快照覆盖。
+			updated, err := m.st.updateTask(id, merged, &existing.UpdatedAt)
 			if err != nil {
 				return nil, err
 			}

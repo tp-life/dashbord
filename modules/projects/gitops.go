@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,12 +14,29 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// mountGitOps 接收 r（宿主项目路由器），注册仓库及任务工作区操作，无返回值。路由冲突由装配阶段报告。
 func (m *Module) mountGitOps(r chi.Router) {
+	r.Post("/projects-hub/{id}/tasks/{tid}/delivery", m.handleTaskDelivery)
+	r.Get("/projects-hub/{id}/tasks/{tid}/workspace", m.handleTaskWorkspace)
+	r.Post("/projects-hub/{id}/tasks/{tid}/workspace", m.handleTaskWorkspace)
+	r.Post("/projects-hub/{id}/git/partial", m.handleGitPartial)
 	r.Post("/projects-hub/{id}/git/stage", m.handleGitStage)
 	r.Post("/projects-hub/{id}/git/unstage", m.handleGitUnstage)
+	r.Post("/projects-hub/{id}/git/discard/preview", m.handleDiscardPreview)
 	r.Post("/projects-hub/{id}/git/discard", m.handleGitDiscard)
+	r.Get("/projects-hub/{id}/git/recoveries", m.handleGitRecoveries)
 	r.Post("/projects-hub/{id}/git/commit", m.handleGitCommit)
+	r.Get("/projects-hub/{id}/git/worktrees", m.handleWorktrees)
+	r.Post("/projects-hub/{id}/git/worktrees/preview", m.handleTreePreview)
+	r.Post("/projects-hub/{id}/git/worktrees", m.handleTreeWrite)
+	r.Get("/projects-hub/{id}/git/history", m.handleHistoryList)
+	r.Post("/projects-hub/{id}/git/history/preview", m.handleHistoryPreview)
+	r.Post("/projects-hub/{id}/git/history", m.handleHistoryWrite)
+	r.Get("/projects-hub/{id}/git/sequence", m.handleSequenceState)
+	r.Post("/projects-hub/{id}/git/sequence/preview", m.handleSequencePreview)
+	r.Post("/projects-hub/{id}/git/sequence", m.handleSequenceWrite)
 	r.Get("/projects-hub/{id}/git/stashes", m.handleGitStashes)
+	r.Post("/projects-hub/{id}/git/stash/preview", m.handleStashPreview)
 	r.Post("/projects-hub/{id}/git/stash", m.handleGitStash)
 	r.Post("/projects-hub/{id}/git/branch", m.handleGitBranch)
 }
@@ -50,6 +65,8 @@ func (m *Module) acquireProjectOp(w http.ResponseWriter, p *Project, op string) 
 	}, true
 }
 
+// refreshStatusResponse 接收 ctx（请求上下文）、p（项目）与 dir（工作树），返回 Git 状态或读取错误。
+// 先完成 Git 查询，再刷新本机缓存，不在查询期间占用数据库事务。
 func (m *Module) refreshStatusResponse(ctx context.Context, p *Project, dir string) (*Status, error) {
 	st, err := gitStatus(ctx, dir)
 	if err != nil {
@@ -61,21 +78,21 @@ func (m *Module) refreshStatusResponse(ctx context.Context, p *Project, dir stri
 	return st, nil
 }
 
+// validateRepoPaths 接收 dir（本机根目录）与 paths（仓库相对路径），返回逐字匹配的路径或错误。
+// 拒绝会被清理成另一实际文件的输入。调用 Git 时还要关闭路径表达式，避免同名通配符选择其他文件。
 func validateRepoPaths(dir string, paths []string) ([]string, error) {
 	clean := make([]string, 0, len(paths))
 	for _, p := range paths {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
+		path, err := repoPath(dir, p)
+		if err != nil || p != path {
+			return nil, errors.New("请指定准确的仓库相对路径")
 		}
-		if _, err := repoPath(dir, p); err != nil {
-			return nil, err
-		}
-		clean = append(clean, p)
+		clean = append(clean, path)
 	}
 	return clean, nil
 }
 
+// handleGitStage 接收 w（响应流）与 r（整文件暂存请求），无返回值。锁冲突、路径无效或 Git 失败直接返回错误。
 func (m *Module) handleGitStage(w http.ResponseWriter, r *http.Request) {
 	p, dir, ok := m.project(w, r)
 	if !ok {
@@ -88,7 +105,7 @@ func (m *Module) handleGitStage(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	release, ok := m.acquireProjectOp(w, p, "stage")
+	release, ok := m.acquireGitOperation(w, r, p, "stage")
 	if !ok {
 		return
 	}
@@ -107,7 +124,7 @@ func (m *Module) handleGitStage(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, errors.New("请指定要暂存的文件"))
 			return
 		}
-		args := append([]string{"add", "--"}, paths...)
+		args := append([]string{"--literal-pathspecs", "add", "--"}, paths...)
 		_, err = runGit(r.Context(), dir, args...)
 	}
 	if err != nil {
@@ -122,6 +139,7 @@ func (m *Module) handleGitStage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": st, "project": p})
 }
 
+// handleGitUnstage 接收 w（响应流）、r（整文件撤销请求），无返回值。锁或 Git 失败时提示用户核对索引。
 func (m *Module) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
 	p, dir, ok := m.project(w, r)
 	if !ok {
@@ -134,7 +152,7 @@ func (m *Module) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	release, ok := m.acquireProjectOp(w, p, "unstage")
+	release, ok := m.acquireGitOperation(w, r, p, "unstage")
 	if !ok {
 		return
 	}
@@ -160,11 +178,21 @@ func (m *Module) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, errors.New("请指定要取消暂存的文件"))
 			return
 		}
-		args := append([]string{"restore", "--staged", "--"}, paths...)
+		args := append([]string{"--literal-pathspecs", "restore", "--staged", "--"}, paths...)
 		_, err = runGit(r.Context(), dir, args...)
 		if err != nil {
-			// Fallback for unborn HEAD or older git.
-			fallback := append([]string{"rm", "--cached", "--"}, paths...)
+			// 仅在尚无首次提交的分支上允许移除新建索引项。普通恢复失败不能退化成暂存删除。
+			ref, refErr := runGit(r.Context(), dir, "symbolic-ref", "-q", "HEAD")
+			if refErr != nil || !strings.HasPrefix(string(ref), "refs/heads/") {
+				gitHTTPErr(w, err)
+				return
+			}
+			refs, listErr := runGit(r.Context(), dir, "for-each-ref", "--format=%(refname)", strings.TrimSpace(string(ref)))
+			if listErr != nil || len(refs) != 0 {
+				gitHTTPErr(w, err)
+				return
+			}
+			fallback := append([]string{"--literal-pathspecs", "rm", "--cached", "--"}, paths...)
 			if _, ferr := runGit(r.Context(), dir, fallback...); ferr == nil {
 				err = nil
 			}
@@ -182,114 +210,18 @@ func (m *Module) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": st, "project": p})
 }
 
-func (m *Module) handleGitDiscard(w http.ResponseWriter, r *http.Request) {
-	p, dir, ok := m.project(w, r)
-	if !ok {
-		return
-	}
-	var in struct {
-		Path      string `json:"path"`
-		Untracked bool   `json:"untracked"`
-	}
-	if !decode(w, r, &in) {
-		return
-	}
-	rel, err := repoPath(dir, strings.TrimSpace(in.Path))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	abs := filepath.Join(dir, filepath.FromSlash(rel))
-	release, ok := m.acquireProjectOp(w, p, "discard")
-	if !ok {
-		return
-	}
-	defer release()
-
-	if in.Untracked {
-		fi, serr := os.Lstat(abs)
-		if serr != nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("无法读取文件：%w", serr))
-			return
-		}
-		if fi.IsDir() {
-			writeErr(w, http.StatusBadRequest, errors.New("出于安全限制，暂不支持直接删除未跟踪目录"))
-			return
-		}
-		if rerr := os.Remove(abs); rerr != nil {
-			writeErr(w, http.StatusInternalServerError, rerr)
-			return
-		}
-	} else {
-		if _, err := runGit(r.Context(), dir, "checkout", "--", rel); err != nil {
-			gitHTTPErr(w, err)
-			return
-		}
-	}
-	st, err := m.refreshStatusResponse(r.Context(), p, dir)
-	if err != nil {
-		gitHTTPErr(w, err)
-		return
-	}
-	m.changed("丢弃了文件改动 · " + p.Name)
-	writeJSON(w, http.StatusOK, map[string]any{"status": st, "project": p})
-}
-
-func (m *Module) handleGitCommit(w http.ResponseWriter, r *http.Request) {
-	p, dir, ok := m.project(w, r)
-	if !ok {
-		return
-	}
-	var in struct {
-		Message string `json:"message"`
-		Amend   bool   `json:"amend"`
-	}
-	if !decode(w, r, &in) {
-		return
-	}
-	msg := strings.TrimSpace(in.Message)
-	if msg == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("提交说明不能为空"))
-		return
-	}
-	release, ok := m.acquireProjectOp(w, p, "commit")
-	if !ok {
-		return
-	}
-	defer release()
-
-	args := []string{"commit", "-m", msg}
-	if in.Amend {
-		args = append(args, "--amend")
-	}
-	out, err := runGit(r.Context(), dir, args...)
-	if err != nil {
-		gitHTTPErr(w, err)
-		return
-	}
-	st, err := m.refreshStatusResponse(r.Context(), p, dir)
-	if err != nil {
-		gitHTTPErr(w, err)
-		return
-	}
-	m.changed("提交了代码 · " + p.Name)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"output":  strings.TrimSpace(string(out)),
-		"status":  st,
-		"project": p,
-	})
-}
-
-// StashEntry represents one git stash entry.
+// StashEntry 是本机 Git 储藏记录，仅用于当前仓库的操作和展示。
 type StashEntry struct {
 	Ref     string    `json:"ref"`
+	OID     string    `json:"oid"`
+	Base    string    `json:"base"`
 	Message string    `json:"message"`
 	At      time.Time `json:"at"`
 }
 
+// gitListStashes 接收 ctx（上下文）、dir（工作树），返回储藏记录或 Git 错误。无法解析的非记录行不参与选择。
 func gitListStashes(ctx context.Context, dir string) ([]StashEntry, error) {
-	out, err := runGit(ctx, dir, "stash", "list", "--format=%gd%x00%ct%x00%gs")
+	out, err := runGit(ctx, dir, "stash", "list", "--format=%gd%x00%H%x00%P%x00%ct%x00%gs")
 	if err != nil {
 		return nil, err
 	}
@@ -299,15 +231,15 @@ func gitListStashes(ctx context.Context, dir string) ([]StashEntry, error) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "\x00", 3)
-		if len(parts) < 3 {
+		parts := strings.SplitN(line, "\x00", 5)
+		if len(parts) != 5 || len(strings.Fields(parts[2])) < 2 || validSHA(parts[1]) != nil {
 			continue
 		}
-		sec, _ := strconv.ParseInt(parts[1], 10, 64)
+		sec, _ := strconv.ParseInt(parts[3], 10, 64)
 		res = append(res, StashEntry{
-			Ref:     parts[0],
-			At:      time.Unix(sec, 0).UTC(),
-			Message: parts[2],
+			Ref: parts[0],
+			At:  time.Unix(sec, 0).UTC(),
+			OID: parts[1], Base: strings.Fields(parts[2])[0], Message: parts[4],
 		})
 	}
 	return res, nil
@@ -315,6 +247,7 @@ func gitListStashes(ctx context.Context, dir string) ([]StashEntry, error) {
 
 var stashRefRE = regexp.MustCompile(`^stash@\{\d+\}$`)
 
+// handleGitStashes 接收 w（响应流）、r（列表请求），无返回值。项目绑定失效或 Git 查询失败时返回错误。
 func (m *Module) handleGitStashes(w http.ResponseWriter, r *http.Request) {
 	_, dir, ok := m.project(w, r)
 	if !ok {
@@ -325,70 +258,11 @@ func (m *Module) handleGitStashes(w http.ResponseWriter, r *http.Request) {
 		gitHTTPErr(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"stashes": stashes})
 }
 
-func (m *Module) handleGitStash(w http.ResponseWriter, r *http.Request) {
-	p, dir, ok := m.project(w, r)
-	if !ok {
-		return
-	}
-	var in struct {
-		Action           string `json:"action"` // push | pop | apply | drop
-		Ref              string `json:"ref"`
-		Message          string `json:"message"`
-		IncludeUntracked bool   `json:"include_untracked"`
-	}
-	if !decode(w, r, &in) {
-		return
-	}
-	release, ok := m.acquireProjectOp(w, p, "stash")
-	if !ok {
-		return
-	}
-	defer release()
-
-	var args []string
-	switch in.Action {
-	case "push":
-		args = []string{"stash", "push"}
-		if in.IncludeUntracked {
-			args = append(args, "-u")
-		}
-		if msg := strings.TrimSpace(in.Message); msg != "" {
-			args = append(args, "-m", msg)
-		}
-	case "pop", "apply", "drop":
-		args = []string{"stash", in.Action}
-		if ref := strings.TrimSpace(in.Ref); ref != "" {
-			if !stashRefRE.MatchString(ref) {
-				writeErr(w, http.StatusBadRequest, errors.New("无效的 stash 引用"))
-				return
-			}
-			args = append(args, ref)
-		}
-	default:
-		writeErr(w, http.StatusBadRequest, errors.New("不支持的 stash 操作"))
-		return
-	}
-
-	out, err := runGit(r.Context(), dir, args...)
-	if err != nil {
-		gitHTTPErr(w, err)
-		return
-	}
-	st, _ := m.refreshStatusResponse(r.Context(), p, dir)
-	stashes, _ := gitListStashes(r.Context(), dir)
-	m.changed("更新了 Stash · " + p.Name)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"output":  strings.TrimSpace(string(out)),
-		"status":  st,
-		"stashes": stashes,
-		"project": p,
-	})
-}
-
+// handleGitBranch 接收 w（响应流）、r（分支命令），无返回值。工作树被占用或分支变化时报告错误。
 func (m *Module) handleGitBranch(w http.ResponseWriter, r *http.Request) {
 	p, dir, ok := m.project(w, r)
 	if !ok {
@@ -417,20 +291,32 @@ func (m *Module) handleGitBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	release, ok := m.acquireProjectOp(w, p, "branch")
+	release, ok := m.acquireGitOperation(w, r, p, "branch")
 	if !ok {
 		return
 	}
 	defer release()
 
-	stashed := false
+	// 在产生储藏副作用前先核对目标，避免无效起点导致用户的工作区被意外清空。
+	base := strings.TrimSpace(in.Base)
+	if in.Action == "create" && base != "" {
+		if err := validRef(base); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		if _, err := runGit(r.Context(), dir, "rev-parse", "--verify", base+"^{commit}"); err != nil {
+			writeErr(w, 409, errors.New("起点无法解析为提交，请刷新分支列表"))
+			return
+		}
+	}
+	var saved *StashEntry
 	if (in.Action == "switch" || in.Action == "create") && in.AutoStash {
-		if st, serr := gitStatus(r.Context(), dir); serr == nil && st.Dirty() {
-			if _, serr = runGit(r.Context(), dir, "stash", "push", "-u", "-m", "dashbord auto-stash before switching to "+name); serr != nil {
-				gitHTTPErr(w, serr)
-				return
-			}
-			stashed = true
+		var err error
+		saved, err = saveBranchStash(r.Context(), dir, in.Action, name)
+		if err != nil {
+			m.changed("请核对分支切换前的储藏 · " + p.Name)
+			writeErr(w, 409, err)
+			return
 		}
 	}
 
@@ -441,22 +327,23 @@ func (m *Module) handleGitBranch(w http.ResponseWriter, r *http.Request) {
 		out, err = runGit(r.Context(), dir, "switch", name)
 	case "create":
 		args := []string{"switch", "-c", name}
-		if base := strings.TrimSpace(in.Base); base != "" {
-			if berr := validRef(base); berr != nil {
-				writeErr(w, http.StatusBadRequest, berr)
-				return
-			}
+		if base != "" {
 			args = append(args, base)
 		}
 		out, err = runGit(r.Context(), dir, args...)
 	case "delete":
-		// Safety boundary: strictly use `-d` (merged-only), never `-D`.
+		// 只允许安全删除，交给 Git 拒绝含未合并提交的分支。
 		out, err = runGit(r.Context(), dir, "branch", "-d", name)
 	default:
 		writeErr(w, http.StatusBadRequest, errors.New("不支持的分支操作"))
 		return
 	}
 	if err != nil {
+		if saved != nil {
+			m.changed("切换未完成，已保留储藏 · " + p.Name)
+			writeErr(w, 409, fmt.Errorf("切换未完成，请刷新分支，改动保留在变更页 Stash %s，按对象核对后恢复。%s", saved.OID, err))
+			return
+		}
 		gitHTTPErr(w, err)
 		return
 	}
@@ -466,7 +353,7 @@ func (m *Module) handleGitBranch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"output":  strings.TrimSpace(string(out)),
-		"stashed": stashed,
+		"stashed": saved != nil, "saved": saved,
 		"status":  st,
 		"refs":    refs,
 		"project": p,

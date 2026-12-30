@@ -1,10 +1,11 @@
+// 穿透模块声明宿主服务以及各项可选能力的缺席行为。
 package frp
 
 import (
 	"github.com/tp-life/workbench/module"
 )
 
-// Manifest implements module.Describer: routes + summary, UI is part of the 组网 module.
+// Manifest 无参数，返回穿透的能力及依赖声明，不进行运行时调用，无错误。
 func (m *Module) Manifest() module.Manifest {
 	return module.Manifest{
 		ManifestVersion: 2,
@@ -20,6 +21,7 @@ func (m *Module) Manifest() module.Manifest {
 			{ID: hostComponentV1, Title: "管理穿透组件", Description: "为主机面板提供组件信息，按确认结果启停或卸载并清理穿透记录", Effect: "write", Visibility: "compiled_only"},
 		},
 		Consumes: []module.ConsumedCapability{
+			{ID: sudoInputV1, Optional: true, Degradation: "未安装本机服务时仅可免密读取受保护配置，拒绝授权时停止提权读取"},
 			{ID: hostTargetV1, Optional: true, Degradation: "无法预检远端目标或 DNS 配置"},
 			{ID: hostJobV1, Optional: true, Degradation: "无法提交远端安装任务"},
 			{ID: capDeployHostDialV1, Optional: true, Degradation: "无法通过 SSH 管理远端穿透实例"},

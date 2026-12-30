@@ -26,6 +26,16 @@ type restoreSession struct {
 	source             []syncer.ChangeRecord
 	owned              map[recovery.Key]string
 	deployments        map[string]string
+	// 一旦申请独占，释放后禁止再凭旧上下文回到直接调用兼容路径。该标志与项目写入名册共用锁。
+	windowStarted bool
+	// 只保留本轮部署所有者签发的交付函数，完成或中断即失效，不能序列化为后续恢复凭证。
+	deliverDeployments func(context.Context, []syncer.ChangeRecord, syncer.ApplyOpts) (int, error)
+}
+
+// deploymentRestoreWindowV1 由消费方声明，部署所有者按自己的主库协调并发，不暴露仓储或私有类型。
+type deploymentRestoreWindowV1 interface {
+	// BeginDeploymentRestoreV1 接收本次恢复上下文和本机实例摘要，返回单次条件写入、幂等释放函数及预检错误。
+	BeginDeploymentRestoreV1(context.Context, map[string]string) (func(context.Context, []syncer.ChangeRecord, syncer.ApplyOpts) (int, error), func(), error)
 }
 
 // checkedDeploymentRestoreV1 是消费方声明的条件恢复能力。仅交付部署分区的预期摘要，项目不读取部署表。
@@ -44,10 +54,10 @@ func (a *ProjectsAdapter) BindRestoreGuardV1(ctx context.Context, local []syncer
 	deployments := map[string]string{}
 	for _, r := range local {
 		key := recovery.Key{Kind: r.EntityType, ID: r.EntityID}
-		if r.Deleted || key.ID == "" || key.Kind == "" || r.Hash == "" || owned[key] != "" || (key.Kind == "deployment" && deployments[key.ID] != "") {
+		if r.Deleted || key.ID == "" || key.Kind == "" || r.Hash == "" || owned[key] != "" || ((key.Kind == "deployment" || key.Kind == "deploy_environment") && deployments[key.ID] != "") {
 			return errors.New("本机保护记录缺少版本或存在重复")
 		}
-		if key.Kind == "deployment" {
+		if key.Kind == "deployment" || key.Kind == "deploy_environment" {
 			deployments[key.ID] = r.Hash
 		} else {
 			owned[key] = r.Hash

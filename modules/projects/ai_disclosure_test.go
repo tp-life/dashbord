@@ -133,13 +133,18 @@ func TestProjectAIReviewAndSend(t *testing.T) {
 	}
 	// CI 仅接受当前仓库与指定作业，不回传真实凭据，其他路径返回不存在。
 	var ciRequests atomic.Int32
+	var appended atomic.Bool
+	// 接收模拟平台响应与作业请求，无返回值。只改变选区后的文字，检验旧选区能否误用于新版本。
 	ci := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ciRequests.Add(1)
 		if r.URL.Path != "/repos/org/demo/actions/jobs/42/logs" {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write([]byte("ci-error\nTOKEN=fixture-private"))
+		_, _ = w.Write([]byte("outside-selection\nci-error\nTOKEN=fixture-private"))
+		if appended.Load() {
+			_, _ = w.Write([]byte("\nnext-stage"))
+		}
 	}))
 	defer ci.Close()
 	m.gh.base = ci.URL
@@ -148,13 +153,34 @@ func TestProjectAIReviewAndSend(t *testing.T) {
 	unbound := *p
 	unbound.GithubRepo = repo
 	unbound.GitAccountID = "missing-account"
-	if _, _, err = m.fetchCIJobLog(t.Context(), &unbound, 42); err == nil {
+	if _, _, err = m.readJobSnapshot(t.Context(), &unbound, ciSource(&unbound, m.resolveProjectRemote(t.Context(), &unbound)), 42); err == nil {
 		t.Fatal("悬空账号被自动替换")
 	}
 	base := p.ID + "/ai/"
 	// 无确认时不应触发带凭据的上游请求，即使作业标识合法。
 	if w := aiPost(t, m, base+"diagnose", map[string]any{"source": "ci", "job_id": 42}); w.Code != http.StatusConflict || ciRequests.Load() != 0 {
 		t.Fatalf("未确认时读取了 CI 或响应错误，状态 %d，请求数 %d", w.Code, ciRequests.Load())
+	}
+	// 先模拟打开日志，再用同一来源与行号提交。项目元数据已更新，重新读取当前绑定，不沿用创建时的指针。
+	current, err := st.GetProject(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := ciSource(current, m.resolveProjectRemote(t.Context(), current))
+	if _, _, err := m.readJobSnapshot(t.Context(), current, "stale", 42); err == nil || ciRequests.Load() != 0 {
+		t.Fatal("旧来源触发了平台读取")
+	}
+	if w := aiPost(t, m, base+"diagnose/preview", map[string]any{"source": "ci", "job_id": 42}); w.Code != 409 || ciRequests.Load() != 0 {
+		t.Fatal("旧客户端没有选段仍可预览")
+	}
+	snapshot, _, err := m.readJobSnapshot(t.Context(), current, source, 42)
+	if err != nil || snapshot.Truncated || snapshot.Revision == "" || strings.Contains(snapshot.Log, "fixture-private") {
+		t.Fatal("日志快照缺失或未经脱敏", err)
+	}
+	// selection 无参数，返回独立请求体，插入伪造日志以证明服务端只采纳快照行号，无异常。
+	selection := func() map[string]any {
+		return map[string]any{"source": "ci-lines", "job_id": 42, "log_source": source, "log_revision": snapshot.Revision,
+			"lines": map[string]int{"from": 2, "to": 2}, "log_tail": "forged-log"}
 	}
 	for _, test := range []struct {
 		action string
@@ -164,7 +190,7 @@ func TestProjectAIReviewAndSend(t *testing.T) {
 		{"commit-message", map[string]any{}, "main.go"},
 		{"commit-message", map[string]any{"files": []string{"main.go"}}, "package allowed"},
 		{"diagnose", map[string]any{"source": "script", "run_id": "own", "command": "bad-command", "log_tail": "forged-log"}, "script-error"},
-		{"diagnose", map[string]any{"source": "ci", "job_id": 42, "log_tail": "forged-log"}, "ci-error"},
+		{"diagnose", selection(), "ci-error"},
 		{"summary", map[string]any{"days": 14}, "最近 14 天"},
 		{"decompose-plan", map[string]any{"prompt": "拆分功能\nPASSWORD=fixture-private"}, "拆分功能"},
 	} {
@@ -175,7 +201,7 @@ func TestProjectAIReviewAndSend(t *testing.T) {
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.Confirmation == "" || !strings.Contains(preview.Content, test.want) || !strings.Contains(preview.Model, c.model) || c.calls != before {
 			t.Fatalf("%s 预览不符合预期 %d %s", test.action, w.Code, w.Body.String())
 		}
-		for _, bad := range []string{"fixture-private", "fixture-auth", "secret-dir", "hidden-file-value", ".env", ".hidden", ".untracked", "auth.pem", "never_selected", "untracked-content", "bad-command", "foreign-log", "forged-log"} {
+		for _, bad := range []string{"fixture-private", "fixture-auth", "secret-dir", "hidden-file-value", ".env", ".hidden", ".untracked", "auth.pem", "never_selected", "untracked-content", "bad-command", "foreign-log", "forged-log", "outside-selection"} {
 			if strings.Contains(w.Body.String(), bad) {
 				t.Fatalf("%s 预览含禁止字段 %s", test.action, bad)
 			}
@@ -192,10 +218,57 @@ func TestProjectAIReviewAndSend(t *testing.T) {
 			t.Fatalf("%s 重放未拒绝", test.action)
 		}
 	}
-	if ciRequests.Load() != 2 {
-		t.Fatalf("仅预览与首次发送可以读取作业，实际请求 %d 次", ciRequests.Load())
+	if ciRequests.Load() != 3 {
+		t.Fatalf("仅打开、预览与首次发送可以读取作业，实际请求 %d 次", ciRequests.Load())
 	}
 	before := c.calls
+	// 作业读取会使用本机平台账号。即使模型最终未调用，也要检查旧确认没有带着凭据请求日志。
+	for _, change := range []string{"stop", "job", "owner", "action", "lines", "source", "revision", "append"} {
+		body := selection()
+		route := base + "diagnose"
+		if change == "action" {
+			route = base + "summary"
+		}
+		w := aiPost(t, m, route+"/preview", body)
+		var preview struct{ Confirmation string }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.Confirmation == "" {
+			t.Fatalf("%s 获取预览失败 %d", change, w.Code)
+		}
+		body["confirmation"] = preview.Confirmation
+		reads := ciRequests.Load()
+		switch change {
+		case "stop":
+			st.aiRuns.cancel(p.ID)
+		case "job":
+			body["job_id"] = 43
+		case "lines":
+			body["lines"] = map[string]int{"from": 1, "to": 2}
+		case "source":
+			body["log_source"] = strings.Repeat("a", 64)
+		case "revision":
+			body["log_revision"] = strings.Repeat("b", 64)
+		case "append":
+			// 请求本身未变化，必须重新读取一次平台才知道未选中的行已经变了。
+			appended.Store(true)
+			reads++
+		case "owner":
+			// 输入为宿主请求，固定返回另一用户标识，不访问外部身份服务。
+			m.DraftOwner = func(*http.Request) string { return "other" }
+		}
+		got := aiPost(t, m, base+"diagnose", body)
+		m.DraftOwner = nil
+		if got.Code != 409 || ciRequests.Load() != reads || c.calls != before {
+			t.Fatalf("%s 仍重读作业或调用模型，响应 %d", change, got.Code)
+		}
+		// 拒绝后恢复原来的身份和选择也不能再次领取同一次确认。
+		appended.Store(false)
+		token := body["confirmation"]
+		body = selection()
+		body["confirmation"] = token
+		if replay := aiPost(t, m, base+"diagnose", body); replay.Code != 409 || ciRequests.Load() != reads || c.calls != before {
+			t.Fatalf("%s 被拒的确认可重放", change)
+		}
+	}
 	for _, run := range []string{"foreign", "short", "missing"} {
 		w := aiPost(t, m, base+"diagnose/preview", map[string]any{"source": "script", "run_id": run, "log_tail": "forged-log"})
 		if w.Code < 400 || strings.Contains(w.Body.String(), "foreign-log") {
@@ -234,9 +307,11 @@ func TestProjectAIReviewAndSend(t *testing.T) {
 // TestAIReviewConcurrency 通过 t 同时消费同一授权并检查到期边界，无返回值。并发重复消费或到期后可用则失败。
 func TestAIReviewConcurrency(t *testing.T) {
 	var table aiReviews
+	var runs aiRunBook
 	now := time.Now()
 	var digest [32]byte
-	token := table.check("", digest, now)
+	binding := [32]byte{1}
+	token := table.issue(&runs, "project", 0, digest, binding, now)
 	var successes atomic.Int32
 	var wg sync.WaitGroup
 	for range 12 {
@@ -244,7 +319,7 @@ func TestAIReviewConcurrency(t *testing.T) {
 		// 每个协程无参数、无返回值。独立模拟一次并发发送，原子累加获准次数。
 		go func() {
 			defer wg.Done()
-			if table.check(token, digest, now) != "" {
+			if permit, ok := table.claim(token, binding, now); ok && permit.accepts(digest, now) {
 				successes.Add(1)
 			}
 		}()
@@ -253,8 +328,50 @@ func TestAIReviewConcurrency(t *testing.T) {
 	if successes.Load() != 1 {
 		t.Fatal(successes.Load())
 	}
+	// 取材期间跨过到期时间也要拒绝，不能只根据成功领取的时刻判断。
+	token = table.issue(&runs, "project", 0, digest, binding, now)
+	permit, ok := table.claim(token, binding, now.Add(time.Minute))
+	if !ok || permit.accepts(digest, now.Add(5*time.Minute)) || permit.accepts([32]byte{2}, now.Add(time.Minute)) {
+		t.Fatal("取材后未复核期限或内容")
+	}
 	token = table.check("", digest, now)
 	if table.check(token, digest, now.Add(5*time.Minute)) != "" {
 		t.Fatal("过期确认仍可用")
+	}
+}
+
+// TestAIReviewCapacityAfterStop 接收 t（测试上下文），无返回值。当撤销后仍占用名额、清掉其他项目或恢复旧代次时失败。
+// 时间固定在同一刻，确保容量的恢复来自停止动作，而非票据自然到期。
+func TestAIReviewCapacityAfterStop(t *testing.T) {
+	var table aiReviews
+	var runs aiRunBook
+	now := time.Now()
+	digest, binding := [32]byte{1}, [32]byte{2}
+	other := table.issue(&runs, "other", 0, digest, binding, now)
+	for range 127 {
+		if table.issue(&runs, "current", 0, digest, binding, now) == "" {
+			t.Fatal("预览提前达到容量上限")
+		}
+	}
+	if table.issue(&runs, "current", 0, digest, binding, now) != "" {
+		t.Fatal("预览超出容量上限")
+	}
+	runs.cancel("current")
+	if table.issue(&runs, "current", 0, digest, binding, now) != "" {
+		t.Fatal("停止后允许旧取材签发确认")
+	}
+	fresh := table.issue(&runs, "current", runs.generation("current"), digest, binding, now)
+	if fresh == "" {
+		t.Fatal("停止后未回收预览名额")
+	}
+	if _, ok := table.claim(other, binding, now); !ok {
+		t.Fatal("误清除其他项目的预览")
+	}
+	runs.cancel("")
+	if table.issue(&runs, "other", runs.generation("other"), digest, binding, now) == "" {
+		t.Fatal("整库撤销后无法签发确认")
+	}
+	if _, ok := table.claim(fresh, binding, now); ok {
+		t.Fatal("整库撤销后未清理旧预览")
 	}
 }

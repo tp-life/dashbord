@@ -1,3 +1,4 @@
+// 临时宿主通过真实能力总线装配项目和部署，验证请求授权及配置脱敏。
 package apphost_test
 
 import (
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tp-life/workbench/broker"
 	"github.com/tp-life/workbench/crypto"
 
 	"dashbord/internal/apphost"
@@ -21,6 +23,8 @@ import (
 	projects "dashbord/modules/projects"
 )
 
+// TestAPIWorkflowAndSecretRedaction 接收 t（*testing.T），无返回值。
+// 在临时宿主验证项目和部署操作，权限失败、凭据泄漏或持久化异常均中止测试。
 func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 	dir := t.TempDir()
 	cipher, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
@@ -33,9 +37,12 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 	}
 	defer st.Close()
 
+	// 先注入宿主总线，再创建部署读取器。只允许查询通过这条总线实际注册的提供者。
+	b := broker.New(nil, nil)
+	st.SetModuleBroker(b)
 	recs := st.DeployRecords()
 	eng := &deployer.Engine{Store: recs, ArtifactsDir: filepath.Join(dir, "artifacts")}
-	router := apphost.New(st, projects.NewWithStore(st.ProjectsStore()), deploy.NewServer(recs, eng)).Router()
+	router := apphost.New(st, b, projects.NewWithStore(st.ProjectsStore()), deploy.NewServer(recs, eng)).Router()
 
 	doReq := func(method, target, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
@@ -294,16 +301,11 @@ func TestUploadArtifactFileBeforeFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	// 临时宿主没有运行模块注册。串行执行所有者的版本迁移，每个版本的事务由内核管理。
-	wb, err := st.WorkbenchStore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := wb.MigrateModule("projects", (&projects.Module{}).Migrations()); err != nil {
-		t.Fatal(err)
-	}
+	// 上传需要查询真实项目，在同一临时工作台显式注册项目能力。
+	b := broker.New(nil, nil)
+	st.SetModuleBroker(b)
 	recs := st.DeployRecords()
-	router := apphost.New(st, deploy.NewServer(recs, &deployer.Engine{Store: recs, ArtifactsDir: filepath.Join(dir, "artifacts")})).Router()
+	router := apphost.New(st, b, projects.NewWithStore(st.ProjectsStore()), deploy.NewServer(recs, &deployer.Engine{Store: recs, ArtifactsDir: filepath.Join(dir, "artifacts")})).Router()
 
 	proj, err := st.ProjectsStore().CreateProject(projects.Project{Name: "Uploader", ServiceType: "binary"})
 	if err != nil {

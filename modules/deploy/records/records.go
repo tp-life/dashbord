@@ -4,6 +4,9 @@ package records
 
 import (
 	"context"
+	"time"
+
+	"github.com/tp-life/workbench/syncer"
 
 	"dashbord/modules/deploy/domain/delivery"
 	deploymodel "dashbord/modules/deploy/model"
@@ -20,11 +23,31 @@ type DeploymentReference struct {
 
 // Records 汇总部署、发布任务与巡检使用的接口，由当前宿主装配。
 type Records interface {
+	// ListEnvironments 接收 project（项目标识），返回可分配的环境或读取错误。
+	ListEnvironments(project string) ([]delivery.Environment, error)
+	// SaveEnvironment 接收 ctx（上下文）、e（新定义）、previous（原名称），返回已持久化定义或冲突。
+	SaveEnvironment(ctx context.Context, e delivery.Environment, previous string) (delivery.Environment, error)
+	// AssignEnvironment 接收 ctx（上下文）、d（实例版本）和 e（用户核对过的环境），返回最新实例或目标冲突。
+	AssignEnvironment(ctx context.Context, d deploymodel.Deployment, e delivery.Environment) (*deploymodel.Deployment, error)
 	Discovery
+	DeliveryReceipts
+	// PrepareDeploymentData 无参数，在迁移完成后、开放读写前初始化模块私有数据，返回修复或写入错误。
+	PrepareDeploymentData() error
+	// HostsSyncAdapter 无参数，返回同一仓储绑定的机器同步适配器，无错误。实例仍由独立分区处理。
+	HostsSyncAdapter() syncer.Adapter
+	// BeginDeploymentOperation 无参数，在首次读取交付目标之前登记操作。返回无参幂等释放函数或恢复占用错误。
+	// 计数跨越实例读写、远端执行和回执，不在网络操作期间占用数据库连接。
+	BeginDeploymentOperation() (func(), error)
 	// DeploymentReferences 接收上下文、查询类型和目标标识，返回部署引用摘要或查询错误。
 	DeploymentReferences(context.Context, string, string) ([]DeploymentReference, error)
+	// RecordInspection 接收 d（采样前实例）、sample（巡检证据）与 message（状态说明）。仅更新本机，目标失效时返回冲突。
+	RecordInspection(d deploymodel.Deployment, sample delivery.Inspection, message string) error
+	// RuntimeSignals 接收 ctx（读取上下文）、deps（当前实例列表）、now（本机时间）。返回按实例索引的状态和近期失败或读取错误。
+	RuntimeSignals(ctx context.Context, deps []deploymodel.Deployment, now time.Time) (map[string]delivery.RuntimeSignal, error)
 	// ProjectImpact 按上下文和项目标识返回实例总数、上次运行数、未知数及只读查询错误。
 	ProjectImpact(context.Context, string) (int, int, int, error)
+	// RecoverPendingChanges 无参数，启动时补登记本机的机器删除、实例删除与实例变更，返回读取或登记错误。
+	RecoverPendingChanges() error
 	AckHostReboot(id string) error
 	CreateArtifact(a deploymodel.Artifact) (*deploymodel.Artifact, error)
 	CreateDeployment(d deploymodel.Deployment) (*deploymodel.Deployment, error)
@@ -35,12 +58,19 @@ type Records interface {
 	// DeleteExpiredArtifact 原子复核候选产物 a 与保留数 keep，返回是否已移除及数据库错误。
 	DeleteExpiredArtifact(a deploymodel.Artifact, keep int) (bool, error)
 	DeleteArtifact(id string) (*deploymodel.Artifact, error)
-	DeleteDeployment(id string) error
+	// DeleteDeploymentIfUnchanged 根据 dep（实例快照）与 rollback（是否撤回新建）条件删除，返回冲突或写入错误。
+	DeleteDeploymentIfUnchanged(dep deploymodel.Deployment, rollback bool) error
 	DeleteHost(id string) error
 	DeleteInitScript(id string) error
 	DeleteSSHKey(id string) error
-	// BindRelease 用已解析的 r（deploymodel.Release）固化本机执行目标，记录失效或持久化失败时返回错误。
-	BindRelease(r deploymodel.Release) error
+	// BindReleaseConfiguration 以 r（发布流水）、config（执行配置）原子记录交付身份和密文，返回冲突或写入错误。
+	BindReleaseConfiguration(r deploymodel.Release, config ReleaseConfiguration) error
+	// ConfigurationVersions 按实例、偏移和数量读取已确认的本机配置索引，返回有序记录或查询错误。
+	ConfigurationVersions(deploymentID string, offset, limit int) ([]ConfigurationVersion, error)
+	// ReadConfiguration 按实例和成功回执标识返回已解密的本机配置，缺失、损坏或身份不匹配时拒绝访问。
+	ReadConfiguration(deploymentID, releaseID string) (ReleaseConfiguration, error)
+	// CopyConfigurationDraft 接收 d（当前实例）与 previous（已验证历史），返回保存后的实例或并发冲突，不启动发布。
+	CopyConfigurationDraft(d deploymodel.Deployment, previous ReleaseConfiguration) (*deploymodel.Deployment, error)
 	// FinishRelease 将 r（执行终态）与 runtime（可选实例状态）同事务写入。dep 为开始时的实例。
 	// 返回已提交记录和错误。提交后出站失败时同时返回记录与错误，调用方不得重复执行。
 	FinishRelease(r deploymodel.Release, dep deploymodel.Deployment, runtime *delivery.Runtime) (*deploymodel.Release, error)
@@ -52,6 +82,7 @@ type Records interface {
 	SetDeploymentAutoStart(id string, autoStart bool) error
 	GetDeployment(id string) (*deploymodel.Deployment, error)
 	GetHost(id string) (*deploymodel.Host, error)
+	// GetHostActionsSettings 无参数，返回按当前设备开关解析的菜单及偏好读取错误。
 	GetHostActionsSettings() (*deploymodel.HostActionsSettings, error)
 	GetInitScript(id string) (*deploymodel.InitScript, error)
 	// GetProject 以稳定标识 id（string）读取发布所需投影，返回项目配置或不可用、无权及失效错误。
@@ -63,6 +94,8 @@ type Records interface {
 	ListDeployments(projectID, hostID string) ([]deploymodel.Deployment, error)
 	ListHosts() ([]deploymodel.Host, error)
 	ListInitScripts() ([]deploymodel.InitScript, error)
+	// ReleaseCommit 按实例和版本目录读取本机成功发布来源，返回完整提交、空来源或读取错误。
+	ReleaseCommit(deploymentID, version string) (string, error)
 	ListReleases(deploymentID string, limit int) ([]deploymodel.Release, error)
 	ListSSHKeys() ([]model.SSHKey, error)
 	LocalHost() *deploymodel.Host

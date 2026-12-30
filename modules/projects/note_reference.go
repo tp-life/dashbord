@@ -1,4 +1,4 @@
-// 项目只持有主笔记标识，引用校验及目录读取均通过笔记所有者授权的原生消息完成。
+// 项目只持有主笔记及共享资料标识，引用校验及目录读取均通过笔记所有者授权的原生消息完成。
 package projects
 
 import (
@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/tp-life/workbench/broker"
 )
@@ -15,12 +16,23 @@ const capNotesSubtreeV1 = "notes.subtree.v1"
 
 // noteLookup 由消费方定义，默认只核对标识，详情页才显式申请目录。
 type noteLookup struct {
-	ID   string `json:"id"`
-	Tree bool   `json:"tree"`
+	ID     string `json:"id"`
+	Tree   bool   `json:"tree"`
+	Header bool   `json:"header,omitempty"`
+	ForAI  bool   `json:"for_ai,omitempty"`
+	Body   bool   `json:"body,omitempty"`
 }
 
-// noteProjection 不含正文、摘要、标签和权限细节。失败时禁止转发部分节点。
+// noteEvidence 是项目侧的单篇授权回执。正文指针区分空白笔记和旧版本未实现该权限的情况。
+type noteEvidence struct {
+	Updated time.Time `json:"updated_at"`
+	Title   string    `json:"title"`
+	Content *string   `json:"content"`
+}
+
+// noteProjection 按用途只接受目录或单篇授权回执。失败时禁止转发部分节点。
 type noteProjection struct {
+	Evidence *noteEvidence     `json:"evidence,omitempty"`
 	ID       string            `json:"id"`
 	Status   string            `json:"status"`
 	Root     *ProjectNoteNode  `json:"root"`
@@ -63,6 +75,19 @@ func (m *Module) lookupNote(ctx context.Context, req noteLookup) (noteProjection
 	case "missing":
 		return noteProjection{}, errDraftNoteMissing
 	case "available":
+		if req.Header {
+			if !out.validTree() || len(out.Children) != 0 || out.Evidence != nil {
+				return noteProjection{}, errDraftNoteUnavailable
+			}
+			return out, nil
+		}
+		if req.ForAI {
+			// 仅有普通浏览权限不足以外发。旧提供方忽略用途时不会生成专用回执。
+			if out.Evidence == nil || out.Evidence.Updated.IsZero() || (out.Evidence.Content != nil) != req.Body || out.Root != nil || len(out.Children) > 0 {
+				return noteProjection{}, errDraftNoteUnavailable
+			}
+			return out, nil
+		}
 		if !req.Tree {
 			return noteProjection{}, nil
 		}

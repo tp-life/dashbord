@@ -23,7 +23,10 @@ type ProjectNoteNode struct {
 // handleNoteTree 接收 w（http.ResponseWriter）及 r（*http.Request），无返回值。
 // 查询失败时返回项目错误。引用失效、无权和提供者不可用分开呈现，只有明确的空引用允许新建主笔记。
 func (m *Module) handleNoteTree(w http.ResponseWriter, r *http.Request) {
-	id, err := m.st.linkedNoteID(r.Context(), chi.URLParam(r, "id"))
+	// 失败响应也禁止复用，避免按旧绑定恢复标题。
+	w.Header().Set("Cache-Control", "private, no-store")
+	project := chi.URLParam(r, "id")
+	id, err := m.st.linkedNoteID(r.Context(), project)
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -32,6 +35,11 @@ func (m *Module) handleNoteTree(w http.ResponseWriter, r *http.Request) {
 	var view noteProjection
 	if id != "" {
 		view, err = m.lookupNote(r.Context(), noteLookup{ID: id, Tree: true})
+		// 笔记授权与项目绑定分属两个所有者，查询期间不得持有项目事务。旧根的目录和状态都不能投给新关联。
+		if current, readErr := m.st.linkedNoteID(r.Context(), project); readErr != nil || current != id {
+			writeErr(w, http.StatusConflict, errors.New("项目主笔记已变化，请重新读取"))
+			return
+		}
 		switch {
 		case err == nil:
 			status = "linked"
@@ -46,8 +54,6 @@ func (m *Module) handleNoteTree(w http.ResponseWriter, r *http.Request) {
 	if view.Children == nil {
 		view.Children = []ProjectNoteNode{}
 	}
-	// 目录可能因锁定或权限变动立即失效，浏览器不应复用上一次授权下的响应。
-	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": status, "note_id": id, "root": view.Root, "children": view.Children,
 	})
@@ -56,7 +62,7 @@ func (m *Module) handleNoteTree(w http.ResponseWriter, r *http.Request) {
 // batchPullOne 按 t（batchTarget，已确认目标）核实工作区，name（string）仅用于回执。
 // ctx（context.Context）控制取消。返回 batchItemResult，状态漂移、占用或命令错误均只影响当前目标。
 func (m *Module) batchPullOne(ctx context.Context, t batchTarget, name string) batchItemResult {
-	res := batchItemResult{ID: t.ID, Name: name, UpdatedAt: t.UpdatedAt}
+	res := batchItemResult{ID: t.ID, Name: name, UpdatedAt: t.UpdatedAt, Outcome: "skipped"}
 	// 与单仓操作共用互斥标记。排队期间仓库可能已切换，获取执行权后再检查实际工作区。
 	m.opMu.Lock()
 	if cur := m.busy[t.ID]; cur != "" {
@@ -78,9 +84,15 @@ func (m *Module) batchPullOne(ctx context.Context, t batchTarget, name string) b
 		res.Error = errBatchChanged.Error()
 		return res
 	}
-	dir := expandHome(p.LocalDir)
-	status, err := gitStatus(ctx, dir)
-	if err != nil || !t.matchesPull(p, &status.GitSnapshot) {
+	// 不同项目可能绑定同一公共仓库。等待后仍按原批准的快照重新核对分支及变更。
+	release, err := m.lockGitWorkspace(ctx, p, true)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	defer release()
+	plan, err := inspectPull(ctx, p, t)
+	if err != nil || plan.Proof != t.PullProof {
 		res.Error = errBatchChanged.Error()
 		return res
 	}
@@ -97,19 +109,33 @@ func (m *Module) batchPullOne(ctx context.Context, t batchTarget, name string) b
 			defer execCfg.cleanup()
 		}
 	}
-	var out string
 	if err == nil {
-		out, err = gitRemoteOpWithExec(ctx, dir, "pull", execCfg)
+		err = m.fastForwardPull(ctx, p, t, plan, execCfg)
 	}
-	m.Refresh(ctx, p)
-	if err != nil {
-		res.Error = err.Error()
+	// 快进可能先写入再因钩子或超时返回错误。仅在复查仍是原来的干净分支和提交时提供重新预览入口。
+	// 回执不直接暴露远端命令输出、凭据或本机目录。结果无法确认的仓库必须由用户单独核对。
+	checked := m.Refresh(ctx, p)
+	if errors.Is(err, errBatchChanged) {
+		res.Error = "上游、提交或工作目录已变化，请刷新后重新预览"
 		return res
 	}
-	res.OK = true
-	res.Message = lastLines(out, 1)
-	if res.Message == "" {
-		res.Message = "已是最新"
+	if err == nil && (checked == nil || checked.Error != "" || checked.Branch != t.Branch || checked.HeadSHA != plan.To || checked.Dirty()) {
+		res.Outcome = "unconfirmed"
+		res.Error = "命令已结束，实际提交或工作区状态与预期不同，请单独核对"
+		return res
 	}
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || !t.matchesPull(p, checked) {
+			res.Outcome = "unconfirmed"
+			res.Error = "拉取后状态已变化或暂不可读，请打开仓库核对"
+		} else {
+			res.Outcome = "failed"
+			res.Error = "未能快进，请核对上游连接和账号权限后重新预览"
+		}
+		return res
+	}
+	res.Outcome = "success"
+	res.OK = true
+	res.Message = "快进拉取已完成"
 	return res
 }

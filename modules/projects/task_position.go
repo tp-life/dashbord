@@ -4,6 +4,7 @@ package projects
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"iter"
 	"net/http"
@@ -15,6 +16,11 @@ import (
 
 // taskPositionRequest 中 ID 和版本均来自拖动开始时的快照，目标为空列时可省略锚点。
 type taskPositionRequest struct {
+	OverrideReason string `json:"override_reason,omitempty"`
+	// 旧请求不带目标列，按状态选择默认列。内部筛选值只由事务生成，不进入草稿摘要。
+	FromColumn    string `json:"from_column,omitempty"`
+	ToColumn      string `json:"to_column,omitempty"`
+	scope         columnScope
 	ID            string    `json:"id"`
 	UpdatedAt     time.Time `json:"updated_at"`
 	From          string    `json:"from"`
@@ -47,7 +53,7 @@ func (m *Module) handlePositionTask(w http.ResponseWriter, r *http.Request) {
 		m.planChanged("调整任务位置")
 	}
 	if err != nil {
-		if errors.Is(err, errTaskConflict) {
+		if errors.Is(err, errTaskConflict) || errors.Is(err, board.ErrUnfinished) || errors.Is(err, board.ErrBlocked) || errors.Is(err, board.ErrUnresolved) {
 			storeErr(w, err)
 		} else {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -72,8 +78,8 @@ func rightCards(ctx context.Context, tx *sql.Tx, projectID string, in taskPositi
 			op = ">"
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT id,sort_order FROM projects_live_tasks
-    WHERE project_id=? AND status=? AND id<>? AND (sort_order,number) `+op+` (?,?)
-    ORDER BY sort_order,number`, projectID, in.To, in.ID, order, number)
+    WHERE project_id=? AND id<>? AND `+columnFilter+` AND (sort_order,number) `+op+` (?,?)
+    ORDER BY sort_order,number`, projectID, in.ID, in.scope.done, in.scope.id, in.scope.fallback, in.scope.ids, order, number)
 		if err != nil {
 			yield(board.Card{}, err)
 			return
@@ -102,7 +108,7 @@ func placement(ctx context.Context, tx *sql.Tx, projectID string, in taskPositio
 	if in.AnchorID != "" {
 		var version time.Time
 		err := tx.QueryRowContext(ctx, `SELECT updated_at,sort_order,number FROM projects_live_tasks
-   WHERE id=? AND project_id=? AND status=?`, in.AnchorID, projectID, in.To).Scan(&version, &order, &number)
+   WHERE id=? AND project_id=? AND `+columnFilter, in.AnchorID, projectID, in.scope.done, in.scope.id, in.scope.fallback, in.scope.ids).Scan(&version, &order, &number)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && !version.Equal(in.AnchorVersion)) {
 			return nil, errTaskConflict
 		}
@@ -114,8 +120,8 @@ func placement(ctx context.Context, tx *sql.Tx, projectID string, in taskPositio
 	if in.After {
 		left = order
 	} else {
-		query := `SELECT sort_order FROM projects_live_tasks WHERE project_id=? AND status=? AND id<>?`
-		args := []any{projectID, in.To, in.ID}
+		query := `SELECT sort_order FROM projects_live_tasks WHERE project_id=? AND id<>? AND ` + columnFilter
+		args := []any{projectID, in.ID, in.scope.done, in.scope.id, in.scope.fallback, in.scope.ids}
 		if in.AnchorID != "" {
 			query += ` AND (sort_order,number) < (?,?)`
 			args = append(args, order, number)
@@ -172,7 +178,12 @@ func (s *Store) applyPosition(ctx context.Context, projectID string, in taskPosi
 	}
 	moving := board.Card{ID: in.ID}
 	var version time.Time
-	err = tx.QueryRowContext(ctx, `SELECT updated_at,sort_order FROM projects_live_tasks WHERE id=? AND project_id=? AND status=?`, in.ID, projectID, in.From).Scan(&version, &moving.Order)
+	var current board.Location
+	// 复用移动前的快照读取标记与迭代。只需要当前卡片的最小状态，避免重排时读取所有邻居明细。
+	prior := board.TaskState{Status: in.From}
+	err = tx.QueryRowContext(ctx, `SELECT updated_at,sort_order,column_id,return_column_id,return_semantic,end_reason,
+    coalesce(iteration_id,''),coalesce(json_extract(work_json,'$.blocked'),0),coalesce(json_extract(work_json,'$.waiting'),0)
+    FROM projects_live_tasks WHERE id=? AND project_id=? AND status=?`, in.ID, projectID, in.From).Scan(&version, &moving.Order, &current.ColumnID, &current.ReturnID, &current.ReturnSemantic, &prior.EndReason, &prior.Iteration, &prior.Blocked, &prior.Waiting)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, errTaskConflict
 	}
@@ -183,11 +194,50 @@ func (s *Store) applyPosition(ctx context.Context, projectID string, in taskPosi
 		return 0, errTaskConflict
 	}
 
+	// 同一粗粒度状态可以包含多列。按写入时的配置复核两边，不能向刚删除的列追加卡片。
+	layout, err := readBoard(tx, projectID)
+	if err != nil {
+		return 0, err
+	}
+	source := layout.Resolve(current.ColumnID, in.From)
+	if in.FromColumn != "" && in.FromColumn != source.ID {
+		return 0, errTaskConflict
+	}
+	next, err := layout.Move(current, in.From, in.To, in.ToColumn)
+	if err != nil {
+		return 0, errTaskConflict
+	}
+	dest := layout.Resolve(next.ColumnID, in.To)
+	// 跨列拖动必须使用目标语义。同列排序允许保留合并工作列中每张卡原有的兼容状态。
+	if in.ToColumn != "" && in.To != dest.Status() && (source.ID != dest.ID || in.From != in.To) {
+		return 0, errTaskConflict
+	}
+	in.scope, err = scopeForColumn(layout, dest)
+	if err != nil {
+		return 0, err
+	}
+	// 同状态的语义前进也要复核。例外只对当前移动有效，不能代替未完成检查项的单独确认。
+	var work any
+	if board.Advances(source, dest, in.From, in.To) {
+		task, err := scanTask(tx.QueryRowContext(ctx, taskSelect(false)+" WHERE id=? AND project_id=?", in.ID, projectID))
+		if err != nil {
+			return 0, err
+		}
+		if in.To == TaskDone {
+			if err = confirmTaskDone(tx, task); err != nil {
+				return 0, err
+			}
+		}
+		work, err = encodeTransition(tx, task, task.details().Constraints, source, dest, true, in.OverrideReason)
+		if err != nil {
+			return 0, err
+		}
+	}
 	writes, err := placement(ctx, tx, projectID, in, moving)
 	if err != nil {
 		return 0, err
 	}
-	if in.From == in.To && len(writes) == 1 && moving.Order == writes[0].Order {
+	if in.From == in.To && source.ID == dest.ID && len(writes) == 1 && moving.Order == writes[0].Order {
 		// 无变化的移动也固定回执。否则之后插入相邻项，原本无效的操作重试时可能产生新位移。
 		if receipt == nil {
 			return 0, nil
@@ -204,10 +254,18 @@ func (s *Store) applyPosition(ctx context.Context, projectID string, in taskPosi
 	pending := make([]removalChange, 0, len(writes))
 	for _, card := range writes {
 		// 同列重排保留完成时间和历史关闭来源。只有移动项能跨列，进入完成列盖时间，重开清除原关闭信息。
-		res, err := tx.ExecContext(ctx, `UPDATE projects_tasks SET sort_order=?,updated_at=?,
+		var res sql.Result
+		if card.ID != in.ID {
+			// 一列可以同时容纳待办和进行中。挤压重排只写邻居位置，不能把它们改成移动项的状态。
+			res, err = tx.ExecContext(ctx, `UPDATE projects_tasks SET sort_order=?,updated_at=? WHERE id=? AND project_id=? AND recycled_at IS NULL`, card.Order, now, card.ID, projectID)
+		} else {
+			// 同列排序保留取消依据。重开时和状态一起清除，防止进度读到工作中却仍被排除的任务。
+			res, err = tx.ExecContext(ctx, `UPDATE projects_tasks SET sort_order=?,updated_at=?,column_id=?,return_column_id=?,return_semantic=?,work_json=coalesce(?,work_json),
+    end_reason=CASE WHEN ?='done' THEN end_reason ELSE '' END,
     done_at=CASE WHEN status=? THEN done_at WHEN ?='done' THEN ? ELSE NULL END,
     closed_by_commit=CASE WHEN status=? THEN closed_by_commit ELSE '' END,status=?
-    WHERE id=? AND project_id=? AND recycled_at IS NULL`, card.Order, now, in.To, in.To, now, in.To, in.To, card.ID, projectID)
+    WHERE id=? AND project_id=? AND recycled_at IS NULL`, card.Order, now, next.ColumnID, next.ReturnID, next.ReturnSemantic, work, in.To, in.To, in.To, now, in.To, in.To, card.ID, projectID)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -219,6 +277,16 @@ func (s *Store) applyPosition(ctx context.Context, projectID string, in taskPosi
 			return 0, errTaskConflict
 		}
 		pending = append(pending, removalChange{kind: "task", id: card.ID, at: now})
+	}
+	// 只有移动项离开原列或改变状态才产生事件，邻居位置调整和同列重排不产生历史。
+	updated := prior
+	updated.Status = in.To
+	if in.To != TaskDone {
+		updated.EndReason = ""
+	}
+	change := board.TaskChange(&prior, updated, false, source.ID != dest.ID)
+	if err = recordPlanChange(tx, projectID, in.ID, "", prior.Iteration, updated.Iteration, now, change); err != nil {
+		return 0, err
 	}
 	if err = stageRemovals(tx, pending); err != nil {
 		return 0, err
@@ -236,4 +304,49 @@ func (s *Store) applyPosition(ctx context.Context, projectID string, in taskPosi
 		return len(writes), errPositionPending
 	}
 	return len(writes), nil
+}
+
+// columnScope 保存目标列、同一完成状态的有效标识，以及只能按兼容状态定位的旧卡片去向。
+type columnScope struct {
+	id, ids, fallback string
+	done              bool
+}
+
+// 三个邻居查询共用参数化条件。优先按标识定位，缺列时才按状态回退，混合工作列也不能包含已完成任务。
+const columnFilter = `((status='done')=? AND (column_id=? OR (status IN (SELECT value FROM json_each(?)) AND column_id NOT IN (SELECT value FROM json_each(?)))))`
+
+// scopeForColumn 接收 layout（事务内布局）、dest（目标列），返回 SQL 绑定值或编码错误。
+// 用领域规则逐一解析每种状态的默认去向，合并工作列后不依赖显示名称判断归属。
+func scopeForColumn(layout board.Layout, dest board.Column) (columnScope, error) {
+	ids, fallback := []string{}, []string{}
+	done := dest.Status() == TaskDone
+	for _, c := range layout.Columns() {
+		if (c.Status() == TaskDone) == done {
+			ids = append(ids, c.ID)
+		}
+	}
+	for _, status := range []string{TaskTodo, TaskDoing, TaskDone} {
+		if layout.Resolve("", status).ID == dest.ID {
+			fallback = append(fallback, status)
+		}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return columnScope{}, err
+	}
+	missing, err := json.Marshal(fallback)
+	return columnScope{id: dest.ID, done: done, ids: string(raw), fallback: string(missing)}, err
+}
+
+// nextColumnOrder 接收 tx（当前任务事务）、layout（同一快照中的列）和 task（目标任务），返回列尾位置或读取错误。
+// 与拖动共用实际列边界，合并工作列后旧状态不同的卡片也要参与列尾计算，避免保存后插入可见列表中间。
+func nextColumnOrder(tx *sql.Tx, layout board.Layout, task Task) (int, error) {
+	scope, err := scopeForColumn(layout, layout.Resolve(task.ColumnID, task.Status))
+	if err != nil {
+		return 0, err
+	}
+	var order int
+	err = tx.QueryRow(`SELECT COALESCE(MAX(sort_order),0)+? FROM projects_live_tasks WHERE project_id=? AND `+columnFilter,
+		board.Step, task.ProjectID, scope.done, scope.id, scope.fallback, scope.ids).Scan(&order)
+	return order, err
 }

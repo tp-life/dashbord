@@ -1,3 +1,12 @@
+/** 部署页面的手工实例动作统一通过本次目标确认后提交。 */
+import { useInstanceControl } from '../components/InstanceControl'
+/** 部署实例页负责当前目标的操作和历史查询。本机发布回执可独立于实例列表查询。 */
+import type { InspectionView } from '../inspection'
+import { ProjectHealth } from '../components/ProjectHealth'
+import { DeploymentEnvironments } from '../components/DeploymentEnvironments'
+import { environmentLabel, needsEnvironmentReview } from '../environments'
+import { DeliveryReceiptLookup } from '../components/DeliveryReceiptLookup'
+import { confirmDeploymentVersion, deploymentPendingNotice } from '../deploymentVersion'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Cloud,
@@ -40,6 +49,7 @@ import { ModalShell } from '../runtime'
 
 interface Props {
   deployments: Deployment[]
+  inspections?: ReadonlyMap<string, InspectionView>
   projects: Project[]
   hosts: Host[]
   cfConfig?: CloudflareConfig | null
@@ -106,6 +116,7 @@ function defaultStaticCaddyConfig(isLocal: boolean, existing?: Partial<CaddyConf
  */
 export function DeploymentsPage({
   deployments: allDeployments,
+  inspections,
   projects,
   hosts,
   cfConfig,
@@ -141,6 +152,7 @@ export function DeploymentsPage({
   const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'abnormal' | 'unreleased'>('all')
 
   const [modalOpen, setModalOpen] = useState(false)
+  const [environmentEditor, setEnvironmentEditor] = useState<{ project: string; instance?: Deployment }>()
   const [editing, setEditing] = useState<Deployment | null>(null)
   const [createMode, setCreateMode] = useState<'single' | 'batch'>('single')
   const [batchHostIds, setBatchHostIds] = useState<string[]>([])
@@ -151,26 +163,37 @@ export function DeploymentsPage({
   const [staticCFProxied, setStaticCFProxied] = useState(false)
   const [saving, setSaving] = useState(false)
   const [sharedPickerOpen, setSharedPickerOpen] = useState(false)
-  const [busyId, setBusyId] = useState<string | null>(null)
+  const { id: busyId, open: control, dialog: controlDialog } = useInstanceControl(onRefresh, onNotify)
   const [historyDep, setHistoryDep] = useState<Deployment | null>(null)
   const [releases, setReleases] = useState<Release[]>([])
+  const [historyState, setHistoryState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const historyRequest = useRef(0)
 
   const depForm = useFormGuard(modalOpen, () => setModalOpen(false), modalOpen && !saving && !sharedPickerOpen)
   useEscape(Boolean(historyDep), () => setHistoryDep(null))
 
-  // Jumped here from another page: clear filters so the instance is listed, then scroll to it.
+  // 外部导航和项目巡检共用定位逻辑。每次选中都递增序号，重复定位同一实例也会清除旧筛选并重新滚动。
+  const [location, setLocation] = useState<{ id: string; seq: number }>()
+  /** 接收 id（实例标识），无返回值和错误。只切换当前列表的可见范围，不加载其他项目。 */
+  function locate(id: string) {
+    setLocation(previous => ({ id, seq: (previous?.seq || 0) + 1 }))
+  }
   useEffect(() => {
-    if (!focusId) return
+    if (focusId) locate(focusId)
+  }, [focusId, focusSeq])
+  useEffect(() => {
+    if (!location) return
+    setHostId(null)
     setSearch('')
     setStatusFilter('all')
-    setHighlight(focusId)
-    const raf = requestAnimationFrame(() => document.getElementById(`dep-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+    setHighlight(location.id)
+    const raf = requestAnimationFrame(() => document.getElementById(`dep-${location.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
     const t = setTimeout(() => setHighlight(null), 2500)
     return () => {
       cancelAnimationFrame(raf)
       clearTimeout(t)
     }
-  }, [focusId, focusSeq])
+  }, [location])
 
   // Jumped here from a machine: show only its instances.
   useEffect(() => {
@@ -181,8 +204,9 @@ export function DeploymentsPage({
   }, [hostFilter])
   const filterHostName = hostId ? (isLocalHost(hostId) ? localHostLabel : hosts.find((h) => h.id === hostId)?.name) : undefined
 
+  /** 根据 d（Deployment，实例）和 className（string，样式）返回机器链接或失效提示，无异常。 */
   const hostLink = (d: Deployment, className: string) =>
-    onOpenHost ? (
+    onOpenHost && !d.host_missing ? (
       <button
         type="button"
         onClick={() => onOpenHost(d.host_id)}
@@ -207,24 +231,36 @@ export function DeploymentsPage({
     return m
   }, [projects])
 
+  /** 无参数，返回当前机器目录中不能完整连接的目标标识集合，不访问网络，无异常。 */
+  const brokenJumps = useMemo(() => new Set(hosts.filter((h) => h.jump_unavailable).map((h) => h.id)), [hosts])
+
+  /** 接收 d（Deployment，实例），返回是否需要先恢复机器或跳板，无异常。 */
+  const needsHostRepair = (d: Deployment) => !!d.host_missing || brokenJumps.has(d.host_id)
+
+  /** 接收 d（实例），返回有效巡检状态，缺失时显示未知，无异常。独立旧入口没有监控投影时保留原列表的状态。 */
+  const runtimeStatus = (d: Deployment) => inspections ? inspections.get(d.id)?.status || 'unknown' : d.runtime_status
   const filteredDeployments = useMemo(() => {
     const q = search.trim().toLowerCase()
     return deployments.filter((d) => {
       if (hostId && d.host_id !== hostId) return false
-      if (statusFilter === 'running' && d.runtime_status !== 'running') return false
-      if (statusFilter === 'abnormal' && d.runtime_status !== 'stopped' && d.runtime_status !== 'failed') return false
+      const view = inspections?.get(d.id)
+      const status = inspections ? view?.status : d.runtime_status
+      if (statusFilter === 'running' && status !== 'running') return false
+      if (statusFilter === 'abnormal' && !view?.problem && !d.host_missing && !brokenJumps.has(d.host_id) && status !== 'stopped' && status !== 'failed') return false
       if (statusFilter === 'unreleased' && d.current_release) return false
       if (!q) return true
       return (
         (d.project_name || '').toLowerCase().includes(q) ||
+        d.host_id.toLowerCase().includes(q) ||
         (d.host_name || '').toLowerCase().includes(q) ||
         (d.host_address || '').toLowerCase().includes(q) ||
+        environmentLabel(d).toLowerCase().includes(q) ||
         (d.instance_name || '').toLowerCase().includes(q) ||
         d.service_name.toLowerCase().includes(q) ||
         (d.caddy_config?.listen_addr || '').toLowerCase().includes(q)
       )
     })
-  }, [deployments, search, statusFilter, hostId])
+  }, [deployments, search, statusFilter, hostId, brokenJumps, inspections])
 
   const groupedByProject = useMemo(() => {
     const map = new Map<string, { project?: Project; projectName: string; items: Deployment[] }>()
@@ -290,8 +326,9 @@ export function DeploymentsPage({
   const openCreate = (preselectProjectId?: string, initialCreateMode: 'single' | 'batch' = 'single', preferLocal = false) => {
     const p = (preselectProjectId ? projectById.get(preselectProjectId) : undefined) || projects[0]
     const useLocalFirst = canDeployLocal && (preferLocal || hosts.length === 0)
-    const h = useLocalFirst ? undefined : hosts[0]
-    const initialHostId = useLocalFirst ? LOCAL_HOST_ID : h?.id || (canDeployLocal ? LOCAL_HOST_ID : '')
+    const h = useLocalFirst ? undefined : hosts.find((item) => !item.jump_unavailable)
+    // 远端目录仍有机器但均不可用时，不能自动把部署切换到本机。
+    const initialHostId = useLocalFirst ? LOCAL_HOST_ID : h?.id || ''
     setEditing(null)
     setCreateMode(initialCreateMode)
     setBatchHostIds(initialHostId ? [initialHostId] : [])
@@ -462,8 +499,14 @@ export function DeploymentsPage({
     })
   }
 
+  /** 接收 e（React.FormEvent，表单提交事件），返回 Promise<void>。在域名同步等副作用前阻止失效目标，写入失败由页面提示。 */
   const save = async (e: React.FormEvent) => {
     e.preventDefault()
+    const targets = editing ? [editing.host_id] : createMode === 'batch' ? batchHostIds : [form.host_id]
+    if (!targets.length || targets.some((id) => !id || (!isLocalHost(id) && !hosts.some((h) => h.id === id && !h.jump_unavailable)))) {
+      onNotify('机器或跳板不可用，请先恢复原机器或修复跳板配置', true)
+      return
+    }
     if (form.process_mode === 'static' && form.caddy_enabled && !form.caddy_config?.use_raw) {
       const cm = form.caddy_config?.mode || 'domain'
       const addr = (form.caddy_config?.listen_addr || '').trim()
@@ -488,6 +531,8 @@ export function DeploymentsPage({
             ? form.host_id
             : batchHostIds.find((id) => !isLocalHost(id))
         if (isDomainMode && cleanDomain && cfHostId && !isLocalHost(cfHostId)) {
+          // DNS 是独立外部操作。旧表单不能先更新域名，随后才发现实例已经改绑。
+          if (editing) await confirmDeploymentVersion(editing)
           const pName = (form.project_id ? projectById.get(form.project_id)?.name : editing?.project_name) || 'StaticSite'
           const dnsRes = await api<CloudflareUpsertResult>('/api/cloudflare/records/upsert', {
             method: 'POST',
@@ -504,8 +549,11 @@ export function DeploymentsPage({
       }
 
       if (editing) {
-        await api(`/api/deployments/${editing.id}`, { method: 'PUT', body: JSON.stringify(form) })
-        onNotify('部署实例配置已保存（如修改了 Caddy 配置，点击「发版」或「Caddy 反代」即可生效）')
+        const saved = await api<Deployment>(`/api/deployments/${editing.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ ...form, updated_at: editing.updated_at }),
+        })
+        onNotify(saved.sync_pending ? deploymentPendingNotice : '配置草稿已保存，可在「发版 → 配置与历史」对照并预览发布', !!saved.sync_pending)
       } else if (createMode === 'batch') {
         if (batchHostIds.length === 0) {
           onNotify('请至少选择一个部署目标（本机或远程机器）', true)
@@ -522,39 +570,46 @@ export function DeploymentsPage({
             template: form,
           }),
         })
-        onNotify(`已批量创建 ${created.length} 个部署实例，可使用「批量发版」一键发布！`)
+        // 已提交的创建不能再次提交，只统计服务端回执标记的待办数量。
+        let pending = 0
+        for (const instance of created) {
+          if (instance.sync_pending) pending++
+        }
+        onNotify(pending
+          ? `已创建 ${created.length} 个实例，其中 ${pending} 个待同步登记。请检查存储后重启补登。`
+          : `已批量创建 ${created.length} 个部署实例，可使用「批量发版」核对计划！`, pending > 0)
       } else {
-        await api('/api/deployments', { method: 'POST', body: JSON.stringify(form) })
-        onNotify('已创建部署实例，现在可点击「发版」一键部署')
+        const saved = await api<Deployment>('/api/deployments', { method: 'POST', body: JSON.stringify(form) })
+        onNotify(saved.sync_pending ? deploymentPendingNotice : '已创建部署实例，现在可点击「发版」预览计划', !!saved.sync_pending)
       }
       setModalOpen(false)
       onRefresh()
     } catch (err: any) {
+      // 批量请求中断时可能只撤回了部分实例。保留表单供核对，同时重新加载列表，避免重复创建。
+      onRefresh()
       onNotify(err.message, true)
     } finally {
       setSaving(false)
     }
   }
 
-  const control = async (d: Deployment, action: 'start' | 'stop' | 'restart') => {
-    setBusyId(d.id)
+  /** 接收 d（Deployment，待核对实例），返回 Promise<void>。区分读取失败与空记录，阻止前一实例的迟到响应覆盖当前历史。 */
+  const openHistory = async (d: Deployment) => {
+    const request = ++historyRequest.current
+    setHistoryDep(d)
+    setReleases([])
+    setHistoryState('loading')
     try {
-      await api(`/api/deployments/${d.id}/control`, { method: 'POST', body: JSON.stringify({ action }) })
-      onNotify(`${d.project_name} @ ${d.host_name} 已执行 ${action}`)
-      onRefresh()
-    } catch (e: any) {
-      onNotify(e.message, true)
-    } finally {
-      setBusyId(null)
+      const list = await api<Release[]>(`/api/deployments/${d.id}/releases`)
+      if (request !== historyRequest.current) return
+      setReleases(list ?? [])
+      setHistoryState('ready')
+    } catch {
+      if (request === historyRequest.current) setHistoryState('failed')
     }
   }
 
-  const openHistory = async (d: Deployment) => {
-    setHistoryDep(d)
-    const list = await api<Release[]>(`/api/deployments/${d.id}/releases`).catch(() => [])
-    setReleases(list)
-  }
-
+  /** 接收 d（Deployment，确认页的实例快照），无返回值。失败后刷新现场，禁止凭旧确认自动重试清理。 */
   const remove = (d: Deployment) => {
     const instSuffix = d.instance_name ? ` (${d.instance_name})` : ''
     const localTarget = isLocalHost(d.host_id)
@@ -591,33 +646,32 @@ export function DeploymentsPage({
 
     onRequestConfirm({
       title: `解绑并清理部署实例 · ${d.project_name}${instSuffix}`,
-      description: `即将从「${d.host_name} (${d.host_address})」移除此部署实例。你可以按需勾选是否同步清理${targetWord}资源：`,
+      description: `移除此实例会删除本机发布历史。请核对「${d.host_name} (${d.host_address})」及清理范围。取消全部勾选可保留${targetWord}资源。`,
       options,
       confirmLabel: '确认移除',
       danger: true,
       scene: 'deploy',
+      /** 接收 checked（Record<string, boolean>，已选清理范围），返回 Promise<void>。登记中断与实际删除失败分别提示。 */
       onConfirm: async (checked) => {
-        const qs = new URLSearchParams()
+        const qs = new URLSearchParams({
+          expected_updated_at: d.updated_at,
+          expected_host_id: d.host_id,
+          expected_project_id: d.project_id,
+        })
         if (checked.cleanup_service) qs.set('cleanup_service', '1')
         if (checked.cleanup_caddy) qs.set('cleanup_caddy', '1')
         if (checked.cleanup_files) qs.set('cleanup_files', '1')
+        const cleanup = checked.cleanup_service || checked.cleanup_caddy || checked.cleanup_files
         try {
-          await api(`/api/deployments/${d.id}?${qs.toString()}`, { method: 'DELETE' })
-          onNotify('已移除部署实例' + (qs.toString() ? `并完成${targetWord}清理` : ''))
-          onRefresh()
+          const result = await api<{ sync_pending?: boolean }>(`/api/deployments/${d.id}?${qs.toString()}`, { method: 'DELETE' })
+          if (result.sync_pending) onNotify('本机已移除实例，同步登记未完成。请检查存储后重启补登，无需再次清理。', true)
+          else onNotify('已移除部署实例' + (cleanup ? `并完成${targetWord}清理` : ''))
         } catch (err: any) {
-          onNotify(err.message, true)
-          onRequestConfirm({
-            title: `${targetWord}清理未成功，是否仅强制移除部署记录？`,
-            description: `原因：${err.message}。可选择强制仅删除数据库中的部署实例记录。`,
-            confirmLabel: '强制删除记录',
-            danger: true,
-            onConfirm: async () => {
-              await api(`/api/deployments/${d.id}?force=1`, { method: 'DELETE' })
-              onNotify('已强制移除部署记录')
-              onRefresh()
-            },
-          })
+          // 超时可能发生在服务器已执行清理之后，冲突也可能来自其他设备改绑。
+          // 先刷新，用户核对后仍可重新打开确认框并取消全部资源清理选项。
+          onNotify(err.message || '无法确认删除结果，请刷新核对实例和资源状态', true)
+        } finally {
+          onRefresh()
         }
       },
     })
@@ -650,7 +704,7 @@ export function DeploymentsPage({
     return (
       <tr key={d.id} id={`dep-${d.id}`} className={highlight === d.id ? '!bg-tone-info-soft transition-colors' : 'transition-colors'}>
         <td className="w-28">
-          <StatusBadge status={d.runtime_status} />
+          <StatusBadge status={runtimeStatus(d)} />
         </td>
         <td>
           {(showProject || byHost) && <div>{d.project_slug ? projectLink(d.project_id, d.project_name) : d.project_name}</div>}
@@ -667,6 +721,11 @@ export function DeploymentsPage({
                 <Tag mono>{d.instance_name}</Tag>
               </button>
             )}
+            <button type="button" className="ui-btn h-7 max-w-full text-xs" title="分配部署环境"
+              disabled={!proj || !d.project_slug || (localTarget && !canDeployLocal)}
+              onClick={() => setEnvironmentEditor({ project: d.project_id, instance: d })}>
+              <span className="truncate">{environmentLabel(d)}</span>
+            </button>
             <Tag mono={d.process_mode !== 'process'}>
               {d.process_mode === 'docker' && <Container className="h-2.5 w-2.5" />}
               {d.process_mode === 'process' && <HardDrive className="h-2.5 w-2.5" />}
@@ -684,10 +743,14 @@ export function DeploymentsPage({
           </div>
         </td>
         <td>
+          {d.sync_pending && <div className="mb-0.5 text-[11px] text-tone-warn" title={deploymentPendingNotice}>已保存 · 同步待登记</div>}
           {d.runtime_status === 'unknown' && d.last_status_msg.includes('待核实') && (
             <div className="mb-0.5 text-[11px] text-tone-warn">待核实 · 上次确认</div>
           )}
           <div className="font-mono text-[12px] text-body">{d.current_release || <span className="font-sans text-muted">未发布</span>}</div>
+          {d.current_artifact_sha256 && <div className="mt-0.5 font-mono text-[11px] text-muted" title={d.current_artifact_sha256}>
+            SHA-256 {d.current_artifact_sha256.slice(0, 12)}
+          </div>}
           {d.last_deployed_at && <div className="mt-0.5 text-[11px] text-muted-soft">{formatTime(d.last_deployed_at)}</div>}
         </td>
         <td className="max-w-[240px]">
@@ -700,12 +763,27 @@ export function DeploymentsPage({
           {instanceEnvCount + defaultEnvCount} / {d.config_files?.length || 0}
         </td>
         <td>
-          {!d.project_slug ? (
-            <Tag>仅查看 · 请核实项目关联</Tag>
+          {needsHostRepair(d) || !d.project_slug ? (
+            <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
+              {d.host_missing ? (
+                <div className="max-w-56 break-all text-tone-warn">
+                  请从机器同步或备份恢复原机器
+                  <div className="select-all font-mono">{d.host_id}</div>
+                </div>
+              ) : brokenJumps.has(d.host_id) ? (
+                <button type="button" disabled={!onOpenHost} className="text-tone-warn hover:underline" onClick={() => onOpenHost?.(d.host_id)}>
+                  跳板链不可用 · 查看机器
+                </button>
+              ) : null}
+              {!d.project_slug && <Tag>仅查看 · 请核实项目关联</Tag>}
+              <button type="button" className="ui-btn h-8" onClick={() => openHistory(d)}>
+                <History className="h-3.5 w-3.5" /> 发布历史
+              </button>
+            </div>
           ) : (
             <div className="flex items-center justify-end gap-1">
               {d.process_mode !== 'legacy' && (
-                <button type="button" onClick={() => onOpenDeploy(d, true)} className="ui-btn ui-btn-primary h-8" title="直接开始构建并发布到此实例（自动跳过忽略目录）">
+                <button type="button" onClick={() => onOpenDeploy(d, true)} className="ui-btn ui-btn-primary h-8" title={needsEnvironmentReview(d) ? '核对环境和参数后发布' : '预览本次构建和发布计划'}>
                   <Zap className="h-3.5 w-3.5" /> 发版
                 </button>
               )}
@@ -772,17 +850,23 @@ export function DeploymentsPage({
 
   return (
     <div className="space-y-6">
+      {controlDialog}
+      {projectId && inspections && <ProjectHealth key={projectId} deployments={deployments} views={inspections}
+        localAllowed={canDeployLocal} locate={locate} refresh={onRefresh} />}
+      {environmentEditor && <DeploymentEnvironments {...environmentEditor} changed={onRefresh} close={() => setEnvironmentEditor(undefined)} />}
       {scoped ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-[15px] font-semibold text-ink">部署实例</h3>
             <p className="mt-0.5 text-[12px] text-muted">
               {deployments.length > 0
-                ? `${deployments.length} 个实例，${deployments.filter((d) => d.runtime_status === 'running').length} 个运行中`
+                ? `${deployments.length} 个实例，${deployments.filter((d) => runtimeStatus(d) === 'running').length} 个运行中`
                 : '支持直接免 SSH 部署到本机，或绑定到一台或多台远程机器发版。'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {projectId && <button type="button" disabled={!projectById.has(projectId)} className="ui-btn h-8"
+              onClick={() => setEnvironmentEditor({ project: projectId })}>部署环境</button>}
             <button disabled={projects.length === 0 || !canCreateAny} onClick={() => openCreate(projectId, 'batch')} className="ui-btn h-8">
               <Layers className="h-4 w-4" /> 批量部署
             </button>
@@ -812,19 +896,22 @@ export function DeploymentsPage({
                   <span className="font-medium text-ink">{deployments.length}</span> 个实例
                 </span>
                 <span>
-                  <span className="font-medium text-tone-ok">{deployments.filter((d) => d.runtime_status === 'running').length}</span> 运行中
+                  <span className="font-medium text-tone-ok">{deployments.filter((d) => runtimeStatus(d) === 'running').length}</span> 运行中
                 </span>
               </>
             )
           }
           actions={
             <>
+              <DeliveryReceiptLookup deployments={deployments} />
               {onOpenQuickDeploy && (
                 <button disabled={!canCreateAny} onClick={onOpenQuickDeploy} className="ui-btn ui-btn-lg" title="无需 Git，直接选择本地二进制文件或 dist 目录部署到本机或服务器">
                   <Zap className="h-4 w-4" /> 本地快速部署
                 </button>
               )}
-              <button disabled={projects.length === 0 || !canCreateAny} onClick={() => openCreate(projectId, 'batch')} className="ui-btn ui-btn-lg">
+              {projectId && <button type="button" disabled={!projectById.has(projectId)} className="ui-btn h-8"
+              onClick={() => setEnvironmentEditor({ project: projectId })}>部署环境</button>}
+            <button disabled={projects.length === 0 || !canCreateAny} onClick={() => openCreate(projectId, 'batch')} className="ui-btn ui-btn-lg">
                 <Layers className="h-4 w-4" /> 批量部署
               </button>
               <button
@@ -939,7 +1026,7 @@ export function DeploymentsPage({
       ) : viewMode === 'host' ? (
         <div className="space-y-5">
           {groupedByHost.map((grp) => {
-            const running = grp.items.filter((x) => x.runtime_status === 'running').length
+            const running = grp.items.filter((x) => runtimeStatus(x) === 'running').length
             const services = new Set(grp.items.map((x) => x.project_id)).size
             const tone = grp.isLocal || grp.host?.status === 'online' ? 'ok' : grp.host?.status === 'offline' ? 'error' : 'neutral'
             return (
@@ -949,7 +1036,7 @@ export function DeploymentsPage({
                 title={
                   <span className="flex flex-wrap items-center gap-2">
                     <StatusDot tone={tone} live={tone === 'ok'} />
-                    {onOpenHost ? (
+                    {onOpenHost && (grp.isLocal || grp.host) ? (
                       <button
                         type="button"
                         className="text-ink hover:text-primary hover:underline"
@@ -978,7 +1065,7 @@ export function DeploymentsPage({
       ) : (
         <div className="space-y-5">
           {groupedByProject.map((grp) => {
-            const runningCount = grp.items.filter((x) => x.runtime_status === 'running').length
+            const runningCount = grp.items.filter((x) => runtimeStatus(x) === 'running').length
             const uniqueHosts = new Set(grp.items.map((x) => x.host_id)).size
             return (
               <Card
@@ -1002,7 +1089,13 @@ export function DeploymentsPage({
                       </button>
                     )}
                     {grp.project && grp.items.length > 0 && (
-                      <button type="button" onClick={() => onOpenBatchDeploy(grp.project!, grp.items)} className="ui-btn ui-btn-primary">
+                      <button
+                        type="button"
+                        disabled={grp.items.some(needsHostRepair)}
+                        title={grp.items.some(needsHostRepair) ? '请先恢复缺失的机器或修复跳板配置' : undefined}
+                        onClick={() => onOpenBatchDeploy(grp.project!, grp.items)}
+                        className="ui-btn ui-btn-primary"
+                      >
                         <Layers className="h-3.5 w-3.5" /> 批量发版
                       </button>
                     )}
@@ -1102,14 +1195,15 @@ export function DeploymentsPage({
                           onChange={(e) => onSelectHost(e.target.value)}
                           className="ui-select"
                         >
+                          {!form.host_id && <option value="">请选择可用的部署目标</option>}
                           {canDeployLocal && (
                             <option value={LOCAL_HOST_ID}>
                               {localHostLabel} (127.0.0.1 · 免 SSH 本机直连)
                             </option>
                           )}
                           {hosts.map((h) => (
-                            <option key={h.id} value={h.id}>
-                              {h.name} ({h.host}
+                            <option key={h.id} value={h.id} disabled={h.jump_unavailable}>
+                              {h.jump_unavailable ? '跳板链不可用 · ' : ''}{h.name} ({h.host}
                               {h.jump_host_name ? ` · 经 ${h.jump_host_name}` : ''})
                             </option>
                           ))}
@@ -1173,6 +1267,8 @@ export function DeploymentsPage({
                             <button
                               type="button"
                               key={h.id}
+                              disabled={!active && h.jump_unavailable}
+                              title={h.jump_unavailable ? '请先修复跳板链' : undefined}
                               onClick={() => toggleBatchHost(h.id)}
                               className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 transition ${
                                 active
@@ -1760,7 +1856,7 @@ export function DeploymentsPage({
                 className="ui-btn ui-btn-primary"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {editing ? '保存配置' : createMode === 'batch' ? `批量创建 (${batchHostIds.length * replicasPerHost} 实例)` : '创建部署实例'}
+                {editing ? '保存配置草稿' : createMode === 'batch' ? `批量创建 (${batchHostIds.length * replicasPerHost} 实例)` : '创建部署实例'}
               </button>
             </div>
           </form>
@@ -1781,7 +1877,13 @@ export function DeploymentsPage({
               </button>
             </div>
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
-              {releases.length === 0 ? (
+              {historyState === 'loading' ? (
+                <div className="py-8 text-center text-xs text-muted">正在读取发布记录…</div>
+              ) : historyState === 'failed' ? (
+                <div className="py-8 text-center text-xs text-tone-warn">
+                  读取发布记录失败 <button type="button" className="ui-btn" onClick={() => openHistory(historyDep)}>重试</button>
+                </div>
+              ) : releases.length === 0 ? (
                 <div className="py-8 text-center text-xs text-muted">暂无发布记录</div>
               ) : (
                 releases.map((r) => (

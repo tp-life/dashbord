@@ -1,3 +1,4 @@
+// 笔记对外能力由所有者核对目标和用途。外部格式转换先于本地事务执行，避免占用连接等待能力回调。
 package notes
 
 import (
@@ -5,13 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/tp-life/workbench/broker"
 
 	"dashbord/modules/notes/contract"
 )
 
-// Capability payloads are defined by the notes contract package (dashbord/modules/notes/contract).
+// 本模块用本地协议类型解码外部消息。调用方只需遵循版本化消息格式。
 type (
 	NoteCreateRequest      = contract.CreateReq
 	NoteAppendRequest      = contract.AppendReq
@@ -24,7 +26,7 @@ type (
 	NoteMarkdownResponse   = contract.MarkdownRes
 )
 
-// contractNote is n in the contract's note shape (the same JSON as Note).
+// contractNote 接收 n（笔记指针），返回对外消息，无外部错误。空指针只产生零值，核对标记由创建入口单独设置。
 func contractNote(n *Note) contract.Note {
 	if n == nil {
 		return contract.Note{}
@@ -45,20 +47,32 @@ func (m *Module) RegisterCapabilities(b *broker.Broker) {
 		return
 	}
 	man := m.Manifest()
+	b.DeclareConsumer(m.ID(), decisionTasksV1)
+	m.lookupDecision = taskLookup(b)
+	// 周报能力只能在当前进程调用。权限和版本由笔记仓储在实际读取及写入时再次核实。
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(reviewReadV1), nil, m.readReview)
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(reviewWriteV1), nil, m.writeReview)
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(knowledgeSelectionV1), nil, m.readKnowledgeSelection)
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(knowledgeQueryV2), nil, m.queryKnowledge)
+	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(knowledgeCreateV1), nil, m.createKnowledge)
 	_ = b.ProvideWithLocal(m.ID(), man.MustCapability(subtreeV1), nil, m.readSubtree)
 	for _, sl := range notesSlots {
 		b.RegisterSlot(contract.ModuleID, sl)
 	}
 
+	// 创建处理器接收 ctx（调用上下文）、宿主已鉴权的调用者和 req（创建请求）。只有提交成功才返回核对结果。
 	_ = contract.CreateV1.Provide(b, contract.ModuleID, man.MustCapability(contract.CreateV1.ID),
 		func(ctx context.Context, _ broker.Caller, req contract.CreateReq) (contract.Note, error) {
 			n, err := m.createNoteCapability(ctx, b, req)
 			if err != nil {
 				return contract.Note{}, err
 			}
-			return contractNote(n), nil
+			result := contractNote(n)
+			result.VerifiedCreate = req.VerifyCreate
+			return result, nil
 		})
 
+	// 追加处理器复用相同调用上下文，只返回不含原文的结果或条件冲突、存储错误。
 	_ = contract.AppendV1.Provide(b, contract.ModuleID, man.MustCapability(contract.AppendV1.ID),
 		func(ctx context.Context, _ broker.Caller, req contract.AppendReq) (contract.AppendRes, error) {
 			return m.appendNoteCapability(ctx, b, req)
@@ -383,12 +397,9 @@ func convertHTMLViaBroker(ctx context.Context, b *broker.Broker, htmlFragment, s
 	return strings.TrimSpace(res.Markdown)
 }
 
+// createNoteCapability 接收 ctx（调用期限）、b（格式转换总线）和 req（新建或显式覆盖请求）。
+// 返回已确认的笔记或转换、授权、冲突及持久化错误。转换期间目录权限可能变化，必须在实际写入时复核。
 func (m *Module) createNoteCapability(ctx context.Context, b *broker.Broker, req NoteCreateRequest) (*Note, error) {
-	if req.ParentID != "" {
-		if anc, err := m.st.FindLockedAncestor(req.ParentID); err == nil && anc != nil {
-			return nil, errors.New("不能向已加锁目录写入笔记")
-		}
-	}
 	md := req.Markdown
 	if strings.TrimSpace(md) == "" && strings.TrimSpace(req.HTML) != "" {
 		converted := convertHTMLViaBroker(ctx, b, req.HTML, req.SourceURL)
@@ -405,38 +416,57 @@ func (m *Module) createNoteCapability(ctx context.Context, b *broker.Broker, req
 			md = converted
 		}
 	}
-	return m.createFromMarkdown(req.ID, req.ParentID, req.Title, strings.TrimSpace(req.Icon), md, req.Overwrite, req.Source)
+	return m.saveCapabilityMarkdown(ctx, req, md)
 }
 
+// appendNoteCapability 接收 ctx（调用期限）、b（可选格式转换总线）和 req（目标、正文及可选的预期版本）。
+// 返回不含原文的追加回执，转换、权限、版本或写入失败返回错误，不自动重试。
 func (m *Module) appendNoteCapability(ctx context.Context, b *broker.Broker, req NoteAppendRequest) (NoteAppendResult, error) {
 	noteID := strings.TrimSpace(req.NoteID)
 	if noteID == "" {
 		return NoteAppendResult{}, errors.New("缺少 note_id")
 	}
-	cur, err := m.st.GetNote(noteID)
-	if err != nil {
-		return NoteAppendResult{}, err
-	}
-	if cur.Locked {
-		return NoteAppendResult{}, errors.New("目标笔记已加密锁定，不能通过能力总线直接追加")
-	}
-	if cur.ParentID != "" {
-		if anc, err := m.st.FindLockedAncestor(cur.ParentID); err == nil && anc != nil {
-			return NoteAppendResult{}, errors.New("上级笔记已加密锁定，不能通过能力总线直接追加")
-		}
-	}
 	md := req.Markdown
+	if req.Conditional != nil {
+		// 两种载荷互斥。不能把并发检查失败的版本当成无条件追加，更不能在转换失败后改用另一份正文。
+		if req.Conditional.ExpectedUpdatedAt.IsZero() || req.Markdown != "" || req.HTML != "" {
+			return NoteAppendResult{}, errors.New("条件追加需要有效版本和唯一正文")
+		}
+		md = req.Conditional.Markdown
+	}
 	if strings.TrimSpace(md) == "" && strings.TrimSpace(req.HTML) != "" {
 		md = convertHTMLViaBroker(ctx, b, req.HTML, req.SourceURL)
 		if md == "" {
 			return NoteAppendResult{}, errors.New("无法转换 HTML 片段（请确认阅读模块已启用或直接传入 markdown）")
 		}
 	}
-	out, err := m.Append(nil, noteID, md)
+	// 追加和版本核对必须共用写事务。相同版本的两次请求至多成功一次，拒绝时不保存修订或改变出站。
+	var out *Note
+	// 接收 scoped（当前事务中的笔记模块），返回核权、写入或取消错误，事务由外层提交或回滚。
+	err := m.withCaptureTransaction(func(scoped *Module) error {
+		if err := visibleKnowledge(ctx, scoped.st.db, noteID); err != nil {
+			return err
+		}
+		if req.Conditional != nil {
+			var current time.Time
+			if err := scoped.st.db.QueryRowContext(ctx, "SELECT updated_at FROM notes_pages WHERE id=?", noteID).Scan(&current); err != nil {
+				return err
+			}
+			if !current.Equal(req.Conditional.ExpectedUpdatedAt) {
+				return errors.New("笔记已变化，请核对原文后再追加")
+			}
+		}
+		var err error
+		out, err = scoped.Append(nil, noteID, md)
+		if err != nil {
+			return err
+		}
+		return ctx.Err()
+	})
 	if err != nil {
 		return NoteAppendResult{}, err
 	}
-	// Never return the note's existing content: callers may hold an append-only grant.
+	// 追加权限不授予读取原文的权限，回执只能返回展示字段和新版本。
 	return NoteAppendResult{
 		ID:        out.ID,
 		Title:     out.Title,

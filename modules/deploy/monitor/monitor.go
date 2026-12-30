@@ -13,9 +13,11 @@ import (
 	"sync"
 	"time"
 
+	"dashbord/modules/deploy/domain/delivery"
 	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/records"
 	"dashbord/modules/deploy/svcmgr"
+	"dashbord/modules/deploy/targetguard"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
 	hostsvc "dashbord/modules/hostkit/svcmgr"
@@ -72,7 +74,11 @@ func ProbeHost(ctx context.Context, st records.Records, hostID string, probe Com
 		sudoOK := os.Geteuid() == 0
 		sudoNotice := ""
 		if !sudoOK {
-			sOut, sErr := lc.RunSudo("id -u")
+			// 本机探测也沿用本次请求的取消信号，页面撤销后不能另起后台认证。
+			sOut, sErr := lc.RunSudoStream(ctx, "id -u", nil)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if sErr == nil && lastLine(sOut) == "0" {
 				sudoOK = true
 			} else {
@@ -199,18 +205,7 @@ func CheckDeploymentStatusWithController(ctx context.Context, st records.Records
 	if err != nil {
 		return nil, err
 	}
-	host, err := st.GetHost(dep.HostID)
-	if err != nil {
-		return nil, err
-	}
-	client, err := sshkit.ConnectTarget(ctx, host.Connection(), 10*time.Second)
-	if err != nil {
-		_ = st.UpdateDeploymentRuntime(dep.ID, "", "unknown", "SSH 无法连接: "+err.Error(), false)
-		return st.GetDeployment(dep.ID)
-	}
-	defer client.Close()
-
-	return CheckDeploymentWithController(ctx, st, client, ctrl, dep)
+	return InspectInstance(ctx, st, ctrl, dep, nil)
 }
 
 // CheckDeploymentWithClient 使用 st（仓储）和 client（目标连接）检查 dep（实例），返回结果或存储错误，不访问本机进程。
@@ -220,6 +215,12 @@ func CheckDeploymentWithClient(st records.Records, client sshkit.Target, dep *de
 
 // CheckDeploymentWithController 用 ctx（请求上下文）、st（仓储）、client（目标连接）及 ctrl（进程端口）检查 dep（实例），返回更新结果或存储错误。
 func CheckDeploymentWithController(ctx context.Context, st records.Records, client sshkit.Target, ctrl LocalProcessController, dep *deploymodel.Deployment) (*deploymodel.Deployment, error) {
+	return sampleInstance(ctx, st, client, ctrl, dep, time.Now().UTC(), nil)
+}
+
+// sampleInstance 接收 ctx（请求上下文）、st（仓储）、client（已连接目标）、ctrl（本机进程端口）、dep（实例）、started（采样起点）和 probe（可选健康检查）。
+// 返回当前实例或取消、目标漂移和写入错误。运行检查和手动探活共享一次连接，普通巡检不主动访问配置中的地址。
+func sampleInstance(ctx context.Context, st records.Records, client sshkit.Target, ctrl LocalProcessController, dep *deploymodel.Deployment, started time.Time, probe HealthProbe) (*deploymodel.Deployment, error) {
 	depDir := dep.EffectiveRemoteDir()
 	var status, msg string
 	switch dep.ProcessMode {
@@ -235,7 +236,7 @@ func CheckDeploymentWithController(ctx context.Context, st records.Records, clie
 	case "docker":
 		cname := dep.EffectiveContainerName()
 		if dep.DockerConfig.DeployMode == "compose" {
-			out, err := runDockerOnTarget(client, fmt.Sprintf("docker compose -p %s ps --format '{{.Name}}|{{.State}}|{{.Status}}' 2>/dev/null || true", sshkit.ShellQuote(cname)))
+			out, err := runDockerOnTarget(client, fmt.Sprintf("docker compose -p %s ps --all --format '{{.Name}}|{{.State}}|{{.Status}}' 2>/dev/null", sshkit.ShellQuote(cname)))
 			lines := []string{}
 			runningCount := 0
 			for _, ln := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -248,7 +249,11 @@ func CheckDeploymentWithController(ctx context.Context, st records.Records, clie
 					runningCount++
 				}
 			}
-			if err == nil && runningCount > 0 {
+			if err != nil {
+				status, msg = "unknown", "无法核对容器运行状态"
+			} else if runningCount > 0 && runningCount < len(lines) {
+				status, msg = "failed", fmt.Sprintf("部分容器未运行 (%d/%d)", runningCount, len(lines))
+			} else if runningCount > 0 {
 				status = "running"
 				msg = fmt.Sprintf("docker compose 运行中 (%d/%d 容器)", runningCount, len(lines))
 			} else if len(lines) > 0 {
@@ -261,8 +266,8 @@ func CheckDeploymentWithController(ctx context.Context, st records.Records, clie
 		} else {
 			out, err := runDockerOnTarget(client, fmt.Sprintf("docker inspect -f '{{.State.Status}}|{{.State.Running}}|{{.Config.Image}}' %s 2>/dev/null", sshkit.ShellQuote(cname)))
 			if err != nil {
-				status = "stopped"
-				msg = fmt.Sprintf("docker 容器 %s 不存在或未部署", cname)
+				// 查询失败可能是权限或守护进程不可用，不足以证明该服务已经停机。
+				status, msg = "unknown", "容器不存在或无法读取状态"
 			} else {
 				parts := strings.Split(strings.TrimSpace(out), "|")
 				stText := strings.TrimSpace(parts[0])
@@ -322,7 +327,18 @@ func CheckDeploymentWithController(ctx context.Context, st records.Records, clie
 		msg = "未知托管模式"
 	}
 
-	if err := st.UpdateDeploymentRuntime(dep.ID, "", status, msg, false); err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sample := delivery.Inspection{Started: started, Status: status, Reachable: true, Pointer: inspectPointer(client, dep)}
+	if probe != nil {
+		sample.HealthAt = time.Now().UTC()
+		sample.Health = probe(ctx, client, dep)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := st.RecordInspection(*dep, sample, msg); err != nil {
 		return nil, err
 	}
 	return st.GetDeployment(dep.ID)
@@ -335,6 +351,12 @@ func ControlDeployment(ctx context.Context, st records.Records, deploymentID, ac
 
 // ControlDeploymentWithController 按 deploymentID 和 action（标识和操作名）使用 ctx（上下文）、st（仓储）及 ctrl（进程端口）控制实例，返回实例、输出或执行错误。
 func ControlDeploymentWithController(ctx context.Context, st records.Records, ctrl LocalProcessController, deploymentID, action string) (*deploymodel.Deployment, string, error) {
+	// 设备控制可写入自启配置。操作必须在连接机器前登记，恢复占用时不发出任何控制命令。
+	finishOperation, err := st.BeginDeploymentOperation()
+	if err != nil {
+		return nil, "", err
+	}
+	defer finishOperation()
 	dep, err := st.GetDeployment(deploymentID)
 	if err != nil {
 		return nil, "", err
@@ -343,12 +365,48 @@ func ControlDeploymentWithController(ctx context.Context, st records.Records, ct
 	if err != nil {
 		return nil, "", err
 	}
+	return controlTarget(ctx, st, ctrl, dep, host, action, nil)
+}
+
+// ControlReviewedTarget 接收 ctx（请求上下文）、st（实例仓储）、ctrl（本机控制端口）、dep 和 host（已确认的实例与主机）、
+// action（手动动作）以及 valid（发送前复核函数），返回最新状态或操作错误。调用方在整个操作期间持有恢复互斥登记。
+// 只连接已核对的主机，禁止重新按标识查出另一台设备后直接执行。HTTP 层不返回命令输出。
+func ControlReviewedTarget(ctx context.Context, st records.Records, ctrl LocalProcessController, dep *deploymodel.Deployment, host *deploymodel.Host, action string, valid func() bool) (*deploymodel.Deployment, error) {
+	if valid == nil || !valid() {
+		return nil, delivery.ErrTargetChanged
+	}
+	updated, _, err := controlTarget(ctx, st, ctrl, dep, host, action, valid)
+	return updated, err
+}
+
+// controlTarget 接收上下文、仓储、本机控制端口、固定实例和主机、动作及可选的复核回调，返回探活结果、原始输出或错误。
+// 拨号最长等待十二秒。仅内部直接调用可省略复核，预览确认路径在拨号后再次核对，失败不补发。
+func controlTarget(ctx context.Context, st records.Records, ctrl LocalProcessController, dep *deploymodel.Deployment, host *deploymodel.Host, action string, valid func() bool) (result *deploymodel.Deployment, output string, resultErr error) {
 	client, err := sshkit.ConnectTarget(ctx, host.Connection(), 12*time.Second)
 	if err != nil {
 		return nil, "", err
 	}
 	defer client.Close()
 
+	if ctx.Err() != nil || valid != nil && !valid() {
+		return nil, "", delivery.ErrTargetChanged
+	}
+	// 手工控制与远端发布、自动恢复共用实例占用。独占请求不写发布回执，失败时不得越过占用继续执行。
+	if valid != nil {
+		claim, err := targetguard.Acquire(ctx, client, dep.ID, false)
+		if err != nil {
+			return nil, "", err
+		}
+		// 无参收尾在关闭连接前释放。无法核对释放结果时不报告操作成功，也不重连重做。
+		defer func() {
+			if err := claim.Finish(""); err != nil {
+				resultErr = err
+			}
+		}()
+		if !valid() {
+			return nil, "", delivery.ErrTargetChanged
+		}
+	}
 	depDir := dep.EffectiveRemoteDir()
 	var out string
 	switch dep.ProcessMode {
@@ -435,7 +493,9 @@ func ControlDeploymentWithController(ctx context.Context, st records.Records, ct
 	return updated, out, nil
 }
 
+// InspectSummary 的采样时刻只用于本轮内部核对，不向客户端提供能够触发恢复的凭据。
 type InspectSummary struct {
+	Sampled     map[string]time.Time     `json:"-"`
 	Hosts       []deploymodel.Host       `json:"hosts"`
 	Deployments []deploymodel.Deployment `json:"deployments"`
 }
@@ -464,6 +524,9 @@ func InspectAllWithProbes(ctx context.Context, st records.Records, ctrl LocalPro
 		return nil, err
 	}
 
+	// 每个成功落库的远端观察保留采样起点，手动巡检覆盖缓存时不借用它的结果。
+	sampled := make(map[string]time.Time)
+	var sampleMu sync.Mutex
 	depsByHost := make(map[string][]deploymodel.Deployment)
 	for _, d := range deps {
 		if d.ProjectSlug == "" {
@@ -503,13 +566,17 @@ func InspectAllWithProbes(ctx context.Context, st records.Records, ctrl LocalPro
 			if err != nil {
 				return
 			}
+			started := time.Now().UTC()
 			res, client, err := probeAndKeepClient(ctx, st, host, probe)
 			if client != nil {
 				defer client.Close()
 			}
 			if err != nil || res == nil || !res.SSHOK || client == nil {
 				for _, d := range depsByHost[h.ID] {
-					_ = st.UpdateDeploymentRuntime(d.ID, "", "unknown", "主机离线", false)
+					if ctx.Err() != nil {
+						return
+					}
+					_ = st.RecordInspection(d, delivery.Inspection{Started: started}, "主机离线")
 				}
 				return
 			}
@@ -518,7 +585,12 @@ func InspectAllWithProbes(ctx context.Context, st records.Records, ctrl LocalPro
 				if ctx.Err() != nil {
 					return
 				}
-				_, _ = CheckDeploymentWithClient(st, client, &hostDeps[i])
+				at := time.Now().UTC()
+				if _, err := sampleInstance(ctx, st, client, nil, &hostDeps[i], at, nil); err == nil {
+					sampleMu.Lock()
+					sampled[hostDeps[i].ID] = at
+					sampleMu.Unlock()
+				}
 			}
 		}()
 	}
@@ -527,6 +599,7 @@ func InspectAllWithProbes(ctx context.Context, st records.Records, ctrl LocalPro
 	freshHosts, _ := st.ListHosts()
 	freshDeps, _ := st.ListDeployments("", "")
 	return &InspectSummary{
+		Sampled:     sampled,
 		Hosts:       freshHosts,
 		Deployments: freshDeps,
 	}, nil

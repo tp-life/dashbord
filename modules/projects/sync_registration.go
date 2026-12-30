@@ -129,11 +129,15 @@ func (a *registeredProjectsAdapter) ready() error {
 func (s *Store) requireRemovalReceipts() error {
 	var pending bool
 	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM projects_pending_removals)
+ OR EXISTS(SELECT 1 FROM projects_run_profiles WHERE needs_outbox=1)
+ OR EXISTS(SELECT 1 FROM projects_workflows WHERE needs_outbox=1)
  OR EXISTS(SELECT 1 FROM projects_pending_unlinks)
  OR EXISTS(SELECT 1 FROM projects_group_deletions WHERE pending_at IS NOT NULL)
  OR EXISTS(SELECT 1 FROM projects_groups WHERE recycle_pending_at IS NOT NULL)
  OR EXISTS(SELECT 1 FROM projects_items WHERE recycle_pending_at IS NOT NULL)
  OR EXISTS(SELECT 1 FROM projects_tasks WHERE recycle_pending_at IS NOT NULL)
+ OR EXISTS(SELECT 1 FROM projects_iterations WHERE recycle_pending_at IS NOT NULL)
+ OR EXISTS(SELECT 1 FROM projects_requirements WHERE recycle_pending_at IS NOT NULL)
  OR EXISTS(SELECT 1 FROM projects_milestones WHERE recycle_pending_at IS NOT NULL)`).Scan(&pending); err != nil {
 		return err
 	}

@@ -10,9 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/modules/hostkit/dbguard"
+	"dashbord/modules/projects/domain/board"
+	"dashbord/modules/projects/domain/disclosure"
 	"dashbord/modules/projects/domain/lifecycle"
+	"dashbord/modules/projects/domain/relation"
 	"dashbord/modules/projects/domain/release"
 	"dashbord/modules/projects/domain/repository"
+	"dashbord/modules/projects/domain/script"
 
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
@@ -29,42 +34,56 @@ func NewProjectsAdapter(st *Store) *ProjectsAdapter {
 	return &ProjectsAdapter{st: st}
 }
 
+// BindDeploymentSyncV1 接收 owner（实例分区的版本化端口），无返回值或错误。
+// 组合根在注册结束、首次请求和同步之前绑定。项目页面与归档适配器共用当前仓储的端口，
+// 不安装部署时保留空端口，遇到历史实例基线、待办或外来实例时由兼容检查暂停对应操作。
+func (a *ProjectsAdapter) BindDeploymentSyncV1(owner DeploymentSyncV1) {
+	a.st.hooks.DeploymentSync = owner
+}
+
+// Module 无参数，返回稳定的同步通道名，无错误。
 func (a *ProjectsAdapter) Module() string { return SyncModProjects }
 
 // projectPayload 保留项目的便携正文和生命周期。未发生过回收的对象不增加字段，维持旧摘要。
 type projectPayload struct {
-	GroupID             string                  `json:"group_id,omitempty"`
-	Recycle             *lifecycle.ProjectBatch `json:"recycle,omitempty"`
-	Name                string                  `json:"name"`
-	Slug                string                  `json:"slug"`
-	ServiceType         string                  `json:"service_type"`
-	Description         string                  `json:"description"`
-	BuildCommand        string                  `json:"build_command"`
-	ArtifactMappings    []ArtifactMapping       `json:"artifact_mappings"`
-	IgnorePatterns      []string                `json:"ignore_patterns"`
-	SharedPaths         []SharedPathRule        `json:"shared_paths,omitempty"`
-	DefaultRemoteDir    string                  `json:"default_remote_dir"`
-	DefaultExecStart    string                  `json:"default_exec_start"`
-	PostExtractCmd      string                  `json:"post_extract_cmd"`
-	KeepReleases        int                     `json:"keep_releases"`
-	DefaultDockerConfig DockerConfig            `json:"default_docker_config"`
-	Kind                string                  `json:"kind"`
-	RepoRemote          string                  `json:"repo_remote"`
-	GithubRepo          string                  `json:"github_repo"`
-	DefaultBranch       string                  `json:"default_branch"`
-	GitAccountID        string                  `json:"git_account_id,omitempty"`
-	Tags                []string                `json:"tags"`
-	NoteID              string                  `json:"note_id,omitempty"`
-	Archived            bool                    `json:"archived"`
-	Pinned              bool                    `json:"pinned,omitempty"`
-	Links               []ProjectLink           `json:"links,omitempty"`
-	Scripts             []ProjectScript         `json:"scripts"`
-	DefaultEnvVars      []EnvVar                `json:"default_env_vars,omitempty"`
-	HasSecrets          bool                    `json:"has_secrets,omitempty"`
-	CreatedAt           time.Time               `json:"created_at"`
+	Columns             board.Layout              `json:"columns,omitempty"`
+	BriefTemplates      disclosure.BriefTemplates `json:"brief_templates,omitempty"`
+	Knowledge           relation.Links            `json:"knowledge,omitempty"`
+	AIPolicy            string                    `json:"ai_policy,omitempty"`
+	Stage               string                    `json:"stage,omitempty"`
+	GroupID             string                    `json:"group_id,omitempty"`
+	Recycle             *lifecycle.ProjectBatch   `json:"recycle,omitempty"`
+	Name                string                    `json:"name"`
+	Slug                string                    `json:"slug"`
+	ServiceType         string                    `json:"service_type"`
+	Description         string                    `json:"description"`
+	BuildCommand        string                    `json:"build_command"`
+	ArtifactMappings    []ArtifactMapping         `json:"artifact_mappings"`
+	IgnorePatterns      []string                  `json:"ignore_patterns"`
+	SharedPaths         []SharedPathRule          `json:"shared_paths,omitempty"`
+	DefaultRemoteDir    string                    `json:"default_remote_dir"`
+	DefaultExecStart    string                    `json:"default_exec_start"`
+	PostExtractCmd      string                    `json:"post_extract_cmd"`
+	KeepReleases        int                       `json:"keep_releases"`
+	DefaultDockerConfig DockerConfig              `json:"default_docker_config"`
+	Kind                string                    `json:"kind"`
+	RepoRemote          string                    `json:"repo_remote"`
+	GithubRepo          string                    `json:"github_repo"`
+	DefaultBranch       string                    `json:"default_branch"`
+	GitAccountID        string                    `json:"git_account_id,omitempty"`
+	Tags                []string                  `json:"tags"`
+	NoteID              string                    `json:"note_id,omitempty"`
+	Archived            bool                      `json:"archived"`
+	Pinned              bool                      `json:"pinned,omitempty"`
+	Links               []ProjectLink             `json:"links,omitempty"`
+	Scripts             []ProjectScript           `json:"scripts"`
+	DefaultEnvVars      []EnvVar                  `json:"default_env_vars,omitempty"`
+	HasSecrets          bool                      `json:"has_secrets,omitempty"`
+	CreatedAt           time.Time                 `json:"created_at"`
 }
 
 type projectMilestonePayload struct {
+	Weight        *int             `json:"weight,omitempty"`
 	Lifecycle     *lifecycle.State `json:"lifecycle,omitempty"`
 	ProjectID     string           `json:"project_id"`
 	Title         string           `json:"title"`
@@ -77,6 +96,11 @@ type projectMilestonePayload struct {
 }
 
 type projectTaskPayload struct {
+	EndReason string `json:"end_reason,omitempty"`
+	board.Location
+	// 空明细省略全部字段，保持历史任务摘要。检查项版本随任务一并导出。
+	board.Work
+	TaskType       board.TaskType   `json:"task_type,omitempty"`
 	Lifecycle      *lifecycle.State `json:"lifecycle,omitempty"`
 	ProjectID      string           `json:"project_id"`
 	MilestoneID    string           `json:"milestone_id,omitempty"`
@@ -116,6 +140,7 @@ func toProjectPayload(r ProjectSyncRow, includeCreds bool) projectPayload {
 		}
 	}
 	p := projectPayload{
+		Columns: r.Columns, Stage: r.Stage, AIPolicy: r.AIPolicy, Knowledge: r.Knowledge, BriefTemplates: r.BriefTemplates,
 		GroupID:             r.GroupID,
 		Recycle:             r.recycle,
 		Name:                r.Name,
@@ -163,6 +188,7 @@ func toProjectPayload(r ProjectSyncRow, includeCreds bool) projectPayload {
 // fromProjectPayload 把 id（标识）与 p（便携消息）还原为项目同步行，无错误，批次由写入事务校验。
 func fromProjectPayload(id string, p projectPayload) ProjectSyncRow {
 	return ProjectSyncRow{
+		Columns: p.Columns, Stage: p.Stage, AIPolicy: p.AIPolicy, Knowledge: p.Knowledge, BriefTemplates: p.BriefTemplates,
 		GroupID:             p.GroupID,
 		recycle:             p.Recycle,
 		ID:                  id,
@@ -198,12 +224,12 @@ func fromProjectPayload(id string, p projectPayload) ProjectSyncRow {
 // toMilestonePayload 接收 Milestone，生成便携数据和生命周期，无错误。未回收过的对象保持旧协议摘要。
 func toMilestonePayload(m Milestone) projectMilestonePayload {
 	return projectMilestonePayload{
-		Lifecycle:     m.life,
-		ProjectID:     m.ProjectID,
-		Title:         m.Title,
-		Description:   m.Description,
-		DueAt:         syncer.TruncTimePtr(m.DueAt),
-		Done:          m.Done,
+		Lifecycle:   m.life,
+		ProjectID:   m.ProjectID,
+		Title:       m.Title,
+		Description: m.Description,
+		DueAt:       syncer.TruncTimePtr(m.DueAt),
+		Done:        m.Done, Weight: m.Weight,
 		RemindMinutes: m.RemindMinutes,
 		SortOrder:     m.SortOrder,
 		CreatedAt:     m.CreatedAt.UTC().Truncate(time.Second),
@@ -213,13 +239,14 @@ func toMilestonePayload(m Milestone) projectMilestonePayload {
 // toTaskPayload 接收 Task，生成便携数据和生命周期，无错误。未回收过的对象保持旧协议摘要。
 func toTaskPayload(t Task) projectTaskPayload {
 	return projectTaskPayload{
-		Lifecycle:      t.life,
-		ProjectID:      t.ProjectID,
-		MilestoneID:    t.MilestoneID,
-		Number:         t.Number,
-		Title:          t.Title,
-		Description:    t.Description,
-		Status:         t.Status,
+		Location: t.Location, Work: t.details(), Lifecycle: t.life,
+		ProjectID:   t.ProjectID,
+		MilestoneID: t.MilestoneID,
+		Number:      t.Number,
+		TaskType:    t.TaskType.Portable(),
+		Title:       t.Title,
+		Description: t.Description,
+		Status:      t.Status, EndReason: t.EndReason,
 		Priority:       t.Priority,
 		DueAt:          syncer.TruncTimePtr(t.DueAt),
 		AllDay:         t.AllDay,
@@ -237,7 +264,7 @@ func fromMilestonePayload(id string, p projectMilestonePayload) Milestone {
 	return Milestone{
 		life: p.Lifecycle,
 		ID:   id, ProjectID: p.ProjectID, Title: p.Title, Description: p.Description,
-		DueAt: p.DueAt, Done: p.Done, RemindMinutes: p.RemindMinutes, SortOrder: p.SortOrder, CreatedAt: p.CreatedAt,
+		DueAt: p.DueAt, Done: p.Done, Weight: p.Weight, RemindMinutes: p.RemindMinutes, SortOrder: p.SortOrder, CreatedAt: p.CreatedAt,
 	}
 }
 
@@ -245,9 +272,9 @@ func fromMilestonePayload(id string, p projectMilestonePayload) Milestone {
 // 纯字段映射无错误，历史关闭信息保留，本机提交缓存不随载荷恢复。
 func fromTaskPayload(id string, p projectTaskPayload) Task {
 	return Task{
-		life: p.Lifecycle,
-		ID:   id, ProjectID: p.ProjectID, MilestoneID: p.MilestoneID, Number: p.Number,
-		Title: p.Title, Description: p.Description, Status: p.Status, Priority: p.Priority,
+		Location: p.Location, life: p.Lifecycle, Work: &p.Work,
+		ID: id, ProjectID: p.ProjectID, MilestoneID: p.MilestoneID, Number: p.Number, TaskType: p.TaskType,
+		Title: p.Title, Description: p.Description, Status: p.Status, EndReason: p.EndReason, Priority: p.Priority,
 		DueAt: p.DueAt, AllDay: p.AllDay, RemindMinutes: p.RemindMinutes, SortOrder: p.SortOrder,
 		ClosedByCommit: p.ClosedByCommit, DoneAt: p.DoneAt, CreatedAt: p.CreatedAt,
 	}
@@ -321,12 +348,47 @@ func (a *ProjectsAdapter) exportRecords(ctx context.Context, db projectRows, opt
 	}
 
 	// 计划独立于标签和本地回执。跨机恢复只产生可选的计划输入，不会自动执行。
+	for _, kind := range []string{"run_profile", "workflow"} {
+		versions, err := readRevisions(db, "", "", kind)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range versions {
+			rec, err := encodeProjectRecord(kind, v.ID(), v)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, rec)
+		}
+	}
 	plans, err := readReleasePlans(db, "")
 	if err != nil {
 		return nil, err
 	}
 	for _, p := range plans {
 		rec, err := encodeProjectRecord("release_plan", p.ID(), p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	iterations, err := readIterations(db, "", true)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range iterations {
+		rec, err := encodeProjectRecord("iteration", r.ID, r.iterationPayload)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	requirements, err := readRequirements(db, "", true)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range requirements {
+		rec, err := encodeProjectRecord("requirement", r.ID, r.requirementPayload)
 		if err != nil {
 			return nil, err
 		}
@@ -387,6 +449,13 @@ func (a *ProjectsAdapter) ExportEntity(ctx context.Context, entityType, entityID
 		}
 		return &proofs[0], nil
 	}
+	if entityType == "deploy_environment" {
+		owner, ok := a.st.hooks.DeploymentSync.(deploymentEnvironmentSyncV1)
+		if !ok {
+			return nil, errDeploymentUnavailable
+		}
+		return owner.ExportEnvironmentV1(ctx, entityID)
+	}
 	if entityType == "deployment" {
 		if a.st.hooks.DeploymentSync == nil {
 			return nil, errDeploymentUnavailable
@@ -394,7 +463,7 @@ func (a *ProjectsAdapter) ExportEntity(ctx context.Context, entityType, entityID
 		return a.st.hooks.DeploymentSync.ExportEntity(ctx, entityID, opts)
 	}
 	rec, _, err := a.localRecord(ctx, entityType, entityID, opts.IncludeCredentials)
-	if err != nil || entityType == "release_plan" {
+	if err != nil || entityType == "release_plan" || entityType == "run_profile" || entityType == "workflow" {
 		return rec, err
 	}
 	// 单项导出仍只访问目标主键和对应账本，不遍历其他任务，也不回填本机旧记录。
@@ -438,12 +507,38 @@ func (a *ProjectsAdapter) localRecord(ctx context.Context, kind, id string, cred
 		if err == nil {
 			payload, label = toProjectPayload(*p, credentials), p.Name
 		}
+	case "run_profile", "workflow":
+		var v script.Revision
+		v, err = getRunProfile(a.st.db, kind, id)
+		if err == nil {
+			payload, label = v, "已移除的定义"
+			if v.Flow != nil {
+				label = v.Flow.Name
+			}
+			if v.Definition != nil {
+				label = v.Definition.Name
+			}
+		}
 	case "release_plan":
 		var p release.Plan
 		p, err = getReleasePlan(a.st.db, id)
 		if err == nil {
 			payload, label = p, p.Version
 		}
+	case "iteration":
+		var it iterationRecord
+		it, err = scanIteration(a.st.db.QueryRowContext(ctx, iterationSelect+" WHERE id=?", id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, "", nil
+		}
+		payload, label = it.iterationPayload, it.Title
+	case "requirement":
+		var r requirementRecord
+		r, err = scanRequirement(a.st.db.QueryRowContext(ctx, requirementSelect+" WHERE id=?", id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, "", nil
+		}
+		payload, label = r.requirementPayload, r.Title
 	case "milestone":
 		var m *Milestone
 		m, err = a.st.milestoneRow(id, true)
@@ -452,7 +547,7 @@ func (a *ProjectsAdapter) localRecord(ctx context.Context, kind, id string, cred
 		}
 	case "task":
 		var t *Task
-		t, err = a.st.readTaskRow(id, true)
+		t, err = a.st.readTaskRowContext(ctx, id, true)
 		if err == nil {
 			payload, label = toTaskPayload(*t), t.Title
 		}
@@ -496,7 +591,11 @@ func encodeProjectRecord(kind, id string, payload any) (syncer.ChangeRecord, err
 // opts（syncer.ApplyOpts）提供权限和设备信息，返回 syncer.ApplyResult 与解析、读取或写入错误。
 // 与导出共用同一规范化规则，避免将设备缓存或无关实体误算为本地差异。
 func (a *ProjectsAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord, base *wbstore.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
-	if err := a.st.beginProjectWrite(); err != nil {
+	if err := a.st.enterProjectWrite(ctx, nil, false); err != nil {
+		// 短时占用保留游标。路径和权限故障需要用户处理，不能伪装成可以无限等待的普通占用。
+		if errors.Is(err, dbguard.ErrUnavailable) || ctx.Err() != nil {
+			return syncer.ApplyResult{}, err
+		}
 		return syncer.ApplyResult{Deferred: true}, nil
 	}
 	defer a.st.endProjectWrite()
@@ -514,7 +613,7 @@ func (a *ProjectsAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 	}
 	// 重入设备可能先收到旧快照，再收到原始墓碑。只接受清理过的身份对应的删除确认，
 	// 保留未上传的本机墓碑。任务与里程碑在计划合入事务内做相同判断。
-	if rec.EntityType == "project" || rec.EntityType == "release_plan" {
+	if rec.EntityType == "project" || rec.EntityType == "release_plan" || (rec.EntityType == "run_profile" || rec.EntityType == "workflow") {
 		retired, err := retiredByProject(a.st.db, rec.EntityType, rec.EntityID)
 		if err != nil {
 			return syncer.ApplyResult{}, err
@@ -540,6 +639,16 @@ func (a *ProjectsAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 		if !rec.Deleted {
 			if err := decodePortable(rec.Payload, &p); err != nil {
 				return syncer.ApplyResult{}, err
+			}
+			// 未知限制不能进冲突候选，避免旧版本无法表达限制时误选允许。
+			if err := p.BriefTemplates.Validate(); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			if err := p.Knowledge.Validate(); err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			if p.AIPolicy != "" && p.AIPolicy != "review" && p.AIPolicy != "disabled" {
+				return syncer.ApplyResult{}, errors.New("不支持的项目 AI 限制")
 			}
 			if strings.TrimSpace(p.Name) == "" && (patch == nil || base == nil) {
 				return syncer.ApplyResult{}, errors.New("项目同步记录缺少名称")
@@ -567,37 +676,58 @@ func (a *ProjectsAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 		}
 		return a.applyProjectVersion(ctx, rec, p, base, opts, patch)
 
-	case "deployment":
+	case "deployment", "deploy_environment":
 		if a.st.hooks.DeploymentSync == nil {
 			return syncer.ApplyResult{}, errDeploymentUnavailable
 		}
 		return a.st.hooks.DeploymentSync.ApplyRemote(ctx, rec, base, opts)
 
-	case "release_plan":
+	case "run_profile", "workflow", "release_plan":
 		var p release.Plan
-		if !rec.Deleted {
+		var version script.Revision
+		label := ""
+		if !rec.Deleted && (rec.EntityType == "run_profile" || rec.EntityType == "workflow") {
+			version, err = decodeRunProfile(rec.EntityType, rec.EntityID, rec.Payload)
+			if err != nil {
+				return syncer.ApplyResult{}, err
+			}
+			label = "已移除的定义"
+			if version.Flow != nil {
+				label = version.Flow.Name
+			}
+			if version.Definition != nil {
+				label = version.Definition.Name
+			}
+			rec.Payload, rec.Hash = syncer.MarshalAndHash(version)
+		} else if !rec.Deleted {
 			var err error
 			p, err = decodeReleasePlan(rec.EntityID, rec.Payload)
 			if err != nil {
 				return syncer.ApplyResult{}, err
 			}
 			rec.Payload, rec.Hash = syncer.MarshalAndHash(p)
+			label = p.Version
 		}
 		// 内容决定身份，不同版本不会互相覆盖。同内容并发登记由通用合并规则收敛，父项目晚到时延后。
 		result, err := syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
-			Module: SyncModProjects, EntityType: "release_plan", Rec: rec, Base: base, Opts: opts, LoadLocal: loadLocal,
+			Module: SyncModProjects, EntityType: rec.EntityType, Rec: rec, Base: base, Opts: opts, LoadLocal: loadLocal,
 			// 无参数，返回已校验版本名称供冲突界面展示，无异常。
-			RemoteLabel: func() string { return p.Version },
+			RemoteLabel: func() string { return label },
 			// 无参数，仅写计划，返回是否已合入与存储错误，不登记本地出站。
 			ApplyRemote: func() (bool, error) {
-				_, err := insertReleasePlan(a.st.db, p, false)
+				var err error
+				if rec.EntityType == "run_profile" || rec.EntityType == "workflow" {
+					err = insertRunProfile(a.st.db, version, false)
+				} else {
+					_, err = insertReleasePlan(a.st.db, p, false)
+				}
 				if errors.Is(err, ErrNotFound) {
 					return false, nil
 				}
 				return err == nil, err
 			},
 			// 无参数，按主键幂等删除计划，返回存储错误，保留本机执行流水。
-			DeleteLocal:        func() error { return a.st.syncDeleteReleasePlan(rec.EntityID) },
+			DeleteLocal:        func() error { return a.st.removeOwned(rec.EntityType, rec.EntityID, remoteRemoval) },
 			DeferWhenUnapplied: true,
 		})
 		// 版本计划不可变，删除事务发现父批次时保留原计划并回推。若随后已由快照移除，则留到下一轮复核。
@@ -613,7 +743,7 @@ func (a *ProjectsAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 		}
 		return result, err
 
-	case "group", "milestone", "task":
+	case "group", "iteration", "requirement", "milestone", "task":
 		return a.applyPlan(ctx, rec, base, opts, patch)
 	}
 	// 旧版账号已迁移到偏好通道，保留读兼容。未知实体不能视为已成功消费。
@@ -640,8 +770,15 @@ func (a *ProjectsAdapter) ApplyConflictPayload(ctx context.Context, entityType, 
 	if deleted && entityType == "group" {
 		return errors.New("请从项目组管理中解散项目组")
 	}
-	if deleted && (entityType == "milestone" || entityType == "task") {
+	if deleted && (entityType == "iteration" || entityType == "requirement" || entityType == "milestone" || entityType == "task") {
 		return a.st.recycleConflict(ctx, entityType, entityID)
+	}
+	if entityType == "deploy_environment" {
+		owner, ok := a.st.hooks.DeploymentSync.(deploymentEnvironmentSyncV1)
+		if !ok {
+			return errDeploymentUnavailable
+		}
+		return owner.ResolveEnvironmentV1(ctx, entityID, deleted, payload)
 	}
 	if deleted && entityType != "deployment" {
 		return a.st.removeOwned(entityType, entityID, conflictRemoval)
@@ -663,6 +800,15 @@ func (a *ProjectsAdapter) ApplyConflictPayload(ctx context.Context, entityType, 
 		}
 		return errDeploymentUnavailable
 
+	case "run_profile", "workflow":
+		v, err := decodeRunProfile(entityType, entityID, payload)
+		if err != nil {
+			return err
+		}
+		if err = insertRunProfile(a.st.db, v, false); err != nil {
+			return err
+		}
+		return a.st.RecordSyncChange(SyncModProjects, entityType, entityID, false)
 	case "release_plan":
 		p, err := decodeReleasePlan(entityID, payload)
 		if err != nil {
@@ -673,7 +819,7 @@ func (a *ProjectsAdapter) ApplyConflictPayload(ctx context.Context, entityType, 
 		}
 		return a.st.RecordSyncChange(SyncModProjects, "release_plan", entityID, false)
 
-	case "group", "milestone", "task":
+	case "group", "iteration", "requirement", "milestone", "task":
 		return a.st.resolvePlanContent(ctx, entityType, entityID, payload)
 	}
 	return errors.New("无法识别项目冲突类型，请升级后重试")
@@ -719,7 +865,7 @@ func (a *ProjectsAdapter) compatibleStates() ([]wbstore.SyncState, error) {
 // knownEntity 接收 kind（账本类型），返回类型不兼容或提供者缺席错误。历史账号由原迁移流程接续。
 // 本机已登记的部署必须能完整导出。只读预览外来快照时可独立展示缺席分区，不在此检查权限。
 func (a *ProjectsAdapter) knownEntity(kind string) error {
-	if kind == "deployment" && a.st.hooks.DeploymentSync == nil {
+	if (kind == "deployment" || kind == "deploy_environment") && a.st.hooks.DeploymentSync == nil {
 		return errDeploymentUnavailable
 	}
 	return checkProjectKind(kind)
@@ -729,7 +875,7 @@ func (a *ProjectsAdapter) knownEntity(kind string) error {
 // 在跳过历史墓碑前也必须检查，避免恢复时清理本机账本后无法再识别未来版本的删除事实。
 func checkProjectKind(kind string) error {
 	switch kind {
-	case "group", "project", "task", "milestone", "release_plan", projectDeletionKind, groupDeletionKind, taskDeletionKind, milestoneDeletionKind, "git_account", "deployment":
+	case "group", "project", "task", "milestone", "release_plan", "run_profile", "workflow", "iteration", "requirement", iterationDeletionKind, requirementDeletionKind, projectDeletionKind, groupDeletionKind, taskDeletionKind, milestoneDeletionKind, "git_account", "deployment", "deploy_environment":
 		return nil
 	default:
 		return errors.New("项目同步包含未知类型，请升级后再同步或恢复")

@@ -1,3 +1,4 @@
+// 项目模块在自己的表完成迁移后修复历史配置，再注册能力与同步事件。
 package projects
 
 import (
@@ -15,6 +16,11 @@ var _ host.Registrar = (*Module)(nil)
 
 // Register 接收 h（宿主上下文），注册事件与能力，返回注册错误。目录探测通过 deploy.detect_project.v1 原生消息委托。
 func (m *Module) Register(h host.Context) error {
+	// 先修复旧版环境变量和脚本，再允许补登、导出或交互式访问。每页事务独立提交，
+	// 失败时停止注册，下次启动重试，防止把不可读的旧配置作为空值发送给其他设备。
+	if err := RepairLegacyConfig(m.st.db, m.st.wb.Cipher()); err != nil {
+		return err
+	}
 	m.Events = h.Bus()
 	if bus := h.Bus(); bus != nil && m.st.publish == nil {
 		m.st.SetPublisher(bus.Publish)
@@ -34,6 +40,18 @@ func (m *Module) Register(h host.Context) error {
 	m.syncPaused = errors.Join(m.st.RecoverAccountUnlinks(), m.st.RecoverRemovals(), m.st.recoverRecycles()) != nil
 	if m.syncPaused {
 		log.Print("项目变更登记恢复失败，本次启动暂停项目同步，请检查数据库后重启")
+	}
+	// 视图走独立偏好通道。补登失败保留标记，由偏好导出拒绝不完整快照，其他项目数据仍可用。
+	if err:=m.st.recoverViewChanges();err!=nil{
+		log.Print("项目视图的同步登记待恢复，请在已保存视图中重试登记")
+	}
+	// 单独重试键位待办，避免一项偏好异常阻塞其他类别的本机登记恢复。
+	if err := m.st.recoverShortcuts(); err != nil {
+		log.Print("项目快捷键同步登记待恢复，请在快捷键设置中重试")
+	}
+	// 只恢复上次未确认的显示选项，禁止在模块启动时自动套用或重新提交业务操作。
+	if err := m.st.recoverOptions(displayGroup); err != nil {
+		log.Print("项目显示设置同步登记待恢复，请在功能预设中重试")
 	}
 	m.RegisterCapabilities(h.Broker())
 	return nil

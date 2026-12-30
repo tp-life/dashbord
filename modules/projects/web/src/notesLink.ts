@@ -1,4 +1,5 @@
 /** 项目侧自有的笔记消息定义，仅通过宿主授权的公开能力交互。 */
+import { confirmedNote, type NoteCreation, type NoteReceipt } from './noteReceipt'
 import { getProjectsContext } from './setup'
 
 export interface NoteHit {
@@ -12,22 +13,6 @@ export interface NoteHit {
   updated_at: string
 }
 
-interface NoteCreateReq {
-  id?: string
-  parent_id?: string
-  title: string
-  icon?: string
-  markdown?: string
-  source?: string
-  overwrite?: boolean
-}
-
-interface NoteCreateRes {
-  id: string
-  title: string
-  parent_id?: string
-}
-
 interface NoteAppendRes {
   id: string
   title: string
@@ -37,8 +22,8 @@ interface NoteAppendRes {
 }
 
 interface NotesCaps {
-  'notes.create.v1': { req: NoteCreateReq; res: NoteCreateRes }
-  'notes.append.v1': { req: { note_id: string; markdown: string }; res: NoteAppendRes }
+  'notes.create.v1': { req: NoteCreation & { source: string; verify_create: true }; res: NoteReceipt }
+  'notes.append.v1': { req: { note_id: string; conditional: { expected_updated_at: string; markdown: string } }; res: NoteAppendRes }
   'notes.search.v1': { req: { query: string; linkable_only: true }; res: { notes: NoteHit[]; linkable_only?: boolean } }
 }
 
@@ -50,10 +35,20 @@ function call<K extends keyof NotesCaps>(id: K, req: NotesCaps[K]['req']): Promi
 }
 
 export const notesLink = {
-  /** 按 req（NoteCreateReq）在线新建，返回笔记回执，失败或超时时不自动重复写入。 */
-  create: (req: NoteCreateReq) => call('notes.create.v1', { ...req, source: req.source || '项目' }),
-  /** 按 noteId 和 markdown（字符串）在线追加，返回回执，失败由调用方处理。 */
-  append: (noteId: string, markdown: string) => call('notes.append.v1', { note_id: noteId, markdown }),
+  /** 接收 req（带稳定标识的创建参数），返回核对后的页面标识。回执缺失时不自动重发或改为覆盖。 */
+  create: async (req: NoteCreation) => {
+    const result = await call('notes.create.v1', { ...req, source: '项目', verify_create: true })
+    return confirmedNote(req, result)
+  },
+  /** 接收 noteId、version、markdown（目标、预期版本和正文字符串），返回追加结果。旧提供者无法解析条件正文时拒绝写入。 */
+  append: async (noteId: string, version: string, markdown: string) => {
+    if (!noteId || !version || !markdown.trim()) throw new Error('缺少追加目标、版本或正文')
+    const result = await call('notes.append.v1', { note_id: noteId, conditional: { expected_updated_at: version, markdown } })
+    if (result.id !== noteId || result.locked !== false || !result.updated_at || result.updated_at === version) {
+      throw new Error('追加结果未确认')
+    }
+    return result
+  },
   /** 按 query（字符串）取可关联目录，返回候选列表。旧提供者未确认权限过滤时拒绝展示结果。 */
   search: async (query: string): Promise<NoteHit[]> => {
     const result = await call('notes.search.v1', { query, linkable_only: true })

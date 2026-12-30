@@ -177,6 +177,8 @@ func gitTags(ctx context.Context, dir string, limit int) ([]TagInfo, error) {
 
 // ReleasePlan 是一次只读预览，含可供用户重新确认的历史计划，不代表已经授权执行。
 type ReleasePlan struct {
+	BaseSHA       string            `json:"base_sha,omitempty"`
+	RangeWarning  string            `json:"range_warning,omitempty"`
 	HeadSHA       string            `json:"head_sha"`
 	Source        string            `json:"source_key"`
 	Target        string            `json:"target"`
@@ -204,7 +206,7 @@ type ReleasePlan struct {
 }
 
 // releasePlan 在 ctx（context.Context）下为 dir、ghRepo、defBranch（均为 string）生成 *ReleasePlan。
-// 仓库不可读、无提交或日志读取失败时返回错误。说明与上次标签固定到同一个预览提交。
+// 仓库不可读或无提交时返回错误，范围读取不完整时只保留手动输入和续办。说明与上次标签固定到同一个预览提交。
 func (m *Module) releasePlan(ctx context.Context, dir string, ghRepo, defBranch string) (*ReleasePlan, error) {
 	st, err := gitStatus(ctx, dir)
 	if err != nil {
@@ -222,18 +224,19 @@ func (m *Module) releasePlan(ctx context.Context, dir string, ghRepo, defBranch 
 		return nil, err
 	}
 
-	var commits []Commit
-	if out, err := runGit(ctx, dir, "describe", "--tags", "--abbrev=0", st.HeadSHA); err == nil {
+	// 固定到标签解引用后的提交。即使标签不在近期二十条之内，范围编辑器仍能复现初始建议。
+	if out, e := runGit(ctx, dir, "--no-replace-objects", "describe", "--tags", "--abbrev=0", st.HeadSHA); e == nil {
 		plan.LastTag = strings.TrimSpace(string(out))
-		sha, err := runGit(ctx, dir, "rev-parse", "refs/tags/"+plan.LastTag+"^{commit}")
-		if err != nil {
-			return nil, err
+		sha, e := runGit(ctx, dir, "--no-replace-objects", "rev-parse", "--verify", "refs/tags/"+plan.LastTag+"^{commit}")
+		if e != nil {
+			return nil, e
 		}
-		if commits, err = gitLogRange(ctx, dir, strings.TrimSpace(string(sha)), st.HeadSHA, 500); err != nil {
-			return nil, err
-		}
-	} else if commits, err = gitLog(ctx, dir, st.HeadSHA, 0, 500); err != nil {
-		return nil, err
+		plan.BaseSHA = strings.TrimSpace(string(sha))
+	}
+	// 范围不完整只禁用自动填充。允许手写说明及载入已有计划，不能把被截断的列表用于推荐升级。
+	commits, rangeErr := releaseCommits(ctx, dir, plan.BaseSHA, st.HeadSHA)
+	if rangeErr != nil {
+		plan.RangeWarning = rangeErr.Error()
 	}
 	plan.Commits = len(commits)
 	plan.Groups, plan.Level = groupCommits(commits)
@@ -249,7 +252,9 @@ func (m *Module) releasePlan(ctx context.Context, dir string, ghRepo, defBranch 
 	for _, l := range []string{"patch", "minor", "major"} {
 		plan.Suggestions[l] = base.bump(l).String()
 	}
-	if plan.Suggested == "" {
+	if plan.RangeWarning != "" {
+		plan.Suggested = ""
+	} else if plan.Suggested == "" {
 		plan.Suggested = plan.Suggestions[plan.Level]
 	}
 	for _, w := range localWorkflows(dir) {
@@ -303,9 +308,13 @@ func rejectLegacyRelease(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusGone, errors.New("请更新客户端并重新确认版本、目标和完整提交"))
 }
 
-// mountRelease 将只读预览和受权限限制的执行入口挂到 r（chi.Router），无返回值或运行时错误。
+// mountRelease 将只读中心、预览及分别受权限限制的保存、执行入口挂到 r（chi.Router），无返回值或运行时错误。
 func (m *Module) mountRelease(r chi.Router) {
 	r.Get("/projects-hub/{id}/release", m.handleReleasePlan)
+	r.Get("/projects-hub/{id}/release/changes", m.handleReleaseChanges)
+	r.Get("/projects-hub/{id}/release/center", m.handleReleaseCenter)
+	r.Post("/projects-hub/{id}/release/plans", m.handleSaveReleaseIntent)
+	r.Post("/projects-hub/{id}/release/reconcile", m.handleReconcileRelease)
 	r.Post("/projects-hub/{id}/release", rejectLegacyRelease)
 	r.Post("/projects-hub/{id}/release/v2", m.handleRelease)
 }
