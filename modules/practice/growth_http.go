@@ -103,9 +103,16 @@ func (s *Store) growthRemove(scope string, cmd growthCommand, in domain.GrowthIn
 	if err := enc.Encode([]domain.GrowthTotals{before, after}); err != nil {
 		return nil, err
 	}
+	// 同一自然日可能有多次学习。即使总数与日期完全相同，也要绑定新的比较端点，防止并发改动后误用旧确认。
+	comparisons := a.ComparisonImpacts(rows)
+	for _, change := range comparisons {
+		if err := enc.Encode([]any{change, change.Binding}); err != nil {
+			return nil, err
+		}
+	}
 	token := hex.EncodeToString(h.Sum(nil))
 	if cmd.Action == "preview" {
-		return map[string]any{"token": token, "before": before, "after": after, "from": rows[len(rows)-1].Date, "to": rows[0].Date}, nil
+		return map[string]any{"token": token, "comparisons": comparisons, "before": before, "after": after, "from": rows[len(rows)-1].Date, "to": rows[0].Date}, nil
 	}
 	if cmd.Token != token {
 		return nil, errors.New("预览已失效，学习记录或选择有变化，请重新预览")

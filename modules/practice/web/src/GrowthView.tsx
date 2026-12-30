@@ -13,7 +13,28 @@ type Archive={scope:string;today:string;zone:string;filter:Filter;offset:number;
 type Side={row:Row;text:string}
 type Pair={first:Side;latest:Side}
 type Mode='archive'|'attempts'
-type Preview={key?:string;token:string;before:Totals;after:Totals;from:string;to:string;mode:Mode}
+// 确认范围只保存当前查询中的比较摘要，不在浏览器持久化作答或项目文件。
+type ComparisonImpact={kind:string;title:string;before:number;after:number;first?:string;latest?:string;first_changed?:boolean;latest_changed?:boolean}
+type Preview={comparisons?:ComparisonImpact[];key?:string;token:string;before:Totals;after:Totals;from:string;to:string;mode:Mode}
+
+/**
+ * ComparisonChanges 接收完整档案的可选比较变化 rows，返回可展开的移除影响清单。
+ * 旧版服务端未返回字段或移除不影响首末端点时省略清单，不尝试根据当前页推断完整历史。
+ */
+function ComparisonChanges({rows}:{rows?:ComparisonImpact[]}) {
+  if (!rows?.length) return null
+  const lost = rows.filter(row => row.after < 2).length
+  return <details className="rounded-lg border border-hairline p-3">
+    <summary className="cursor-pointer">全部历史的首末对比 · {lost} 组将无法对比，{rows.length-lost} 组将更换记录</summary>
+    <ul className="mt-2 max-h-60 space-y-2 overflow-auto">
+      {rows.map((row,index) => <li key={index} className="break-words">
+        <strong>{kinds[row.kind] || row.kind} · {row.title}</strong> · {row.before} → {row.after} 条
+        <p className="text-muted">{row.after < 2 ? (row.after ? '仅剩一条，无法对比。' : '此组在档案中不再有记录。') :
+          [row.first_changed && '首次改为 '+row.first, row.latest_changed && '最近一次改为 '+row.latest].filter(Boolean).join('，')}</p>
+      </li>)}
+    </ul>
+  </details>
+}
 
 /** Comparison 接收两次原始成果和关闭回调，返回并排文本。按公共前后缀标出变化区间，大文件也不构建平方级差异矩阵。 */
 function Comparison({pair,close}:{pair:Pair;close:()=>void}){
@@ -218,6 +239,7 @@ export function GrowthView({rev,initialDay}:{rev:number; initialDay?:string}){
               {Object.keys(preview.before.kind).filter(k=>preview.before.kind[k]!==preview.after.kind[k]).map(k=>
                 <p key={k}>{kinds[k]} · {preview.before.kind[k]} → {preview.after.kind[k] || 0}</p>)}
             </div>
+            <ComparisonChanges rows={preview.comparisons} />
             {preview.before.resolved !== preview.after.resolved && <p>复测结果会影响更早作答的解决状态，以上数值已按剩余记录重算。</p>}
             <Notice>{preview.mode==='archive'?'仅从成长档案移除，原作答、项目和复习排期保留。移除标记随学习同步，页面内无法撤销。':'将删除所选算法作答、代码、笔记和评语，同步到其他设备。做题统计、热力图、复习排期和知识点评估也会重算，操作无法撤销。'}</Notice>
             <div className="flex flex-wrap gap-2"><button className="ui-btn" onClick={()=>inspect(undefined)}>取消</button>

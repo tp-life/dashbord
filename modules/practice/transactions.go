@@ -37,6 +37,13 @@ func localWrite[T any](s *Store, fn func(*Store) (T, error)) (T, error) {
 		return zero, err
 	}
 	defer tx.Rollback()
+	// 部分宿主使用延迟事务。模板保存等操作要先读取策略和旧版本，
+	// 若另一连接在首次读取后提交，SQLite 无法把旧快照升级为写事务（517）。
+	// 用恒假条件在读取前取得写权限，沿用连接的等待上限，不改行、不产生同步意图。
+	// 已使用立即事务的宿主保持原锁；不得重放业务回调，以免重复计分或登记。
+	if _, err = tx.Exec("UPDATE practice_pending SET deleted=deleted WHERE 0"); err != nil {
+		return zero, err
+	}
 	unit := &Store{wb: s.wb, tx: tx}
 	if err = unit.freezeReview(env); err != nil {
 		return zero, err
