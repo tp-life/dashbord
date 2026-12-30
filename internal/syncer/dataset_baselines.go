@@ -77,7 +77,12 @@ func (b *datasetBackend) reconcileBaselines(ctx context.Context, be wb.Backend, 
 			return ctx.Err()
 		}
 	}
-	// 只在有基线时取密钥，禁用同步、未授权的模块或运行中切换连接均不能发布。
+	// 手动同步在总开关关闭时仍可进入拉取。只有确实要交换删除基线时才需要加密通道，
+	// 此时明确提示用户缺少的授权，不能跳过基线继续读旧快照，也不能替用户打开自动同步。
+	if !status.Enabled {
+		return errors.New("核对删除基线需要启用多端同步。本次已停止，请在同步设置中启用后重试")
+	}
+	// 通道还会重新核对模块授权与连接。运行中切换设置或认证失败均不可透传后端细节。
 	channel, secret, err := e.ModuleBlobChannel(ctx, id)
 	if err != nil || channel != b {
 		return errDatasetBaseline

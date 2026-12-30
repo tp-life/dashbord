@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-/** Phase 9 双工作台联验。使用项目与宿主的公开协议，两个独立进程各自维护数据库、设备身份和同步账本。
+/** Phase 9 多工作台联验。默认验证双端恢复，追加 --lifecycle 验证四端回收与清理。
+ * 使用公开协议，独立进程各自维护数据库、设备身份和同步账本。
  * 便携内容沿用 projects 通道。临时凭据和模拟对象存储随用例销毁，脱敏计数只作本机证据，不加入同步和备份。 */
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -7,6 +8,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { startDashbord } from './lib/e2e-harness.mjs'
+import { exerciseLifecycle } from './lib/project-lifecycle.mjs'
 import { recoverDevice, recoverPlans } from './lib/project-recovery.mjs'
 import { openObjectStore } from './lib/e2e-object-store.mjs'
 import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampling.mjs'
@@ -136,8 +138,8 @@ async function recycled(api, project) {
   return bin.items[0].batch
 }
 
-/** 接收 a、b（两个独立宿主的请求函数）与 store（临时对象服务），返回分轮统计。任何不满足预期的合并都中止。 */
-async function exercise(a, b, store) {
+/** 接收 a、b（两个独立宿主的请求函数）、store（临时对象服务）和可选 startCold（新设备启动函数），返回分轮统计。任何不满足预期的合并都中止。 */
+async function exercise(a, b, store, startCold) {
   const passphrase = randomUUID()
   const left = await configure(a, store.endpoint, passphrase)
   const right = await configure(b, store.endpoint, passphrase)
@@ -149,6 +151,18 @@ async function exercise(a, b, store) {
   const { path } = sample
   assert.equal((await run(a, 'seed-a')).pushed, 4)
   assert.equal((await run(b, 'initial-b')).pulled, 4)
+  if (startCold) {
+    const identities = new Set([left, right])
+    /** 无参数，返回同一同步集合中的新工作台请求函数，身份复用或初始化失败时拒绝继续。 */
+    async function cold() {
+      const api = await startCold(identities.size)
+      const id = await configure(api, store.endpoint, passphrase)
+      assert.ok(!identities.has(id), '冷启动设备复用了已有身份')
+      identities.add(id)
+      return api
+    }
+    return { log, lifecycle: await exerciseLifecycle(a, b, sample, run, edit, cold) }
+  }
   const originalA = await verify(a, path, sample)
   const originalB = await verify(b, path, sample)
   // 两端都依据同一基线编辑，没有后台同步。乙先发布优先级，甲合入时应保留尚未推送的标题。
@@ -193,6 +207,8 @@ async function exercise(a, b, store) {
 }
 
 const binary = resolve(process.argv[2] || 'bin/dashbord')
+const lifecycle = process.argv[3] === '--lifecycle'
+assert.ok(process.argv.length <= 4 && (!process.argv[3] || lifecycle), '未知联验选项')
 const build = await fingerprint(binary)
 const root = await mkdtemp(join(tmpdir(), 'projects-sync-'))
 const children = []
@@ -201,7 +217,9 @@ try {
   store = await openObjectStore()
   const a = await startDashbord(binary, join(root, 'left'), children)
   const b = await startDashbord(binary, join(root, 'right'), children)
-  const result = await exercise(a.api, b.api, store)
+  /** 接收 index（设备序号），返回独立空目录中新进程的请求函数。失败由外层统一清理进程和目录。 */
+  const startCold = async index => (await startDashbord(binary, join(root, 'cold-' + index), children)).api
+  const result = await exercise(a.api, b.api, store, lifecycle ? startCold : undefined)
   console.log(JSON.stringify({ version: 1, build, ...result }))
 } finally {
   await Promise.all(children.map(stop))
