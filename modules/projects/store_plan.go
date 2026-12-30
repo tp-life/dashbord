@@ -639,12 +639,18 @@ func (s *Store) readTaskRowContext(ctx context.Context, id string, all bool) (*T
 // GetTask 按 id（string，任务标识）读取含本机提交引用的 *Task，缺失或数据库故障时返回 error。
 // 任务、前置和本机提交共用同一读事务，避免单连接库等待自身，也避免回收后仍补入新提交。
 func (s *Store) GetTask(id string) (*Task, error) {
-	tx, err := s.db.Begin()
+	return s.taskSnapshot(context.Background(), id, true)
+}
+
+// taskSnapshot 接收 ctx（请求上下文）、id（任务标识）和 commits（是否需要本机提交），返回任务及资格或读取错误。
+// 读取任务与判定前置共用短事务。排程只需约束和资格，跳过本机提交，跨模块调用前释放数据库连接。
+func (s *Store) taskSnapshot(ctx context.Context, id string, commits bool) (*Task, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	task, err := scanTask(tx.QueryRow(taskSelect(false)+" WHERE id=?", id))
+	task, err := scanTask(tx.QueryRowContext(ctx, taskSelect(false)+" WHERE id=?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -655,8 +661,10 @@ func (s *Store) GetTask(id string) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = attachTaskCommits(tx, list); err != nil {
-		return nil, err
+	if commits {
+		if err = attachTaskCommits(tx, list); err != nil {
+			return nil, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err

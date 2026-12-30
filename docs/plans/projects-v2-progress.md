@@ -34,11 +34,11 @@
 | Q19 | 集中版 | [task_dependencies](../../modules/projects/task_dependencies_test.go) · 跨项目阻塞、人工推进依据、排程排除 | [跨项目依赖环和失效引用重查](./projects-v2-implementation.md#跨项目前置与抽屉编辑)待集中执行 |
 | Q20 | 集中版 | [iterations](../../modules/projects/iterations_test.go) · 结转漏选、过期预览及重试 | [跨窗口修改与丢失回执](./projects-v2-implementation.md#迭代结转与三种进度)待集中执行，另需实际迭代复核 |
 | Q21 | 集中版 | [progressMetrics](../../modules/projects/web/tests/progressMetrics.test.mjs) · 父子去重、取消项排除、估算、零权重和交付状态 | [结转前后进度联验](./projects-v2-implementation.md#迭代结转与三种进度)待集中执行，另需大项目实测 |
-| Q22 | 集中版 | [today](../../modules/projects/today_test.go) · 完成与重开后时间块候选状态 | 多时间块释放与真实日程联验 |
+| Q22 | 集中版 | [today](../../modules/projects/today_test.go) · 完成与重开后时间块候选状态 | [多块释放和重开](./projects-v2-implementation.md#甘特图改期与今日安排)待集中执行，另需双端交错验证 |
 | Q23 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 交付证据、待验证列与重开 | 真实分支、评审、流水线、验收全链 |
 | Q24 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认 | 跨仓库同号任务的实地操作 |
 | Q25 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护 | 离线双方改同一字段的真实平台确认 |
-| Q26 | 集中版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入 | 跨模块核对日程时间块未移动 |
+| Q26 | 集中版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入 | [改期前后逐块比对](./projects-v2-implementation.md#甘特图改期与今日安排)待集中执行 |
 | Q27 | 集中版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs) | 写权限修复复测、高级历史操作的退出与恢复 |
 | Q28 | 集中版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险，[只读工作树对照](./projects-v2-implementation.md#项目访问撤回与恢复) | 受限入口修复复测、两个真实服务并行运行 |
 | Q29 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护 | 撤权后旧确认失效、进程外并发变更与中断恢复 |
@@ -2717,3 +2717,10 @@ git diff --check
 - **结转**　[预览](../../modules/projects/iteration_close.go)只查询可选后继。[结束面板](../../modules/projects/web/src/Iterations.tsx)分页显示，按整份清单逐项确认。其他窗口修改成员后重查，摘要变化则撤销选择。回执丢失时仅支持手动原样重试。
 - **同步归属**　读取投影、分页位置、临时选择和本机回执按第 3 类排除同步与备份。已保存的决定和任务归属沿用项目迭代与任务的现有出站、刷新、快照和恢复通道，无新增持久字段。
 - **待验**　已编写[双连接读取用例](../../modules/projects/plan_snapshot_test.go)及[浏览器联合验收](./projects-v2-implementation.md#迭代结转与三种进度)。阶段末统一执行。清单分页限制页面控件数量，仍须读取全体成员并提交完整决定，极大清单的耗时和请求体积仍需测量。
+
+### Phase 9 · Q22、Q26 甘特图与日程时间块
+
+- **批次核对**　原重试只在当天仍有效的安排中检查是否漏传尾块。[日程](../../modules/schedule/reference_batch.go)现在按该来源和引用的完整历史标识检查批次长度。[项目](../../modules/projects/today.go)按绝对起止时间核对回执，查询排程资格时跳过本机提交记录。
+- **页面**　[今日安排](../../modules/projects/web/src/TodayPlan.tsx)失效后清除旧空档，不自动补发确认。[甘特图](../../modules/projects/web/src/PlanTimeline.tsx)逐项比对提案和写入回执。快照读取失败或审批结果未知时要求重新核对。
+- **同步归属**　任务计划及估时沿用 projects，执行时间块及释放历史沿用 schedule。没有新表、同步实体、协议或持久化偏好。临时选择、只读快照和本机请求状态按第 3 类排除同步和备份。
+- **待验**　已编写[宿主三块时间联验](./projects-v2-implementation.md#甘特图改期与今日安排)和两侧回归用例，阶段末集中执行。跨设备并发和乱序仍待单独验证。

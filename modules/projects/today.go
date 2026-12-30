@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,9 +57,27 @@ type todayReply struct {
 	Saved     bool        `json:"saved"`
 }
 
+// covers 接收 selected（用户确认的全部时间段），返回回执是否逐一包含原决定，无数据库访问。
+// 同一任务可能还有此前的安排，不能只比较总数。按绝对时刻消除不同设备的时区偏移，重复时段不能抵扣另一块。
+func (out todayReply) covers(selected []todaySlot) bool {
+	remaining := make(map[todaySlot]bool, len(selected))
+	for _, slot := range selected {
+		key := todaySlot{Start: slot.Start.UTC(), End: slot.End.UTC()}
+		if !key.End.After(key.Start) || remaining[key] {
+			return false
+		}
+		remaining[key] = true
+	}
+	for _, slot := range out.Existing {
+		delete(remaining, todaySlot{Start: slot.Start.UTC(), End: slot.End.UTC()})
+	}
+	return len(remaining) == 0
+}
+
 // handleToday 接收 w（响应流）、r（任务标识、项目和版本、自动建议开关及可选确认），无返回值。
 // 每次请求重新读取任务及依赖图，过期、阻塞或归档返回冲突。跨模块请求不持有项目数据库锁。
 func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	var in struct {
 		Project   string      `json:"project_id"`
 		Version   time.Time   `json:"expected_updated_at"`
@@ -74,7 +93,7 @@ func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("确认时需要原预览和所选时间块"))
 		return
 	}
-	t, err := m.st.GetTask(chi.URLParam(r, "tid"))
+	t, err := m.st.taskSnapshot(r.Context(), chi.URLParam(r, "tid"), false)
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -123,7 +142,7 @@ func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, errors.New("日程未授权此操作"))
 		return
 	}
-	if err != nil || out.Ref != t.ID || out.Saved != confirm || out.Date == "" || out.Operation == "" {
+	if err != nil || out.Ref != t.ID || out.Saved != confirm || out.Date == "" || out.Operation == "" || (confirm && !out.covers(in.Selected)) {
 		if confirm && !errors.Is(err, broker.ErrCapabilityUnavailable) {
 			writeErr(w, http.StatusConflict, errors.New("未能确认安排，请刷新预览核对已有时间块、空档和容量"))
 			return
@@ -134,6 +153,8 @@ func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
 	if confirm {
 		m.wakeSchedule()
 	}
+	// 日程按稳定标识计算批次，首写和重读的原始次序可能不同。界面统一按起点展示，不更改回执身份。
+	slices.SortFunc(out.Existing, func(a, b todaySlot) int { return a.Start.Compare(b.Start) })
 	writeJSON(w, http.StatusOK, out)
 }
 

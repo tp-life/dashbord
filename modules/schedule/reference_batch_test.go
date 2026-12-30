@@ -67,4 +67,9 @@ func TestReferenceBatchLifecycle(t *testing.T) {
 	if _, err = m.arrangeBatch(t.Context(), caller, message(req), true); err == nil {
 		t.Fatal("旧确认不能重新创建已释放块")
 	}
+	// 原请求故意倒序提交，最早的一块在归一化后对应序号零。末块已释放也不能让截短的旧确认成功。
+	req.Selected = []domain.Interval{{Start: first, End: first.Add(30 * time.Minute)}}
+	if reply, err := m.arrangeBatch(t.Context(), caller, message(req), true); err == nil || reply.Saved {
+		t.Fatal("释放末块后误认截短重试")
+	}
 }

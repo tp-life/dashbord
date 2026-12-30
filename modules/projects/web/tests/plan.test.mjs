@@ -4,6 +4,7 @@ import test from 'node:test'
 import { changeSession, taskKey, taskReturnKey } from '../src/taskSessions.ts'
 import { acceptCandidates, candidate } from '../src/taskRequests.ts'
 import { availableTabs, detailAreas, readVisits, recordVisit, referenceTab } from '../src/projectVisits.ts'
+import { verifyTimelineReceipt } from '../src/timelineReceipt.ts'
 import { positionForDrop } from '../src/taskPosition.ts'
 
 /** 接收 id（string）并返回独立模拟任务，版本用于核对锚点，无异常。 */
@@ -150,4 +151,25 @@ test('抽屉关闭后按显示顺序恢复焦点，连续删除时寻找仍可�
   assert.equal(taskReturnKey(order, 1, new Set([order[3]])), order[3])
   assert.equal(taskReturnKey(order, 1, new Set([inserted])), undefined)
   assert.equal(taskReturnKey(order, -1, new Set(order)), undefined)
+})
+
+/** 无参数和返回值。清空扩大范围、批准时替换顺延日期、重复任务或已关闭任务被接受时断言失败。 */
+test('甘特图批准只能使用已展示的完整改期清单', () => {
+  const before = { start: '2027-01-01', end: '2027-01-02' }
+  const after = { start: '2027-01-03', end: '2027-01-04' }
+  const rows = new Map([['a', { closed: false, span: null }], ['b', { closed: false, span: before }]])
+  const first = { id: 'a', before: null, after: before }
+  const next = { id: 'b', before, after }
+  const proposal = { token: 'v1', changes: [first, next] }
+  verifyTimelineReceipt(proposal, rows, 'a', before, true)
+  verifyTimelineReceipt(structuredClone(proposal), rows, 'a', before, true, proposal)
+  assert.throws(() => verifyTimelineReceipt(proposal, rows, 'a', before, false))
+  assert.throws(() => verifyTimelineReceipt({ token: 'v1', changes: [first, first] }, rows, 'a', before, true))
+  assert.throws(() => verifyTimelineReceipt({ token: '', changes: [first] }, rows, 'a', before, false))
+  assert.throws(() => verifyTimelineReceipt({ token: 'v1', changes: [first, { ...next, after: before }] }, rows, 'a', before, true, proposal))
+  const clear = { token: 'v2', changes: [{ id: 'b', before, after: null }] }
+  verifyTimelineReceipt(clear, rows, 'b', null, false)
+  assert.throws(() => verifyTimelineReceipt({ ...clear, changes: [...clear.changes, first] }, rows, 'b', null, true))
+  rows.get('b').closed = true
+  assert.throws(() => verifyTimelineReceipt(proposal, rows, 'a', before, true))
 })

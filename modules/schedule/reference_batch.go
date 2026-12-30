@@ -161,7 +161,9 @@ func (m *Module) arrangeBatch(ctx context.Context, caller broker.Caller, raw jso
 				return out, errors.New("当日安排已变化，请重新预览")
 			}
 		}
-		if _, more := seen[blockID(len(req.Selected))]; more {
+		// 历史标识按主键升序读取，包含已释放、软删除或移到其他日期的尾块。
+		// 原批次按连续序号生成，若下一序号仍有记录，当前请求就只重发了前缀，不能补发整批成功回执。
+		if _, more := slices.BinarySearch(generation, blockID(len(req.Selected))); more {
 			return out, errors.New("原安排的时间块数量已变化")
 		}
 		out.Saved = true

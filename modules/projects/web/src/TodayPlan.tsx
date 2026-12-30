@@ -1,7 +1,8 @@
 /** 看板只保存当前弹窗内的选择，日程确认后才产生执行时间块。关闭或任务版本变化时丢弃旧预览。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Task } from './api'
-import { api, Dialog, Notice } from './runtime'
+import { api, Dialog, Notice, useLiveEvent } from './runtime'
+import { useResourceSuspension } from './useResourceVisibility'
 
 type Slot = { start: string; end: string }
 type Day = {
@@ -41,12 +42,12 @@ function issue(day: Day, rows: Picked[]) {
 
 /** 按 task（看板任务）显示排程入口，返回按钮及按需加载的弹窗。受阻任务等待依赖解除，重开后可重新预览。 */
 export function TodayPlan({ task }: { task: Task }) {
-  const [open, setOpen] = useState(false)
+  const [version, setVersion] = useState('')
   if (!task.schedulable) return null
   return <>
     <button type="button" className="relative mt-1 min-h-9 rounded px-2 text-xs text-primary hover:bg-surface sm:min-h-6"
-      onClick={() => setOpen(true)} aria-label={'加入今日 · ' + task.title}>加入今日{task.work?.timing?.minutes ? ' · ' + task.work.timing.minutes + ' 分钟' : ''}</button>
-    {open && <TodayDialog key={task.id + task.updated_at} task={task} close={() => setOpen(false)} />}
+      onClick={() => setVersion(task.updated_at)} aria-label={'加入今日 · ' + task.title}>加入今日{task.work?.timing?.minutes ? ' · ' + task.work.timing.minutes + ' 分钟' : ''}</button>
+    {version === task.updated_at && <TodayDialog key={task.id + task.updated_at} task={task} close={() => setVersion('')} />}
   </>
 }
 
@@ -63,9 +64,30 @@ function TodayDialog({ task, close }: { task: Task; close: () => void }) {
   const total = rows.reduce((sum, row) => sum + row.minutes, 0)
   const warning = day && !day.saved ? issue(day, sorted) : ''
 
+  /** 接收 reason（失效提示），无返回值。切换功能、隐藏页面或错过事件后，旧空档不能继续展示或确认。
+   * 中断浏览器等待无法回滚已发出的写入，下一次由用户主动读取日程核对，绝不自动重送。 */
+  function invalidate(reason: string) {
+    current.current?.abort()
+    current.current = null
+    setDay(undefined)
+    setRows([])
+    setLoading(false)
+    setError(writing.current ? '安排结果尚未确认，请重新预览并核对已有时间块。' : reason)
+    writing.current = false
+  }
+  useResourceSuspension(() => invalidate('页面或网络状态已变化，请重新预览。'))
+  useLiveEvent(event => {
+    if (event.type === 'reset' || event.type === 'features.changed') {
+      invalidate('日程可用性已变化，请重新预览。')
+    } else if (event.type === 'schedule.changed' && !writing.current && !day?.saved && !error) {
+      // 自己的确认也会发布变更，不能用该通知打断成功回执。其他窗口改动后重新核对空档和预算。
+      invalidate('日程已变化，请重新预览可用时间。')
+    }
+  })
+
   /** 接收可选的确认参数（操作号与绝对时间段），返回完成通知。旧读取被取消，写入中拒绝重复点击，错误保留在弹窗。 */
   const request = useCallback(async (commit?: { operation: string; selected: Slot[] }) => {
-    if (writing.current) return
+    if (writing.current || document.hidden) return
     current.current?.abort()
     const ctl = new AbortController()
     current.current = ctl
@@ -83,7 +105,12 @@ function TodayDialog({ task, close }: { task: Task; close: () => void }) {
       setDay(reply)
       setRows((reply.suggested ?? []).map(pick))
     } catch (reason) {
-      if (!ctl.signal.aborted) setError(reason instanceof Error ? reason.message : '读取日程失败，请重新预览')
+      if (!ctl.signal.aborted) {
+        // 失权、冲突和超时均不能继续显示旧空档。确认失败也可能已经落库，先核对已有安排。
+        setDay(undefined)
+        setRows([])
+        setError(reason instanceof Error ? reason.message : '读取日程失败，请重新预览')
+      }
     } finally {
       if (current.current === ctl) { writing.current = false; setLoading(false) }
     }

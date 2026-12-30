@@ -2,15 +2,14 @@
 import { useCallback, useMemo, useRef, useState, type DragEvent } from 'react'
 import { api, Dialog, Field, Notice, useShell } from './runtime'
 import { useTaskSnapshot } from './useTaskSnapshot'
+import { verifyTimelineReceipt, type Span, type Proposal } from './timelineReceipt'
 
-type Span = { start: string; end: string }
 type Row = {
   id: string; number: number; title: string; project: string; project_id: string; closed: boolean
   span: Span | null; before: string[]; due?: string; milestone?: string
 }
 type Marker = { id: string; title: string; project: string; day?: string }
 type Timeline = { version: string; group?: string; rows: Row[]; markers: Marker[] }
-type Proposal = { token: string; changes: { id: string; before: Span | null; after: Span | null }[] }
 type Edit = { row: Row; span: Span; version: string }
 const days = 28
 
@@ -164,16 +163,18 @@ function Chart({ project, reload }: { project: string; reload: () => Promise<voi
           </div>
         })}
       </div>
-      {edit && <RangeDialog edit={edit} path={path} data={data} rows={rows} close={clear} refresh={refresh} />}
+      {edit && <RangeDialog edit={edit} path={path} rows={rows} markers={markers}
+        stale={!!error || edit.version !== data.version} close={clear} refresh={refresh} />}
     </>}
   </>
 }
 
-/** 接收 edit（草稿）、path（当前范围接口）、data、rows（可见快照及索引）、close 和 refresh（关闭及刷新回调）。
- * 返回批准窗口，任一输入变化即作废旧提案。服务器不接受客户端自行追加的顺延对象。
+/** 接收 edit（草稿）、path（范围接口）、rows、markers（可见任务与目标索引）、stale（快照失效）及关闭和刷新回调。
+ * 返回批准窗口。读取失败、输入变化或无法确认整批写入时停用旧提案，避免重复批准。
  */
-function RangeDialog({ edit, path, data, rows, close, refresh }: {
-  edit: Edit; path: string; data: Timeline; rows: Map<string, Row>; close: () => void; refresh: () => void
+function RangeDialog({ edit, path, rows, markers, stale, close, refresh }: {
+  edit: Edit; path: string; rows: Map<string, Row>; markers: Map<string, Marker>; stale: boolean
+  close: () => void; refresh: () => void
 }) {
   const { notify } = useShell()
   const [span, setSpan] = useState(edit.span)
@@ -182,32 +183,36 @@ function RangeDialog({ edit, path, data, rows, close, refresh }: {
   const [proposal, setProposal] = useState<Proposal>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [unconfirmed, setUnconfirmed] = useState(false)
   const writing = useRef(false)
-  const stale = edit.version !== data.version
+  const locked = stale || busy || unconfirmed
   // 预览按整批调整后的区间评估冲突，不能拿新前置日期与尚未更新的旧后继比较。
   const projected = useMemo(() => {
+    if (!proposal || stale) return rows
     const next = new Map(rows)
-    for (const change of proposal?.changes ?? []) {
+    for (const change of proposal.changes) {
       const row = rows.get(change.id)
       if (row) next.set(change.id, { ...row, span: change.after })
     }
     return next
-  }, [rows, proposal])
+  }, [rows, proposal, stale])
   /** 无参数，返回预览或确认请求的异步结果。回执未知时禁止重放，必须重新读取当前计划。 */
   async function submit() {
-    if (writing.current || stale) return
+    if (writing.current || locked) return
     writing.current = true
     setBusy(true)
     setError('')
     try {
-      const result = await api<Proposal>(path, { method: 'POST', body: JSON.stringify({ version: edit.version,
+      const result = await api<Proposal>(path, { method: 'POST', timeoutMs: proposal ? 120000 : 30000, body: JSON.stringify({ version: edit.version,
         id: edit.row.id, clear, span: clear ? null : span, cascade: !clear && cascade, confirm: proposal?.token }) })
+      verifyTimelineReceipt(result, rows, edit.row.id, clear ? null : span, cascade, proposal)
       if (!proposal) setProposal(result)
       else {
         notify('已更新 ' + result.changes.length + ' 项任务计划')
         refresh()
       }
     } catch (reason) {
+      setUnconfirmed(!!proposal)
       setProposal(undefined)
       setError(reason instanceof Error ? reason.message : '保存结果未知，请刷新计划')
     } finally {
@@ -218,25 +223,26 @@ function RangeDialog({ edit, path, data, rows, close, refresh }: {
   return <Dialog title={'调整计划 · #' + edit.row.number} description={edit.row.project + ' · ' + edit.row.title}
     onClose={() => { if (!writing.current) close() }} footer={<>
       <button type="button" className="ui-btn" disabled={busy} onClick={close}>取消</button>
-      {stale || error ? <button type="button" className="ui-btn" onClick={refresh}>关闭并刷新</button> : null}
-      <button type="button" className="ui-btn ui-btn-primary" disabled={busy || stale || (!clear && (!span.start || !span.end || span.end < span.start))}
+      {stale || error || unconfirmed ? <button type="button" className="ui-btn" disabled={busy} onClick={refresh}>关闭并刷新</button> : null}
+      <button type="button" className="ui-btn ui-btn-primary" disabled={locked || (!clear && (!span.start || !span.end || span.end < span.start))}
         onClick={() => void submit()}>{proposal ? '批准 ' + proposal.changes.length + ' 项调整' : '预览调整'}</button>
     </>}>
     <div className="space-y-3 text-sm">
-      {stale && <Notice tone="error">任务或成员已变化，请刷新后重新核对。</Notice>}
+      {stale && <Notice tone="error">无法确认当前计划版本，请刷新后重新核对。</Notice>}
+      {unconfirmed && <Notice tone="warn">未确认本次改期结果，请关闭并刷新后核对实际日期。</Notice>}
       {error && <Notice tone="error">{error}</Notice>}
       {(['start', 'end'] as const).map(key => <Field key={key} label={key === 'start' ? '计划开始' : '计划结束（含当天）'}>
-        <input type="date" className="ui-input" disabled={busy || clear} value={span[key]}
+        <input type="date" className="ui-input" disabled={locked || clear} value={span[key]}
           onChange={event => { setProposal(undefined); setError(''); setSpan({ ...span, [key]: event.target.value }) }} />
       </Field>)}
-      {edit.row.span && <label className="block"><input type="checkbox" disabled={busy} checked={clear}
+      {edit.row.span && <label className="block"><input type="checkbox" disabled={locked} checked={clear}
         onChange={event => { setProposal(undefined); setError(''); setClear(event.target.checked) }} /> 清除该任务的计划日期</label>}
-      {!clear && <label className="block"><input type="checkbox" disabled={busy} checked={cascade}
+      {!clear && <label className="block"><input type="checkbox" disabled={locked} checked={cascade}
         onChange={event => { setProposal(undefined); setError(''); setCascade(event.target.checked) }} /> 建议顺延当前范围内受影响且已有计划的后继任务</label>}
       <p className="text-xs text-muted">按自然日顺延，不改变工期、提醒、里程碑或日程时间块。范围外的任务不会调整。</p>
       {proposal && !stale && proposal.changes.map(change => {
         const item = projected.get(change.id)
-        const goal = data.markers.find(m => m.id === item?.milestone)
+        const goal = markers.get(item?.milestone ?? '')
         const warning = item && warnings(item, projected, goal)
         return <div className="border-t border-line pt-2" key={change.id}>
           <strong>{item?.project} · #{item?.number} {item?.title}</strong>

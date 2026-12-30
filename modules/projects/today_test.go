@@ -8,6 +8,25 @@ import (
 	"dashbord/modules/projects/domain/board"
 )
 
+// TestTodayReceiptCoverage 接收 t（*testing.T），无返回值。回执可以包含原有占用，但必须完整覆盖本次选择。
+// 同一瞬间的其他时区表达应匹配。时段缺失、时长不符或重复选择被当作完整确认时失败。
+func TestTodayReceiptCoverage(t *testing.T) {
+	start := time.Date(2027, 1, 7, 9, 0, 0, 0, time.FixedZone("东八区", 8*3600))
+	first := todaySlot{Start: start, End: start.Add(30 * time.Minute)}
+	second := todaySlot{Start: start.Add(time.Hour), End: start.Add(90 * time.Minute)}
+	reply := todayReply{Existing: []todaySlot{second, {Start: first.Start.UTC(), End: first.End.UTC()}}}
+	if !reply.covers([]todaySlot{first}) || !reply.covers([]todaySlot{first, second}) {
+		t.Fatal("乱序或跨时区回执未匹配")
+	}
+	if reply.covers([]todaySlot{first, first}) || reply.covers([]todaySlot{{Start: first.Start, End: second.End}}) {
+		t.Fatal("重复选择或不等长时段被确认")
+	}
+	reply.Existing = []todaySlot{first, first}
+	if reply.covers([]todaySlot{first, second}) {
+		t.Fatal("缺失的第二块被同数量回执掩盖")
+	}
+}
+
 // TestPromotedTaskPlanning 接收 t（隔离数据库），无返回值。来源重复、旧表单丢失约束或重开后仍释放时终止。
 func TestPromotedTaskPlanning(t *testing.T) {
 	_, st := openTestProjectsStore(t)
