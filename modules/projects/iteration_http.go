@@ -63,6 +63,7 @@ func (m *Module) handleIterationDraft(w http.ResponseWriter, r *http.Request) {
 
 // handleCloseIteration 接收 w（响应写入器）、r（原版本和可选决议），无返回值。预览只读，确认时拒绝过期任务集合。
 func (m *Module) handleCloseIteration(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	var cmd closeCommand
 	if !decode(w, r, &cmd) {
 		return

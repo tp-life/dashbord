@@ -32,8 +32,8 @@
 | Q17 | 集中版 | [task_work](../../modules/projects/task_work_test.go) · 非法父级及未完成事项阻断，清单冲突 | [父级搜索与跨窗口确认](./projects-v2-implementation.md#跨项目前置与抽屉编辑)待集中执行，另需手机实测 |
 | Q18 | 集中版 | [board_layout](../../modules/projects/board_layout_test.go) · 新旧列、重开、移除预览及混合工作列 | 多端同时改列并拖动 |
 | Q19 | 集中版 | [task_dependencies](../../modules/projects/task_dependencies_test.go) · 跨项目阻塞、人工推进依据、排程排除 | [跨项目依赖环和失效引用重查](./projects-v2-implementation.md#跨项目前置与抽屉编辑)待集中执行 |
-| Q20 | 集中版 | [iterations](../../modules/projects/iterations_test.go) · 结转漏选、过期预览及重试 | 真实迭代关闭与里程碑并行使用 |
-| Q21 | 集中版 | [progressMetrics](../../modules/projects/web/tests/progressMetrics.test.mjs) · 父子去重、取消项排除、估算、零权重和交付状态 | 大项目中三种口径联合展示 |
+| Q20 | 集中版 | [iterations](../../modules/projects/iterations_test.go) · 结转漏选、过期预览及重试 | [跨窗口修改与丢失回执](./projects-v2-implementation.md#迭代结转与三种进度)待集中执行，另需实际迭代复核 |
+| Q21 | 集中版 | [progressMetrics](../../modules/projects/web/tests/progressMetrics.test.mjs) · 父子去重、取消项排除、估算、零权重和交付状态 | [结转前后进度联验](./projects-v2-implementation.md#迭代结转与三种进度)待集中执行，另需大项目实测 |
 | Q22 | 集中版 | [today](../../modules/projects/today_test.go) · 完成与重开后时间块候选状态 | 多时间块释放与真实日程联验 |
 | Q23 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 交付证据、待验证列与重开 | 真实分支、评审、流水线、验收全链 |
 | Q24 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认 | 跨仓库同号任务的实地操作 |
@@ -2710,3 +2710,10 @@ git diff --check
 - **读取范围**　[任务抽屉](../../modules/projects/web/src/TaskWorkFields.tsx)改为读取[直接关系摘要](../../modules/projects/task_family.go)，仅展开时按编号查询同项目候选，每页最多 50 项。直接子项完整返回，避免截断完成清单。回收中的子项仍限制挂接，不回传标题。
 - **确认与同步**　项目变更触发重查，清单变更、窗口隐藏或读取失败时撤销旧确认。[完成规则](../../modules/projects/domain/board/work.go)拒绝最后一项消失后的旧清单。候选、查询位置、可见周期和确认状态属本机临时数据，按第 3 类排除同步及备份。父级标识和检查项仍使用现有项目任务同步及恢复路径。
 - **待验**　已补[回收与分页用例](../../modules/projects/task_family_test.go)和[键盘与触控脚本](../../scripts/e2e-projects-input.mjs)。阶段末集中执行。大量直接子项的响应大小、浏览器渲染耗时和手机操作仍需实测。
+
+### Phase 9 · Q20、Q21、Q69 迭代结转与计划读取
+
+- **一致性**　[项目计划](../../modules/projects/store_plan.go)的列、目标、任务及其依赖、提交引用、迭代与需求共用一次数据库快照。提交引用查询使用一个集合参数。里程碑筛选计数按完整任务列表一次建立，避免逐目标扫描。
+- **结转**　[预览](../../modules/projects/iteration_close.go)只查询可选后继。[结束面板](../../modules/projects/web/src/Iterations.tsx)分页显示，按整份清单逐项确认。其他窗口修改成员后重查，摘要变化则撤销选择。回执丢失时仅支持手动原样重试。
+- **同步归属**　读取投影、分页位置、临时选择和本机回执按第 3 类排除同步与备份。已保存的决定和任务归属沿用项目迭代与任务的现有出站、刷新、快照和恢复通道，无新增持久字段。
+- **待验**　已编写[双连接读取用例](../../modules/projects/plan_snapshot_test.go)及[浏览器联合验收](./projects-v2-implementation.md#迭代结转与三种进度)。阶段末统一执行。清单分页限制页面控件数量，仍须读取全体成员并提交完整决定，极大清单的耗时和请求体积仍需测量。

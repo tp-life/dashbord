@@ -74,6 +74,12 @@ func readIterations(db projectRows, project string, all bool) ([]iterationRecord
 	if !all {
 		q += " AND recycled_at IS NULL AND project_id IN (SELECT id FROM projects_live_items)"
 	}
+	return iterationRows(db, q, args...)
+}
+
+// iterationRows 接收 db（当前连接或事务）、q（模块构造的查询语句）和 args（绑定值），返回按日期和标识排序的迭代或读取错误。
+// 候选集与完整列表共用同一排序。结转预览不应读取往期的整份决议，避免累计历史拖慢新一期的预览与写入。
+func iterationRows(db projectRows, q string, args ...any) ([]iterationRecord, error) {
 	rows, err := db.Query(q+" ORDER BY start_date,id", args...)
 	if err != nil {
 		return nil, err

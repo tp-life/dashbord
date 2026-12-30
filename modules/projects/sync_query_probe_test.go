@@ -14,10 +14,12 @@ import (
 
 // syncProbe 只在一次串行适配器调用期间收集语句。单连接保证变更计数和观测语句来自同一 SQLite 会话。
 type syncProbe struct {
-	source  driver.Driver
-	dsn     string
-	active  bool
-	queries []*probeQuery
+	// 仅隔离库的交错读取用例在指定语句前同步触发另一连接。普通测量不设置回调。
+	beforeQuery func(string)
+	source      driver.Driver
+	dsn         string
+	active      bool
+	queries     []*probeQuery
 }
 
 // probeQuery 记录原始参数化语句和返回到 Go 的行数。绑定参数仅用于本轮查询计划，不进入日志。
@@ -126,6 +128,9 @@ func (c *probeConn) capture(query string, args []driver.NamedValue) *probeQuery 
 
 // QueryContext 接收 ctx（取消上下文）、query（查询）和 args（绑定值），返回计行游标或原始查询错误。沿用原事务快照。
 func (c *probeConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.probe.beforeQuery != nil {
+		c.probe.beforeQuery(query)
+	}
 	q := c.capture(query, args)
 	rows, err := c.Conn.(driver.QueryerContext).QueryContext(ctx, query, args)
 	if q == nil || err != nil {

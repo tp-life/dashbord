@@ -4,6 +4,7 @@ package projects
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -439,11 +440,6 @@ type TaskFilter struct {
 	DoneOnly bool
 }
 
-// ListTasks 接收 f（任务过滤条件），返回按看板排序的可见任务或查询错误。
-func (s *Store) ListTasks(f TaskFilter) ([]Task, error) {
-	return s.listTasks(f, false)
-}
-
 // taskSelect 接收 all（是否导出全部），返回只读列和表的固定组合，无错误。
 // 回收里程碑暂时隐藏关联，任务原始归属仍需导出。保留原始行的编号，避免恢复时误认其他任务。
 func taskSelect(all bool) string {
@@ -457,29 +453,77 @@ func taskSelect(all bool) string {
  ELSE 1 END, EXISTS(SELECT 1 FROM projects_live_items owner WHERE owner.id=projects_live_tasks.project_id AND owner.archived=1) FROM projects_live_tasks`
 }
 
-// listTasks 按 f（任务过滤条件）及 all（是否包含回收项）查询，返回任务列表或读取错误。
-// 在一次主查询内取得生命周期与内容，避免把两次变更拼接成无效备份。
-func (s *Store) listTasks(f TaskFilter, all bool) ([]Task, error) {
-	// 读取列表和依赖图共享一次短快照，避免筛选时混入另一版本的完成状态。
+// projectPlan 是单次请求的本机投影。所有集合属于同一个数据库快照，依赖判定和提交缓存不进入同步或备份。
+type projectPlan struct {
+	Columns      board.Layout        `json:"columns"`
+	Milestones   []Milestone         `json:"milestones"`
+	Tasks        []Task              `json:"tasks"`
+	Requirements []requirementRecord `json:"requirements"`
+	Iterations   []iterationRecord   `json:"iterations"`
+}
+
+// planSnapshot 接收 ctx（请求上下文）、project（项目标识），返回一致的计划或读取错误。
+// 同步、归属移动和迭代结转可能同时改变多个集合。先核对项目并固定只读快照，再解析全部引用。
+// 不占用项目写锁，取消请求时撤销事务。只有完整读取后才向 HTTP 层交付，序列化期间不持有连接。
+func (s *Store) planSnapshot(ctx context.Context, project string) (projectPlan, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return projectPlan{}, err
+	}
+	defer tx.Rollback()
+	layout, err := readBoard(tx, project)
+	if err != nil {
+		return projectPlan{}, err
+	}
+	out := projectPlan{Columns: layout.Columns()}
+	if out.Milestones, err = readMilestones(tx, project, false); err != nil {
+		return projectPlan{}, err
+	}
+	if out.Tasks, err = readTaskList(tx, TaskFilter{ProjectID: project}); err != nil {
+		return projectPlan{}, err
+	}
+	if out.Iterations, err = readIterations(tx, project, false); err != nil {
+		return projectPlan{}, err
+	}
+	if out.Requirements, err = readRequirements(tx, project, false); err != nil {
+		return projectPlan{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return projectPlan{}, err
+	}
+	return out, nil
+}
+
+// ListTasks 接收 f（任务过滤条件），返回按看板顺序排列的可见任务或读取错误。
+// 独立任务列表自行持有读事务，完整计划由调用方持有同一事务，避免单连接库嵌套等待。
+func (s *Store) ListTasks(f TaskFilter) ([]Task, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	out, err := readTasks(tx, f, all)
-	if err == nil && !all {
-		out, err = projectGates(tx, out, f.SchedulableOnly)
-	}
-	if err == nil {
-		err = tx.Commit()
-	}
+	out, err := readTaskList(tx, f)
 	if err != nil {
 		return nil, err
 	}
-	if f.ProjectID != "" && len(out) > 0 {
-		if err := s.attachTaskCommits(out); err != nil {
-			return nil, err
-		}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// readTaskList 接收 tx（当前只读事务）与 f（筛选条件），返回已核对前置的列表或错误。
+// 任务、依赖和本机提交引用必须来自同一版本。跨项目聚合沿用轻量结果，不读取本机提交。
+func readTaskList(tx *sql.Tx, f TaskFilter) ([]Task, error) {
+	out, err := readTasks(tx, f, false)
+	if err == nil {
+		out, err = projectGates(tx, out, f.SchedulableOnly)
+	}
+	if err == nil && f.ProjectID != "" {
+		err = attachTaskCommits(tx, out)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -532,15 +576,26 @@ func readTasks(db projectRows, f TaskFilter, all bool) ([]Task, error) {
 	return out, nil
 }
 
-// attachTaskCommits 接收 tasks（非空任务切片），原地填充本机提交并返回读取错误。单次查询无需额外事务。
-func (s *Store) attachTaskCommits(tasks []Task) error {
-	idx := map[string]int{}
-	ids := make([]any, 0, len(tasks))
-	for i, t := range tasks {
-		idx[t.ID] = i
-		ids = append(ids, t.ID)
+// attachTaskCommits 接收 tx（任务所属事务）和 tasks（可见任务切片），原地补充本机提交或返回查询错误。
+// 整批标识通过一个 JSON 参数传入，避免万级任务耗尽 SQLite 绑定位置。按标识查提交表主键，
+// 不扫描其他项目的历史。空集合不查库，时间相同时按提交标识保持稳定顺序。
+func attachTaskCommits(tx *sql.Tx, tasks []Task) error {
+	if len(tasks) == 0 {
+		return nil
 	}
-	rows, err := s.db.Query(`SELECT task_id, sha, subject, author, at, closes FROM projects_task_commits WHERE task_id IN (?`+strings.Repeat(",?", len(ids)-1)+`) ORDER BY at`, ids...)
+	idx := make(map[string]int, len(tasks))
+	ids := make([]string, len(tasks))
+	for i := range tasks {
+		ids[i] = tasks[i].ID
+		idx[ids[i]] = i
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT c.task_id,c.sha,c.subject,c.author,c.at,c.closes
+ FROM json_each(?) chosen CROSS JOIN projects_task_commits c ON c.task_id=chosen.value
+ ORDER BY c.at,c.sha`, string(raw))
 	if err != nil {
 		return err
 	}
@@ -582,7 +637,7 @@ func (s *Store) readTaskRowContext(ctx context.Context, id string, all bool) (*T
 }
 
 // GetTask 按 id（string，任务标识）读取含本机提交引用的 *Task，缺失或数据库故障时返回 error。
-// 任务与前置关系在同一读事务内投影。提交记录是可再生缓存，读取前先释放事务，避免单连接库等待自身。
+// 任务、前置和本机提交共用同一读事务，避免单连接库等待自身，也避免回收后仍补入新提交。
 func (s *Store) GetTask(id string) (*Task, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -597,13 +652,13 @@ func (s *Store) GetTask(id string) (*Task, error) {
 		return nil, err
 	}
 	list, err := projectGates(tx, []Task{task}, false)
-	if err == nil {
-		err = tx.Commit()
-	}
 	if err != nil {
 		return nil, err
 	}
-	if err := s.attachTaskCommits(list); err != nil {
+	if err = attachTaskCommits(tx, list); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	return &list[0], nil

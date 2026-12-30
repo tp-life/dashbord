@@ -266,33 +266,13 @@ func (m *Module) handleListAllMilestones(w http.ResponseWriter, r *http.Request)
 
 // handlePlan 接收 w（响应写入器）和 r（项目读取请求），无返回值。任一集合读取失败时拒绝返回不完整的计划。
 func (m *Module) handlePlan(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	ms, err := m.st.ListMilestones(id)
+	w.Header().Set("Cache-Control", "private, no-store")
+	plan, err := m.st.planSnapshot(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	tasks, err := m.st.ListTasks(TaskFilter{ProjectID: id})
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	iterations, err := readIterations(m.st.db, id, false)
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	requirements, err := readRequirements(m.st.db, id, false)
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	layout, err := readBoard(m.st.db, id)
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"columns": layout.Columns(), "milestones": ms, "tasks": tasks, "requirements": requirements, "iterations": iterations})
+	writeJSON(w, http.StatusOK, plan)
 }
 
 // handleCreateMilestone 从 r（在线创建请求）读取表单和可选操作号，向 w 写入已确认的里程碑，无返回值。

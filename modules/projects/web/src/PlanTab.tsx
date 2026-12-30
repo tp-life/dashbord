@@ -393,6 +393,15 @@ function MilestoneStrip({
 }) {
   // 目标卡片固定展示全项目贡献，筛选后的件数和权重另在当前范围摘要中呈现。
   const progress = useMemo(() => planProgress(tasks, milestones), [tasks, milestones])
+  // 筛选按钮显示可打开的全部卡片数，包含父项和取消项。单次遍历建立索引，避免每个目标各扫一次完整项目。
+  const counts = useMemo(() => {
+    const index = new Map<string, number>()
+    for (const task of tasks) {
+      const id = task.milestone_id || ''
+      index.set(id, (index.get(id) ?? 0) + 1)
+    }
+    return index
+  }, [tasks])
   /** 接收标识与名称、数量、可选颜色，返回筛选按钮。只切换当前页状态，不修改任务归属。 */
   const chip = (id: string, label: string, count: number, color?: { bg: string; fg: string }) => (
     <button
@@ -451,8 +460,8 @@ function MilestoneStrip({
       )}
       <div className="flex flex-wrap items-center gap-2">
         {chip(ALL, '全部', tasks.length)}
-        {milestones.map((m) => chip(m.id, m.title, tasks.filter((t) => t.milestone_id === m.id).length, projectColor(m.id)))}
-        {milestones.length > 0 && chip(NONE, '未分配', tasks.filter((t) => !t.milestone_id).length)}
+        {milestones.map((m) => chip(m.id, m.title, counts.get(m.id) ?? 0, projectColor(m.id)))}
+        {milestones.length > 0 && chip(NONE, '未分配', counts.get('') ?? 0)}
         <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={onAdd}>
           <Flag className="h-3.5 w-3.5" /> 新建里程碑
         </button>

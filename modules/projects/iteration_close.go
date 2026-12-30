@@ -41,7 +41,7 @@ type closePreview struct {
 // previewClose 接收 tx（确认或预览事务）及 source（开放迭代），返回未完成清单、可选后继与版本摘要或读取错误。
 // 摘要覆盖已完成成员，完成后又重开的卡片、加入和移出的任务、目标迭代变更都会使旧令牌失效。
 func previewClose(tx *sql.Tx, source iterationRecord) (closePreview, error) {
-	out := closePreview{Open: []closeTask{}, Targets: []iterationRecord{}}
+	out := closePreview{Open: []closeTask{}}
 	rows, err := tx.Query(`SELECT id,title,number,updated_at,status FROM projects_live_tasks WHERE project_id=? AND iteration_id=? ORDER BY id`, source.ProjectID, source.ID)
 	if err != nil {
 		return out, err
@@ -62,14 +62,11 @@ func previewClose(tx *sql.Tx, source iterationRecord) (closePreview, error) {
 	if err = rows.Err(); err != nil {
 		return out, err
 	}
-	items, err := readIterations(tx, source.ProjectID, false)
+	// 当前迭代已在本事务核对项目可见性，只需读取同项目、严格晚于本期且仍可分配的目标。
+	out.Targets, err = iterationRows(tx, iterationSelect+` WHERE project_id=? AND recycled_at IS NULL
+ AND ending_json IS NULL AND start_date>?`, source.ProjectID, source.End)
 	if err != nil {
 		return out, err
-	}
-	for _, item := range items {
-		if item.Ending == nil && item.Start > source.End {
-			out.Targets = append(out.Targets, item)
-		}
 	}
 	// 同一来源的下一期具有稳定身份。两台设备分别关闭时指向同一记录，禁止按名称或设备时钟创建副本。
 	if period, e := source.Window.Next(); e == nil {
@@ -96,9 +93,14 @@ func (s *Store) closeIteration(ctx context.Context, project, id string, cmd clos
 		return zero, false, err
 	}
 	defer s.endProjectWrite()
-	s.removalMu.Lock()
-	defer s.removalMu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
+	// 预览保留整机恢复保护，在只读快照内核对成员，无需与回收登记串行。
+	// 确认或补发回执才持有互斥锁，防止另一操作覆盖使用同一标识的待登记记录。
+	previewOnly := cmd.Confirm == ""
+	if !previewOnly {
+		s.removalMu.Lock()
+		defer s.removalMu.Unlock()
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: previewOnly})
 	if err != nil {
 		return zero, false, err
 	}
@@ -111,7 +113,7 @@ func (s *Store) closeIteration(ctx context.Context, project, id string, cmd clos
 		return zero, false, err
 	}
 	if source.Ending != nil {
-		if cmd.Confirm == "" || cmd.Result.Decisions == nil || source.Ending.NextID != cmd.Result.NextID || !maps.Equal(source.Ending.Decisions, cmd.Result.Decisions) {
+		if previewOnly || cmd.Result.Decisions == nil || source.Ending.NextID != cmd.Result.NextID || !maps.Equal(source.Ending.Decisions, cmd.Result.Decisions) {
 			return zero, false, errIterationConflict
 		}
 		if err = tx.Rollback(); err != nil {
@@ -136,7 +138,7 @@ func (s *Store) closeIteration(ctx context.Context, project, id string, cmd clos
 		return zero, false, errIterationConflict
 	}
 	preview, err := previewClose(tx, source)
-	if err != nil || cmd.Confirm == "" {
+	if err != nil || previewOnly {
 		return preview, false, err
 	}
 	if cmd.Confirm != preview.Token {

@@ -1,10 +1,11 @@
 /** 项目迭代使用独立于里程碑的筛选与确认流程。关闭清单来自完整项目快照，不采用看板当前可见卡片。 */
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { planApi, type ClosePreview, type Iteration, type IterationInput, type IterationResult, type Task } from './api'
-import { Dialog, Notice, useShell } from './runtime'
+import { Dialog, Notice, useLiveEvent, useShell } from './runtime'
 import { PlanSubmission } from './TaskDrafts'
 import { effectiveTasks } from './progressMetrics'
 import { operationId } from './taskRequests'
+import { useResourceWindow } from './useResourceVisibility'
 
 const periods = { week: '单周', fortnight: '双周', month: '月度', custom: '自定义' }
 const destinations = { next: '下一期', backlog: '待规划', keep: '保留原归属' }
@@ -19,8 +20,11 @@ export function Iterations({ project, rows, tasks, reload, filter, select }: Pro
   const [editor, setEditor] = useState<{ item?: Iteration }>()
   const [closing, setClosing] = useState<Iteration>()
   const current = rows.find(row => row.id === filter)
-  const assigned = current ? effectiveTasks(tasks.filter(task => task.work?.iteration_id === current.id)) : []
-  const byID = new Map(tasks.map(task => [task.id, task]))
+  // 搜索和拖动只改变可见范围，迭代统计始终覆盖完整成员。避免每次按键都扫描全部任务。
+  const assigned = useMemo(() => {
+    const members = current ? effectiveTasks(tasks.filter(task => task.work?.iteration_id === current.id)) : []
+    return { done: members.filter(task => task.status === 'done').length, total: members.length }
+  }, [current, tasks])
 
   /** 接收 item（当前迭代及其版本），打开确认窗口，无返回值。回收冲突保留旧视图并提示重新加载。 */
   function recycle(item: Iteration) {
@@ -47,7 +51,7 @@ export function Iterations({ project, rows, tasks, reload, filter, select }: Pro
       </select>
       <button className="ui-btn ui-btn-sm" type="button" onClick={() => setEditor({})}>新建迭代</button>
       {current && <>
-        <span className="text-muted">{periods[current.cadence]} · {current.start} 至 {current.end} · 已完成 {assigned.filter(t => t.status === 'done').length}/{assigned.length}</span>
+        <span className="text-muted">{periods[current.cadence]} · {current.start} 至 {current.end} · 已完成 {assigned.done}/{assigned.total}</span>
         {!current.ending && <>
           <button className="ui-btn ui-btn-sm" type="button" onClick={() => setEditor({ item: current })}>编辑</button>
           <button className="ui-btn ui-btn-sm" type="button" onClick={() => setClosing(current)}>结束迭代</button>
@@ -55,14 +59,7 @@ export function Iterations({ project, rows, tasks, reload, filter, select }: Pro
         <button className="ui-btn ui-btn-sm" type="button" onClick={() => recycle(current)}>回收</button>
       </>}
     </div>
-    {current?.ending && <details className="rounded-md border border-hairline p-2">
-      <summary>结转记录 · {Object.keys(current.ending.decisions).length} 项</summary>
-      {current.ending.next_id && <p>下一期 · {rows.find(row => row.id === current.ending?.next_id)?.title || '暂不可用'}</p>}
-      {Object.entries(current.ending.decisions).map(([id, choice]) => {
-        const task = byID.get(id)
-        return <p className="mt-1 break-words text-muted" key={id}>{task ? '#' + task.number + ' ' + task.title : '任务暂不可用'} · {destinations[choice]}</p>
-      })}
-    </details>}
+    {current?.ending && <CloseHistory key={current.id} result={current.ending} tasks={tasks} rows={rows} />}
     {editor && <IterationEditor project={project} item={editor.item} close={() => setEditor(undefined)}
       saved={id => { setEditor(undefined); select(id); reload() }} />}
     {closing && <CloseIteration item={closing} close={() => setClosing(undefined)} reload={reload} />}
@@ -116,65 +113,177 @@ function IterationEditor({ project, item, close, saved }: {
   </Dialog>
 }
 
-/** 接收 item（打开时的原版本）、close（关闭面板）与 reload（刷新项目），返回两阶段确认面板。
- * 预览可取消，确认只在全部明确选择后提交。冲突时重新读取整份清单，不能沿用上次的选择或令牌。 */
+/** 窄屏也只挂载一页表单。页码和未提交的选择仅保存在当前页面，不参与同步或备份。 */
+const closePageSize = 30
+
+/** 接收 count（总项数）、start（本页起点）及 jump（切换到指定起点的回调），返回结转翻页控件，无副作用。
+ * 按任务序号显示范围，末页不允许再前进。 */
+function ClosePages({ count, start, jump }: { count: number; start: number; jump: (start: number) => void }) {
+  if (count <= closePageSize) return null
+  return <div className="flex flex-wrap items-center justify-between gap-2">
+    <button type="button" className="ui-btn ui-btn-sm" disabled={!start} onClick={() => jump(start - closePageSize)}>上一页</button>
+    <span>{start + 1}–{Math.min(start + closePageSize, count)} / {count}</span>
+    <button type="button" className="ui-btn ui-btn-sm" disabled={start + closePageSize >= count}
+      onClick={() => jump(start + closePageSize)}>下一页</button>
+  </div>
+}
+
+/** 接收 result（已保存的结转决定）、tasks（可见任务）和 rows（可见迭代），返回分页记录。
+ * 回收或改派不能删除历史决定。仅在展开后按当前可见范围解析标题，失效引用不显示旧名称。 */
+function CloseHistory({ result, tasks, rows }: { result: IterationResult; tasks: Task[]; rows: Iteration[] }) {
+  const [expanded, setExpanded] = useState(false)
+  const [offset, setOffset] = useState(0)
+  // 只保留标识顺序，展开后按当前页取决定，避免为所有历史任务分配键值对。
+  const ids = useMemo(() => Object.keys(result.decisions), [result])
+  const byID = useMemo(() => expanded ? new Map(tasks.map(task => [task.id, task])) : undefined, [expanded, tasks])
+  const start = offset < ids.length ? offset : 0
+  return <details className="rounded-md border border-hairline p-2" onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary>结转记录 · {ids.length} 项</summary>
+    {expanded && <>
+      {result.next_id && <p>下一期 · {rows.find(row => row.id === result.next_id)?.title || '暂不可用'}</p>}
+      <ClosePages count={ids.length} start={start} jump={setOffset} />
+      {ids.slice(start, start + closePageSize).map(id => {
+        const choice = result.decisions[id]
+        const task = byID?.get(id)
+        return <p className="mt-1 break-words text-muted" key={id}>{task ? '#' + task.number + ' ' + task.title : '任务暂不可用'} · {destinations[choice]}</p>
+      })}
+    </>}
+  </details>
+}
+
+/** 接收 item（打开时的迭代）、close（关闭面板回调）与 reload（刷新项目回调），返回两阶段确认面板。
+ * 选择只绑定完整预览摘要。失联后不自动重发，已发出但回执不明的提交只能按原样重试。 */
 function CloseIteration({ item, close, reload }: { item: Iteration; close: () => void; reload: () => void }) {
   const [preview, setPreview] = useState<ClosePreview>()
   const [decisions, setDecisions] = useState<IterationResult['decisions']>({})
   const [next, setNext] = useState('')
+  const [start, setStart] = useState(0)
+  const [revision, setRevision] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [changed, setChanged] = useState(false)
+  const [retry, setRetry] = useState<{ token: string; result: IterationResult }>()
   const writing = useRef(false)
-  useEffect(() => {
-    const request = new AbortController()
-    void planApi.closeIteration(item, undefined, undefined, request.signal).then(data => {
-      if (!request.signal.aborted) setPreview(data)
-    }, e => { if (!request.signal.aborted) setError(e instanceof Error ? e.message : '读取清单失败') })
-    return () => request.abort()
-  }, [item])
+  const prior = useRef('')
+  const list = useRef<HTMLDivElement>(null)
+  const { visibility, isCurrent } = useResourceWindow()
 
-  const needsNext = Object.values(decisions).includes('next')
-  const ready = preview?.token && preview.open.every(task => decisions[task.id]) && (!needsNext || !!next)
-  /** 无参数，返回确认 Promise。网络中断时复用原决议，只有服务端明确回执才关闭，过期预览必须重新打开。 */
+  useLiveEvent(event => {
+    // 提交可能比成功回执先发布事件。此时不能用第二次预览把成功误报成并发冲突。
+    if (writing.current || retry) return
+    if (event.type === 'projects.changed' || event.type === 'reset' || event.type === 'features.changed') {
+      setRevision(value => value + 1)
+    }
+  })
+  useLayoutEffect(() => {
+    if (retry) return
+    setPreview(undefined)
+    if (!visibility || writing.current) return
+    const request = new AbortController()
+    setError('')
+    void planApi.closeIteration(item, undefined, undefined, request.signal).then(data => {
+      if (request.signal.aborted) return
+      // 已完成成员、目标周期和可生成的下一期也在摘要内。无关项目变化后摘要相同，保留已做的逐项决定。
+      if (prior.current && prior.current !== data.token) {
+        setDecisions({})
+        setNext('')
+        setStart(0)
+        setChanged(true)
+      }
+      prior.current = data.token
+      setPreview(data)
+    }, e => {
+      if (!request.signal.aborted) setError(e instanceof Error ? e.message : '读取清单失败')
+    })
+    // 无参数和返回值。隐藏或重查时丢弃迟到的旧清单，不能覆盖已核对的新版本。
+    return () => request.abort()
+  }, [item, visibility, revision, retry])
+
+  // 每页只展示部分成员，必须按整份预览复核逐项决定。没有未完成任务时允许提交显式空清单。
+  const choices = Object.values(decisions)
+  const needsNext = choices.includes('next')
+  const missing = preview?.open.findIndex(task => !Object.hasOwn(decisions, task.id)) ?? -1
+  const ready = !!preview?.token && missing < 0 && (!needsNext || !!next)
+
+  /** 接收 offset（目标页起点），无返回值。切换长列表后回到页首，不影响其余页的选择。 */
+  function jump(offset: number) {
+    setStart(offset)
+    if (list.current) list.current.scrollTop = 0
+  }
+
+  /** 无参数，返回提交 Promise。写事务拒绝旧预览后只允许重新读取，连接中断时保留原请求等待用户决定。 */
   async function submit() {
-    if (!preview || !ready || writing.current) return
+    if (writing.current || !isCurrent()) return
+    const command = retry ?? (preview && ready ? {
+      token: preview.token, result: { decisions, next_id: needsNext ? next : undefined },
+    } : undefined)
+    if (!command) return
     writing.current = true
     setBusy(true)
     setError('')
     try {
-      const reply = await planApi.closeIteration(item, preview.token, { decisions, next_id: needsNext ? next : undefined })
+      const reply = await planApi.closeIteration(item, command.token, command.result)
       if (!reply.closed) throw new Error('未收到迭代结束回执')
       close()
       reload()
     } catch (e) {
-      if ((e as { status?: number }).status === 409) setPreview(undefined)
+      const status = (e as { status?: number })?.status
+      setPreview(undefined)
+      // 网关超时与传输中断一样，无法确认服务端是否已提交。仅明确拒绝时允许核对后改选。
+      if (status && status >= 400 && status < 500 && status !== 408) {
+        setRetry(undefined)
+        setDecisions({})
+        setNext('')
+        setStart(0)
+      } else {
+        // 可能已经落库但尚未登记同步。禁止改选去向后重试，也不把网络异常当成执行失败。
+        setRetry(command)
+      }
       setError(e instanceof Error ? e.message : '未确认迭代结束结果')
     } finally { writing.current = false; setBusy(false) }
   }
 
   return <Dialog title={'结束迭代 · ' + item.title} description="逐项决定未完成任务的去向。已完成和已取消的任务保留原归属，里程碑仍需单独验收。"
-    onClose={() => { if (!writing.current) close() }} footer={<button type="button" className="ui-btn ui-btn-primary" disabled={busy || !ready}
-      onClick={() => void submit()}>确认结束</button>}>
-    {error && <Notice tone="error">{error} <button type="button" className="ui-btn ui-btn-sm" onClick={() => { close(); reload() }}>返回并刷新</button></Notice>}
-    {!preview && !error && <p role="status">正在核对任务…</p>}
-    {preview && <fieldset disabled={busy} className="max-h-[60vh] space-y-3 overflow-y-auto text-[13px]">
-      <p>未完成任务 · {preview.open.length} 项</p>
-      {preview.open.map(task => <label key={task.id} className="flex flex-wrap items-center justify-between gap-2">
-        <span className="min-w-0 flex-1 basis-48 break-words">#{task.number} {task.title}</span>
-        <select className="ui-select w-auto" value={decisions[task.id] ?? ''} onChange={e => setDecisions({
-          ...decisions, [task.id]: e.target.value as IterationResult['decisions'][string],
-        })}>
-          <option value="" disabled>选择去向</option>
-          {Object.entries(destinations).map(([key, name]) => <option value={key} key={key}>{name}</option>)}
-        </select>
-      </label>)}
+    onClose={() => { if (!writing.current) close() }} footer={<button type="button" className="ui-btn ui-btn-primary"
+      disabled={busy || !visibility || (!retry && !ready)} onClick={() => void submit()}>{retry ? '重试原决定' : '确认结束'}</button>}>
+    {error && <Notice tone="error">{error}
+      {retry ? <p>请核对执行结果。重试将提交完全相同的决定。</p> :
+        <button type="button" className="ui-btn ui-btn-sm" onClick={() => setRevision(value => value + 1)}>重新核对清单</button>}
+      <button type="button" className="ui-btn ui-btn-sm" onClick={() => { close(); reload() }}>返回并刷新</button>
+    </Notice>}
+    {!preview && !error && !busy && <p role="status">正在核对任务…</p>}
+    {preview && <fieldset disabled={busy} className="min-w-0 space-y-3 text-[13px]">
+      {changed && <Notice tone="warn">成员或下一期已有变化，请重新选择全部去向。</Notice>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p role="status">已选择 {choices.length} / {preview.open.length} 项</p>
+        {missing >= 0 && <button type="button" className="ui-btn ui-btn-sm" onClick={() => {
+          jump(Math.floor(missing / closePageSize) * closePageSize)
+          // 翻页后等待控件挂载，按本页下标定位，避免把任务标识拼入选择器。
+          requestAnimationFrame(() => list.current?.querySelectorAll('select')[missing % closePageSize]?.focus())
+        }}>定位首个未选项</button>}
+      </div>
       {needsNext && <label className="block">下一期
-        <select className="ui-select w-full" value={next} onChange={e => setNext(e.target.value)}>
+        <select className="ui-select w-full" aria-label="结转至下一期" value={next} onChange={e => setNext(e.target.value)}>
           <option value="">请选择后续迭代</option>
           {preview.targets.map(row => <option key={row.id} value={row.id}>{row.title} · {row.start} 至 {row.end}</option>)}
           {preview.generated && <option value={preview.generated.id}>新建 · {preview.generated.start} 至 {preview.generated.end}</option>}
         </select>
       </label>}
+      <ClosePages count={preview.open.length} start={start} jump={jump} />
+      <div ref={list} className="max-h-[45vh] space-y-3 overflow-y-auto">
+        {preview.open.slice(start, start + closePageSize).map(task => <label key={task.id} className="flex flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 flex-1 basis-48 break-words">#{task.number} {task.title}</span>
+          <select className="ui-select w-auto" aria-label={'任务 #' + task.number + ' 去向'}
+            value={Object.hasOwn(decisions, task.id) ? decisions[task.id] : ''} onChange={e => {
+              setChanged(false)
+              const choice = e.currentTarget.value as IterationResult['decisions'][string]
+              setDecisions(previous => ({ ...previous, [task.id]: choice }))
+            }}>
+            <option value="" disabled>选择去向</option>
+            {Object.entries(destinations).map(([key, name]) => <option value={key} key={key}>{name}</option>)}
+          </select>
+        </label>)}
+      </div>
     </fieldset>}
   </Dialog>
 }

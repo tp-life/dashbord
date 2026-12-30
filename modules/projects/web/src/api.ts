@@ -570,10 +570,11 @@ export const planApi = {
     api<Iteration>(base(project) + '/iterations', { method: 'POST', body: JSON.stringify({
       ...input, id: original?.id, expected_updated_at: original?.updated_at, operation_id: operation,
     }) }),
-  /** 接收原迭代及可选确认摘要和决定，返回预览或关闭结果。清单变化时禁止自动重试。 */
+  /** 接收 item（原迭代）、confirm（可选确认摘要）、result（逐项决定）与 signal（取消信号），返回预览或关闭结果。
+   * 预览只读，确认还要写入归属、活动和同步登记，留出更长等待时间。超时只表明回执不明，不能自动重发。 */
   closeIteration: (item: Iteration, confirm?: string, result?: IterationResult, signal?: AbortSignal) =>
     api<ClosePreview>(base(item.project_id) + '/iterations/' + encodeURIComponent(item.id) + '/close', {
-      method: 'POST', signal, body: JSON.stringify({ expected_updated_at: item.updated_at, confirm, result }),
+      method: 'POST', signal, timeoutMs: confirm ? 120000 : 20000, body: JSON.stringify({ expected_updated_at: item.updated_at, confirm, result }),
     }),
   /** 接收原迭代，返回回收回执，项目或版本不符时拒绝。 */
   recycleIteration: (item: Iteration) => recyclePlanItem('iterations', item),
