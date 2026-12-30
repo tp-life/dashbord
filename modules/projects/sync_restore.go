@@ -180,6 +180,7 @@ func (a *ProjectsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 			return res, err
 		}
 		// 恢复可能替换授权、任务和关联笔记，旧会话不能跨越恢复边界。
+		a.st.restoreEpoch.Add(1)
 		a.st.aiRuns.cancel("")
 		res.Restored = len(seen) - len(deps)
 	}

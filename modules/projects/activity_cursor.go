@@ -31,7 +31,12 @@ type activityPage struct {
 // 只用于发现界面误用旧游标。每次查询仍要向来源核对当前权限、组归属和资料关联。
 func (req activityRequest) queryKey(id string) string {
 	req.Cursor = ""
-	return timelineHash([]any{"activity/v2", id, req})
+	key := timelineHash([]any{"activity/v3", id, req})
+	// HTTP 游标额外绑定本次读取身份，内部直接查询没有浏览器会话，仍按查询条件分页。
+	if req.viewer != "" && key != "" {
+		return projectWindowScope("activity/v3", id, req.viewer, key)
+	}
+	return key
 }
 
 // position 接收 id（入口项目），返回同一查询的起点或格式错误。拒绝跨来源、跨日期和不完整的排序位置。
@@ -46,9 +51,9 @@ func (req activityRequest) position(id string) (activityPosition, error) {
 		return pos, invalid
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(req.Cursor)
-	if err != nil || json.Unmarshal(raw, &pos) != nil || pos.Scope == "" || pos.Scope != req.queryKey(id) ||
+	if err != nil || !decodeProjectMessage(raw, &pos) || pos.Scope == "" || pos.Scope != req.queryKey(id) ||
 		pos.ID == "" || len(pos.ID) > 1024 || len(pos.Project) > 512 || strings.ContainsRune(pos.ID+pos.Project, 0) ||
-		(pos.Project == "") != (req.Source == "note") || (pos.At == nil) != (req.Source == "release") {
+		(req.Scope == "project" && req.Source != "note" && pos.Project != id) || (pos.Project == "") != (req.Source == "note") || (pos.At == nil) != (req.Source == "release") {
 		return activityPosition{}, invalid
 	}
 	if pos.At != nil {

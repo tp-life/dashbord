@@ -162,3 +162,12 @@ test('连续失败按工作流与整组版本延后，失效来源不能清除�
   assert.equal(riskDetail({ ...run, conclusion: 'startup_failure' }).title, '运行 #50 · 启动失败')
   assert.equal(JSON.stringify(newer).includes('private'), false)
 })
+
+/** 无参数或返回值。同一证据跨窗口续期后，旧页不能清掉新提醒，正在查看新期限的页面应能立即恢复。 */
+test('恢复提醒只解除当前看到的延后期限', () => {
+  const [risk] = projectRisks(input).items
+  const old = setReminder([], risk, now, true)
+  const renewed = setReminder(old, risk, now + 20, true)
+  assert.equal(setReminder(renewed, risk, now + 30, false, now, old[0]), renewed)
+  assert.deepEqual(setReminder(renewed, risk, now + 30, false, now, renewed[0]), [])
+})

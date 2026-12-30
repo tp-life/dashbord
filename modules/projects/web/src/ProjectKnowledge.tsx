@@ -5,21 +5,15 @@ import { notesLink, type NoteHit } from './notesLink'
 import { DecisionTaskPicker, type DecisionPick } from './DecisionTaskPicker'
 import { operationId } from './taskRequests'
 import type { ProjectNoteNode } from './api'
-
-type KnowledgePage = {
-  items: { id: string; header?: ProjectNoteNode }[]
-  headers_unavailable?: boolean
-  updated_at: string
-  next: string
-}
+import { matchesKnowledgePage, type KnowledgePage } from './knowledgePage'
 
 const templates = {
   overview: '项目说明', design: '需求设计', meeting: '会议记录', api: '接口说明',
   runbook: '操作手册', incident: '故障复盘', adr: '架构决策草稿',
 }
 
-/** 接收 project（项目标识）、path（字符串，项目接口）、root（已授权主笔记）和 isCurrent（窗口周期校验函数）。返回模板表单，失败保留操作标识供用户核对后重试。 */
-function TemplateForm({ project, path, root, isCurrent }: { project: string; path: string; root?: ProjectNoteNode | null; isCurrent: () => boolean }) {
+/** 接收 project（项目标识）、path（字符串，项目接口）、root（已授权主笔记）、treeScope（主树版本摘要）和 isCurrent（窗口周期校验函数）。返回模板表单，失败保留操作标识供用户核对后重试。 */
+function TemplateForm({ project, path, root, treeScope, isCurrent }: { project: string; path: string; treeScope?: string; root?: ProjectNoteNode | null; isCurrent: () => boolean }) {
   const [tasks, setTasks] = useState<DecisionPick[]>([])
   const [kind, setKind] = useState('overview')
   const [title, setTitle] = useState('')
@@ -28,31 +22,31 @@ function TemplateForm({ project, path, root, isCurrent }: { project: string; pat
   const activeRoot = useRef<string | undefined>(undefined)
   // 请求提交后可能已切换项目、账号或收回目录授权。成功写入仍归原目录，不能用迟到回执打开旧页面。
   useLayoutEffect(() => {
-    activeRoot.current = root?.id
+    activeRoot.current = root ? treeScope : undefined
     return () => { activeRoot.current = undefined }
-  }, [root?.id])
+  }, [root, treeScope])
   const { notify } = useShell()
 
   /** 无参数，返回在线创建的完成状态。标题或模板发生变化代表新意图，响应丢失时相同意图复用原键。 */
   async function create() {
-    if (busy || !root || !title.trim() || !isCurrent()) return
+    if (busy || !root || !treeScope || !title.trim() || !isCurrent()) return
     setBusy(true)
     try {
       operation.current ||= operationId()
-      const receipt = await api<{ id: string; parent_id: string }>(path + '/create', {
+      const receipt = await api<{ id: string; parent_id: string; scope: string; operation: string }>(path + '/create', {
         method: 'POST', body: JSON.stringify({
-          parent_id: root.id, parent_version: root.updated_at, kind, title: title.trim(), operation: operation.current,
+          scope: treeScope, parent_id: root.id, parent_version: root.updated_at, kind, title: title.trim(), operation: operation.current,
           tasks: tasks.map(({ id, at }) => ({ id, at })),
         }),
       })
       // 不完整回执不能证明创建落在原目录。保留操作标识供人工核对，禁止凭父页标识打开错误页面。
-      if (!receipt.id?.trim() || receipt.id === root.id || receipt.parent_id !== root.id) {
+      if (receipt.scope !== treeScope || receipt.operation !== operation.current || !receipt.id?.trim() || receipt.id === root.id || receipt.parent_id !== root.id) {
         throw new Error('创建回执与原目录不一致')
       }
       operation.current = ''
       setTitle('')
       setTasks([])
-      if (activeRoot.current === root.id && isCurrent()) openLink({ module: 'notes', tab: receipt.id })
+      if (activeRoot.current === treeScope && isCurrent()) openLink({ module: 'notes', tab: receipt.id })
     } catch {
       notify(tasks.length ? '创建未确认，请先检查主笔记目录，再重新选择已变化的任务' : '创建未确认，请先检查主笔记目录，避免重复新建', true)
     } finally {
@@ -61,7 +55,7 @@ function TemplateForm({ project, path, root, isCurrent }: { project: string; pat
   }
 
   // 主目录重新核权期间仅收起表单。保留人工标题和幂等键，避免切换标签页后再次创建同一意图。
-  if (!root) return null
+  if (!root || !treeScope) return null
   return <div className="flex flex-wrap items-center gap-2">
     <select className="ui-input w-auto" aria-label="资料模板" value={kind} disabled={busy}
       onChange={event => { operation.current = ''; setTasks([]); setKind(event.target.value) }}>
@@ -75,8 +69,8 @@ function TemplateForm({ project, path, root, isCurrent }: { project: string; pat
   </div>
 }
 
-/** 接收 project（项目标识）与 root（当前授权主树，可空）、binding（主笔记标识）、visibility（可见周期）和 isCurrent（窗口周期校验函数），返回资料列表。读取失败不清除持久关联，停用时仅允许解除。 */
-export function ProjectKnowledge({ project, root, binding, visibility, isCurrent }: { project: string; root?: ProjectNoteNode | null; binding?: string; visibility: number; isCurrent: () => boolean }) {
+/** 接收 project（项目标识）与 root（当前授权主树，可空）、binding（主笔记标识）、treeScope（主树版本摘要）、visibility（可见周期）和 isCurrent（窗口周期校验函数），返回资料列表。读取失败不清除持久关联，停用时仅允许解除。 */
+export function ProjectKnowledge({ project, root, binding, treeScope, visibility, isCurrent }: { project: string; treeScope?: string; root?: ProjectNoteNode | null; binding?: string; visibility: number; isCurrent: () => boolean }) {
   const enabled = useFeatures().enabled('notes')
   const path = '/api/projects-hub/' + encodeURIComponent(project) + '/knowledge'
   const [page, setPage] = useState<KnowledgePage>()
@@ -109,12 +103,17 @@ export function ProjectKnowledge({ project, root, binding, visibility, isCurrent
     if (!visibility) return
     const controller = new AbortController()
     request.current = controller
-    void api<KnowledgePage>(path + '?after=' + encodeURIComponent(history[history.length - 1] || ''), {
+    const after = history[history.length - 1] || ''
+    void api<KnowledgePage>(path + '?after=' + encodeURIComponent(after), {
       signal: controller.signal, cache: 'no-store',
     })
-      .then(result => { if (current === generation.current) setPage(result) })
+      .then(result => {
+        if (current !== generation.current) return
+        if (!matchesKnowledgePage(result, project, after)) throw new Error('资料回执不完整')
+        setPage(result)
+      })
       .catch(() => { if (current === generation.current) setError('资料列表暂不可用') })
-  }, [path, history, closePicker, visibility])
+  }, [path, project, history, closePicker, visibility])
 
   // 在浏览器绘制前撤下旧页，避免休眠中错过撤权通知时短暂显示上次的资料标题。
   useLayoutEffect(() => {
@@ -131,18 +130,21 @@ export function ProjectKnowledge({ project, root, binding, visibility, isCurrent
     const current = ++searchVersion.current
     const timer = window.setTimeout(() => {
       void notesLink.search(query.trim()).then(result => {
-        if (current === searchVersion.current) setHits(result.filter(hit => hit.id !== root?.id && hit.id !== picker && !hit.locked))
+        if (current === searchVersion.current) setHits(result.filter(hit => hit.id !== binding && hit.id !== picker && !hit.locked && !page?.items.some(item => item.id === hit.id)))
       }).catch(() => { if (current === searchVersion.current) setError('无法搜索可关联的笔记') })
     }, 220)
     return () => { window.clearTimeout(timer); searchVersion.current++ }
-  }, [query, picker, enabled, root?.id, visibility])
+  }, [query, picker, enabled, binding, page, visibility])
 
   /** 接收 add、remove（新旧标识字符串，空值表示省略）。返回写入完成状态，冲突后刷新版本，绝不自动重放。 */
   async function change(add: string, remove: string) {
     if (!page || busy || !isCurrent()) return
     setBusy(true)
     try {
-      await api(path, { method: 'POST', body: JSON.stringify({ add, remove, expected: page.updated_at }) })
+      const receipt = await api<{ saved: boolean; project_id: string; scope: string }>(path, {
+        method: 'POST', body: JSON.stringify({ add, remove, expected: page.updated_at, scope: page.scope }),
+      })
+      if (receipt.saved !== true || receipt.project_id !== project || receipt.scope !== page.scope) throw new Error('关联回执不符')
     } catch {
       notify('关联变更未确认，请核对刷新后的列表', true)
     } finally {
@@ -152,7 +154,7 @@ export function ProjectKnowledge({ project, root, binding, visibility, isCurrent
   }
 
   return <section className="mt-3 space-y-2 border-t border-hairline-soft pt-3 text-xs">
-    {enabled && binding && <TemplateForm key={binding} project={project} path={path} isCurrent={isCurrent}
+    {enabled && binding && <TemplateForm key={binding} treeScope={treeScope} project={project} path={path} isCurrent={isCurrent}
       root={visibility && root?.id === binding ? root : null} />}
     <div className="flex items-center justify-between gap-2">
       <span className="text-muted">共享资料 · 解除后保留原文</span>

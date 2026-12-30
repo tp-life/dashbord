@@ -33,6 +33,12 @@ func (s *Store) readNoteBinding(ctx context.Context, project string) (noteBindin
 	return binding, err
 }
 
+// windowScope 接收项目和当前身份（string），返回当前主树的窗口摘要，无异常。
+// 解绑后重新选择同一主树也会改变项目版本，模板创建不能仅按目录标识判断是否仍在原窗口。
+func (b noteBinding) windowScope(project, owner string) string {
+	return projectWindowScope("knowledge-tree/v1", project, owner, timelineHash([]any{b.root, b.version.UTC()}))
+}
+
 // noteLookup 由消费方定义，默认只核对标识，详情页才显式申请目录。
 type noteLookup struct {
 	ID     string `json:"id"`
@@ -75,13 +81,16 @@ func (m *Module) lookupNote(ctx context.Context, req noteLookup) (noteProjection
 	if err != nil {
 		return noteProjection{}, errDraftNoteUnavailable
 	}
-	res, err := m.Broker.CallLocal(ctx, broker.BuiltinCaller(m.ID()), capNotesSubtreeV1, json.RawMessage(raw))
+	// 限制本次目录或授权查询的等待时间。上层若已有更短期限，以原期限为准，不自动重试。
+	readCtx, cancel := context.WithTimeout(ctx, broker.DefaultTimeout)
+	defer cancel()
+	res, err := m.Broker.CallLocal(readCtx, broker.BuiltinCaller(m.ID()), capNotesSubtreeV1, json.RawMessage(raw))
 	if errors.Is(err, broker.ErrCapabilityDenied) {
 		return noteProjection{}, errDraftNoteDenied
 	}
 	data, ok := res.([]byte)
 	var out noteProjection
-	if err != nil || !ok || json.Unmarshal(data, &out) != nil || out.ID != req.ID {
+	if err != nil || readCtx.Err() != nil || !ok || !decodeProjectMessage(data, &out) || out.ID != req.ID {
 		return noteProjection{}, errDraftNoteUnavailable
 	}
 	switch out.Status {

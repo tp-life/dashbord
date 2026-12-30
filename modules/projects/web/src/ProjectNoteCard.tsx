@@ -6,6 +6,7 @@ import { useFeatures } from './runtime'
 import { api, openLink, useLiveEvent } from './runtime'
 import { Card } from './runtime'
 import { useResourceWindow } from './useResourceVisibility'
+import { matchesNoteTree } from './knowledgePage'
 import { ProjectKnowledge } from './ProjectKnowledge'
 import { PlanSubmission } from './TaskDrafts'
 import { operationId } from './taskRequests'
@@ -66,7 +67,7 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
       const next = await projectsApi.noteTree(project.id, controller.signal)
       if (controller.signal.aborted || request !== sequence.current) return
       // 目录和项目详情分别读取。详情尚未接收改绑事件时，不允许把新目录下的操作提交给旧项目快照。
-      if (next.note_id !== (project.note_id || '')) {
+      if (!matchesNoteTree(next, project.id, project.note_id || '')) {
         setTree(null)
         setReadFailed(true)
         return
@@ -437,7 +438,7 @@ export function ProjectNoteCard({ project, onChanged }: { project: HubProject; o
           </div>
         )
       )}
-      <ProjectKnowledge key={session} project={project.id} binding={project.note_id || undefined} root={tree?.root} isCurrent={isCurrent} visibility={visibility} />
+      <ProjectKnowledge key={session} project={project.id} binding={project.note_id || undefined} treeScope={tree?.scope} root={tree?.root} isCurrent={isCurrent} visibility={visibility} />
       {crossRefs.length > 0 && (
         <div className="mt-3 border-t border-hairline-soft pt-3 space-y-1">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">

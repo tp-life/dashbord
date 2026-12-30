@@ -224,7 +224,7 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 	var in handoffInput
 	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 	// 外层也须拒绝重复的 result、工作树或模板字段。保留粘贴原文到内层解析，不能先合并同名键。
-	if !decodeAIRequest(w, r, &in) {
+	if !decodeProjectRequest(w, r, &in) {
 		return
 	}
 	operation := chi.URLParam(r, "operation")

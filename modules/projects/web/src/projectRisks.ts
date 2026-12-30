@@ -211,13 +211,15 @@ export function readReminders(raw: string | null, now: number, cleaning = false)
   }
 }
 
-/** 接收 records（本机提醒）、risk（当前证据）、now（点击时间）、defer（是否延后）及 readAt（读取发起时间）。
+/** 接收 records（本机提醒）、risk（当前证据）、now（点击时间）、defer（是否延后）、readAt（读取发起时间）和 seen（恢复时用户看到的提醒快照）。
  * 返回新的有限记录。若其他页面已延后新版本或操作晚于本次点击，原样返回输入数组，供调用者重读，不抛异常。
  */
-export function setReminder(records: Reminder[], risk: Risk, now: number, defer: boolean, readAt = Number.POSITIVE_INFINITY): Reminder[] {
+export function setReminder(records: Reminder[], risk: Risk, now: number, defer: boolean, readAt = Number.POSITIVE_INFINITY, seen?: Reminder): Reminder[] {
   // 锁只能串行化写入，不能保证拿到锁的页面拥有最新证据。过时快照不可覆盖其他页面已延后的新版本。
   const previous = records.find(entry => entry.key === risk.key && entry.until > now)
   if (previous) {
+    // 延后同一证据不会改变版本。恢复操作还要核对截止时间，才能区分刚才看到的提醒和另一窗口后续续期的提醒。
+    if (!defer && seen && (seen.key !== previous.key || seen.stamp !== previous.stamp || seen.until !== previous.until)) return records
     const saved = previous.until - hour
     if (saved > now || (previous.stamp !== risk.stamp && (!defer || saved >= readAt || risk.uncertain))) return records
   }

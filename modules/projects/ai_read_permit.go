@@ -3,68 +3,17 @@
 package projects
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"dashbord/modules/projects/domain/disclosure"
 	"github.com/go-chi/chi/v5"
 )
-
-// decodeAIRequest 接收 w（HTTP 响应）、r（请求）及 input（目标结构指针），返回是否读到唯一、无歧义的对象。
-// 完整读取后再核对授权，防止只解析首个对象就开始取材。沿用 1 MiB 上限，外层可为文件选择另设更小限制。
-// 失败只写通用错误，不在解析诊断中带出用户输入的文件名、问题或凭据。
-func decodeAIRequest(w http.ResponseWriter, r *http.Request, input any) bool {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	raw = bytes.TrimSpace(raw)
-	if err != nil || len(raw) == 0 || raw[0] != '{' || !utf8.Valid(raw) || json.Unmarshal(raw, input) != nil ||
-		!uniqueAIFields(json.NewDecoder(bytes.NewReader(raw)), 0) {
-		writeErr(w, http.StatusBadRequest, errors.New("请提交单个格式正确且字段不重复的项目请求"))
-		return false
-	}
-	return true
-}
-
-// uniqueAIFields 接收 decoder（已通过 JSON 格式检查的令牌流）和 depth（当前嵌套层数），返回该值各层字段是否唯一。
-// 结构解码会合并同名字段且忽略大小写，行号、确认及嵌套选材不能因键顺序获得不同含义。各对象独立计数，数组元素可重复使用同名键。
-// 现有选择只需数层。限制递归以免未知扩展字段耗尽调用栈，读取失败拒绝整个请求。
-func uniqueAIFields(decoder *json.Decoder, depth int) bool {
-	if depth > 16 {
-		return false
-	}
-	token, err := decoder.Token()
-	if err != nil {
-		return false
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return true
-	}
-	seen := make(map[string]bool)
-	for decoder.More() {
-		if delim == '{' {
-			key, err := decoder.Token()
-			name, ok := key.(string)
-			name = strings.ToUpper(name)
-			if err != nil || !ok || seen[name] {
-				return false
-			}
-			seen[name] = true
-		}
-		if !uniqueAIFields(decoder, depth+1) {
-			return false
-		}
-	}
-	_, err = decoder.Token()
-	return err == nil
-}
 
 // readAssistantRequest 接收 w（响应）、r（助手请求）、input（解码目标指针）和 manualTask（手工交接路由的任务标识，其他入口为空）。
 // 返回带停止信号的请求及固定许可。失败写入错误并返回空许可，成功者须延迟调用 release。候选与模型动作共用此入口。
@@ -89,7 +38,7 @@ func (m *Module) readAssistantRequest(w http.ResponseWriter, r *http.Request, in
 		writeErr(w, http.StatusPreconditionFailed, errors.New("尚未配置 AI 模型，请先前往面板设置 › AI 进行配置"))
 		return r, nil
 	}
-	if !decodeAIRequest(w, r, input) {
+	if !decodeProjectRequest(w, r, input) {
 		return r, nil
 	}
 	// 停止只能取消已登记的上下文。对上传中错过取消信号的请求，比对最初的代次、身份和项目版本，禁止重新取用当前权限。

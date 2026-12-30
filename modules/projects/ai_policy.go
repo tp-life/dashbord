@@ -98,7 +98,7 @@ func (m *Module) handleAIPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		var next aiPolicySnapshot
-		if !decodeAIRequest(w, r, &next) {
+		if !decodeProjectRequest(w, r, &next) {
 			return
 		}
 		if owner != m.aiOwner(r) {

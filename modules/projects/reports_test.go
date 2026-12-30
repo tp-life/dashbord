@@ -2,6 +2,7 @@
 package projects
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -167,5 +168,43 @@ func TestReportEvidenceScope(t *testing.T) {
 	req.Kind = "incident"
 	if _, err = s.projectReport(ctx, p.ID, req); err == nil {
 		t.Fatal("其他报告误用版本选择")
+	}
+}
+
+// TestReportWindowIdentity 接收 t（*testing.T），无返回值。无模型也能复核规则报告，换身份后即使正文完全相同也不能继续保存旧预览。
+func TestReportWindowIdentity(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "报告窗口"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	owner := "reader-A"
+	// 身份回调接收当前 HTTP 请求并返回串行切换的工作台标识，不访问真实账户。
+	m.DraftOwner = func(*http.Request) string { return owner }
+	req := reportRequest{Kind: "day", Zone: "UTC", Day: p.UpdatedAt.UTC().Format(time.DateOnly)}
+	path := p.ID + "/reports/preview"
+	// read 无参数，返回当前身份所见报告，若缺少版本或泄露身份直接中止用例。
+	read := func() reportPreview {
+		t.Helper()
+		w := aiPost(t, m, path, req)
+		var preview reportPreview
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.TreeScope == "" || preview.SourceRevision == "" || strings.Contains(w.Body.String(), owner) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return preview
+	}
+	original := read()
+	req.VerifyOnly = true
+	if verified := read(); verified.SourceRevision != original.SourceRevision || verified.TreeScope != original.TreeScope || verified.Body != original.Body {
+		t.Fatal("同一窗口无法复读")
+	}
+	owner = "reader-B"
+	if other := read(); other.SourceRevision == original.SourceRevision || other.TreeScope == original.TreeScope || other.Body != original.Body {
+		t.Fatal("相同正文未隔离访问身份")
+	}
+	owner = ""
+	if w := aiPost(t, m, path, req); w.Code != 409 {
+		t.Fatal(w.Code)
 	}
 }

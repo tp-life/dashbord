@@ -20,8 +20,10 @@ const capKnowledgeQuery = "notes.knowledge_query.v2"
 
 // activityRequest 每次只读一个来源。空查询按真实更新时间展示，不通过猜测项目更新时间替代无时间戳的事实。
 type activityRequest struct {
-	From *time.Time `json:"from,omitempty"`
-	To   *time.Time `json:"to,omitempty"`
+	// 仅由服务器设置，不能由浏览器指定，也不随检索条件发送给笔记提供者。
+	viewer string
+	From   *time.Time `json:"from,omitempty"`
+	To     *time.Time `json:"to,omitempty"`
 
 	Scope  string `json:"scope"`
 	Source string `json:"source"`
@@ -252,7 +254,12 @@ func (s *Store) noteScope(ctx context.Context, id string, req activityRequest) (
 	sort.Strings(out.Roots)
 	sort.Strings(out.Pages)
 	out.Roots = slices.Compact(out.Roots)
-	out.Pages = slices.Compact(out.Pages)
+	// 同一标识可以同时是甲项目的主树和乙项目的共享单页。主树已包含该页，只对本次授权范围去重。
+	// 保留两边的原始绑定便于返回前核对；撤掉主树后仍能单独检索乙项目明确关联的这一页。
+	out.Pages = slices.DeleteFunc(slices.Compact(out.Pages), func(page string) bool {
+		_, linked := slices.BinarySearch(out.Roots, page)
+		return linked
+	})
 	return out, tx.Commit()
 }
 
@@ -280,7 +287,7 @@ func (m *Module) noteActivity(ctx context.Context, id string, req activityReques
 		Title string    `json:"title"`
 		At    time.Time `json:"at"`
 	}
-	if err != nil || ctx.Err() != nil || !ok || json.Unmarshal(data, &entries) != nil || entries == nil || len(entries) > activityPageSize+1 {
+	if err != nil || ctx.Err() != nil || !ok || !decodeProjectMessage(data, &entries) || entries == nil || len(entries) > activityPageSize+1 {
 		return nil, errDraftNoteUnavailable
 	}
 	// 没有主树时只有明确共享的单页可见。主树后代归属由笔记能力核实，项目不持有目录副本。
@@ -317,9 +324,9 @@ func (m *Module) handleProjectActivity(w http.ResponseWriter, r *http.Request) {
 // 权限范围由注册的处理函数固定，普通入口即使伪造来源也不能借检索或计数读取受限运行。
 func (m *Module) serveActivity(w http.ResponseWriter, r *http.Request, scripts bool) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	owner := m.requestIdentity(r)
+	owner := m.windowReader(r)
 	var req activityRequest
-	if !decode(w, r, &req) {
+	if !decodeProjectRequest(w, r, &req) {
 		return
 	}
 	// 终端按当地自然日计算左右边界，数据库以 UTC 绑定，避免按字符串比较不同时区偏移。
@@ -343,10 +350,11 @@ func (m *Module) serveActivity(w http.ResponseWriter, r *http.Request, scripts b
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	id := chi.URLParam(r, "id")
-	if owner != m.requestIdentity(r) {
+	if owner == "" || owner != m.windowReader(r) {
 		writeErr(w, 409, errors.New("访问范围已变化，请重新检索"))
 		return
 	}
+	req.viewer = owner
 	var hits []activityItem
 	var err error
 	if scripts != (req.Source == "script") {
@@ -360,7 +368,7 @@ func (m *Module) serveActivity(w http.ResponseWriter, r *http.Request, scripts b
 	} else {
 		hits, err = m.st.localActivity(ctx, id, req)
 	}
-	if err != nil || ctx.Err() != nil || owner != m.requestIdentity(r) {
+	if err != nil || ctx.Err() != nil || owner != m.windowReader(r) {
 		writeErr(w, 409, errors.New("当前来源暂不可用，请核对范围与权限"))
 		return
 	}

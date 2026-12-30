@@ -78,3 +78,15 @@ test('研发时间线按来源和事件身份去重', () => {
   })
   assert.deepEqual(rows.map(([, selection]) => selection.item.id), [branch.id, run.id, review.id])
 })
+
+/** 无参数或返回值。同毫秒乱序、重复命中或右端点混入都会令归并后的页尾位置失真，出现时断言失败。 */
+test('来源时间按纳秒降序并且符合左闭右开区间', () => {
+  const a = { id: 'a', project: 'p', title: '先展示', at: '2026-12-30T10:00:00.000000002Z' }
+  const b = { ...a, id: 'b', at: '2026-12-30T10:00:00.000000001Z' }
+  const range = { from: b.at, to: '2026-12-30T10:00:00.000000003Z' }
+  const page = { items: [a, b] }
+  assert.equal(checkedActivityPage(page, 'task', 'p', 'project', '', range), page)
+  for (const items of [[b, a], [a, a], [{ ...a, at: range.to }], [{ ...b, at: '2026-12-30T10:00:00Z' }]]) {
+    assert.equal(checkedActivityPage({ items }, 'task', 'p', 'project', '', range), null)
+  }
+})

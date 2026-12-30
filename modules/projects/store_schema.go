@@ -157,6 +157,8 @@ type Store struct {
 	peerMu    sync.RWMutex
 	peers     projectPeerPort
 	restoring atomic.Bool
+	// 快照可能复原完全相同的版本号。只在本机提交恢复后推进，防止旧窗口复用恢复前的选择。
+	restoreEpoch atomic.Uint64
 	// 串行化同一订阅者的事件投递与启动恢复。数据库唯一键负责跨实例去重。
 	unlinkMu sync.Mutex
 	// 视图实体在偏好通道独立登记。只串行本仓储的视图写入和补登，不占用项目回收锁。

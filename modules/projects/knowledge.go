@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"dashbord/modules/projects/domain/relation"
@@ -16,6 +17,7 @@ import (
 
 // knowledgeCommand 用项目当前版本约束一次新增、重选或解除。重选在同一事务修改两个端点，不要求旧目标可用。
 type knowledgeCommand struct {
+	Scope    string    `json:"scope,omitempty"`
 	Remove   string    `json:"remove"`
 	Add      string    `json:"add"`
 	Expected time.Time `json:"expected"`
@@ -125,10 +127,20 @@ func (m *Module) handleKnowledge(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	id := chi.URLParam(r, "id")
 	ctx := r.Context()
-	owner := m.requestIdentity(r)
+	owner := m.windowReader(r)
+	if owner == "" {
+		writeErr(w, http.StatusForbidden, errors.New("无法确认当前资料访问身份"))
+		return
+	}
 	if r.Method == http.MethodPost {
 		var cmd knowledgeCommand
-		if !decode(w, r, &cmd) {
+		if !decodeProjectRequest(w, r, &cmd) {
+			return
+		}
+		// 新窗口同时核对登录身份和读取版本。无效请求不得先探测新资料，允许旧设备仅按项目版本写入。
+		scope := projectWindowScope("knowledge-links/v1", id, owner, cmd.Expected.UTC().Format(time.RFC3339Nano))
+		if owner != m.windowReader(r) || ctx.Err() != nil || cmd.Scope != "" && cmd.Scope != scope {
+			writeErr(w, http.StatusConflict, errors.New("资料窗口已变化，请重新核对"))
 			return
 		}
 		if cmd.Add != "" {
@@ -138,7 +150,7 @@ func (m *Module) handleKnowledge(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// 核对新目标可能等待笔记授权。身份切换后不能将先前的选择写给当前用户。
-		if ctx.Err() != nil || owner != m.requestIdentity(r) {
+		if ctx.Err() != nil || owner != m.windowReader(r) {
 			writeErr(w, 409, errors.New("当前身份已变化，请重新选择资料"))
 			return
 		}
@@ -154,7 +166,7 @@ func (m *Module) handleKnowledge(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		writeJSON(w, 200, map[string]bool{"saved": true})
+		writeJSON(w, 200, map[string]any{"saved": true, "scope": scope, "project_id": id})
 		return
 	}
 	// 单次查询完成后释放连接。按页请求只读标题，不能在占用数据库游标时请求另一模块。
@@ -186,7 +198,7 @@ func (m *Module) handleKnowledge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if ctx.Err() != nil || owner != m.requestIdentity(r) {
+	if ctx.Err() != nil || owner != m.windowReader(r) {
 		writeErr(w, 409, errors.New("资料访问范围已变化，请重新读取"))
 		return
 	}
@@ -198,7 +210,8 @@ func (m *Module) handleKnowledge(w http.ResponseWriter, r *http.Request) {
 	if end < len(ids) {
 		next = ids[end-1]
 	}
-	writeJSON(w, 200, map[string]any{"items": rows, "updated_at": version, "next": next, "headers_unavailable": !available})
+	scope := projectWindowScope("knowledge-links/v1", id, owner, version.UTC().Format(time.RFC3339Nano))
+	writeJSON(w, 200, map[string]any{"project_id": id, "scope": scope, "items": rows, "updated_at": version, "next": next, "headers_unavailable": !available})
 }
 
 // capKnowledgeCreate 仅委托笔记所有者在已选主树创建页面，不传任意正文或任何覆盖权限。
@@ -208,8 +221,13 @@ const capKnowledgeCreate = "notes.knowledge_create.v1"
 // 无跨模块事务。主树在笔记提交时变动也不能自动重试到新树，必须保留原笔记供用户手动核对。
 func (m *Module) handleKnowledgeCreate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	owner := m.requestIdentity(r)
+	owner := m.windowReader(r)
+	if owner == "" {
+		writeErr(w, http.StatusForbidden, errors.New("无法确认当前资料访问身份"))
+		return
+	}
 	var req struct {
+		Scope     string         `json:"scope,omitempty"`
 		Root      string         `json:"parent_id"`
 		Version   time.Time      `json:"parent_version"`
 		Kind      string         `json:"kind"`
@@ -219,7 +237,7 @@ func (m *Module) handleKnowledgeCreate(w http.ResponseWriter, r *http.Request) {
 		Project   string         `json:"project,omitempty"`
 		IDs       []string       `json:"ids,omitempty"`
 	}
-	if !decode(w, r, &req) {
+	if !decodeProjectRequest(w, r, &req) {
 		return
 	}
 	// 创建仅调用一次，超时可能已落笔。由同一操作标识核对原目录，不在服务端重试。
@@ -232,6 +250,13 @@ func (m *Module) handleKnowledgeCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, errors.New("请先核对当前主笔记"))
 		return
 	}
+	// 身份与主树摘要仅由项目校验。不得把宿主身份、项目版本或本机确认字段发给笔记。
+	scope := binding.windowScope(project, owner)
+	if req.Scope != "" && req.Scope != scope {
+		writeErr(w, http.StatusConflict, errors.New("主笔记或当前身份已变化，请重新核对目录"))
+		return
+	}
+	req.Scope = ""
 	// 调用方只允许提交选择。服务端重新构造项目身份和有序引用，防止绕过版本核对直接代填协议字段。
 	if req.Project != "" || req.IDs != nil || req.Kind == "adr_tasks" || (len(req.Picks) > 0 && req.Kind != "adr") {
 		writeErr(w, 400, errors.New("模板与关联任务不匹配"))
@@ -252,8 +277,9 @@ func (m *Module) handleKnowledgeCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, errors.New("模板请求无效"))
 		return
 	}
-	if ctx.Err() != nil || owner != m.requestIdentity(r) {
-		writeErr(w, 409, errors.New("当前身份已变化，请重新核对目录"))
+	// 选任务与构造命令不持有跨模块事务，调用前必须复读主树，不能把请求送往已经解绑的旧目录。
+	if current, readErr := m.st.readNoteBinding(ctx, project); readErr != nil || current != binding || ctx.Err() != nil || owner != m.windowReader(r) {
+		writeErr(w, 409, errors.New("项目或身份已变化，请重新核对目录"))
 		return
 	}
 	res, err := m.Broker.CallLocal(ctx, broker.BuiltinCaller(m.ID()), capKnowledgeCreate, json.RawMessage(raw))
@@ -262,7 +288,7 @@ func (m *Module) handleKnowledgeCreate(w http.ResponseWriter, r *http.Request) {
 		ID     string `json:"id"`
 		Parent string `json:"parent_id"`
 	}
-	if err != nil || !ok || json.Unmarshal(data, &receipt) != nil || receipt.ID == "" || receipt.ID == root || receipt.Parent != root {
+	if err != nil || !ok || !decodeProjectMessage(data, &receipt) || receipt.ID == "" || receipt.ID != strings.TrimSpace(receipt.ID) || strings.ContainsRune(receipt.ID, 0) || len(receipt.ID) > 256 || receipt.ID == root || receipt.Parent != root {
 		writeErr(w, 409, errors.New("模板创建未确认，请检查笔记权限、目录版本和已有页面"))
 		return
 	}
@@ -278,9 +304,9 @@ func (m *Module) handleKnowledgeCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if ctx.Err() != nil || owner != m.requestIdentity(r) {
+	if ctx.Err() != nil || owner != m.windowReader(r) {
 		writeErr(w, 409, errors.New("访问范围已变化，请先核对原目录"))
 		return
 	}
-	writeJSON(w, 200, receipt)
+	writeJSON(w, 200, map[string]string{"id": receipt.ID, "parent_id": receipt.Parent, "scope": scope, "operation": req.Operation})
 }

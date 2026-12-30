@@ -29,7 +29,7 @@ func (m *Module) knowledgeHeaders(ctx context.Context, ids []string) (map[string
 	var reply struct {
 		Headers []ProjectNoteNode `json:"headers"`
 	}
-	if err != nil || readCtx.Err() != nil || !ok || json.Unmarshal(data, &reply) != nil || reply.Headers == nil || len(reply.Headers) > len(ids) {
+	if err != nil || readCtx.Err() != nil || !ok || !decodeProjectMessage(data, &reply) || reply.Headers == nil || len(reply.Headers) > len(ids) {
 		return nil, false
 	}
 	allowed := make(map[string]bool, len(ids))

@@ -38,9 +38,10 @@ type reportScriptWindow struct {
 
 // reportPreview 是用户可手动保存到笔记或直接下载的 Markdown。没有任何发布、编辑任务或自动运行权限。
 type reportPreview struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
-	Root  string `json:"root"`
+	TreeScope string `json:"tree_scope"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	Root      string `json:"root"`
 	// 仅供本次保存前核对。正文相同不能证明任务和版本来源相同，摘要不进入 Markdown 或同步载荷。
 	SourceRevision string           `json:"source_revision"`
 	Local          []reportSource   `json:"local,omitempty"`
@@ -251,9 +252,13 @@ func (s *Store) projectReport(ctx context.Context, id string, req reportRequest)
 // handleProjectReport 接收 w（响应）和 r（用户选择的报告区间），无返回值。预览不缓存，失败只提示重新核对可见范围。
 func (m *Module) handleProjectReport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	owner := m.requestIdentity(r)
+	owner := m.windowReader(r)
 	var req reportRequest
-	if !decode(w, r, &req) {
+	if !decodeProjectRequest(w, r, &req) {
+		return
+	}
+	if owner == "" || owner != m.windowReader(r) {
+		writeErr(w, http.StatusConflict, errors.New("请重新核对报告访问身份"))
 		return
 	}
 	id := chi.URLParam(r, "id")
@@ -278,9 +283,12 @@ func (m *Module) handleProjectReport(w http.ResponseWriter, r *http.Request) {
 	// 发布与故障核对区会在正文事务之外读取本机记录和账号状态。单次复读不能占用外部能力需要的连接。
 	// 项目已回收、主树或账号已经改绑时整份丢弃，不能把新证据和旧项目正文一同展示。
 	current, err := m.st.readNoteBinding(ctx, id)
-	if err != nil || current.root != out.Root || !current.version.Equal(out.projectVersion) || owner != m.requestIdentity(r) || ctx.Err() != nil {
+	if err != nil || current.root != out.Root || !current.version.Equal(out.projectVersion) || owner != m.windowReader(r) || ctx.Err() != nil {
 		writeErr(w, 409, errors.New("报告范围已变化，请重新生成"))
 		return
 	}
+	// 同一正文可能来自不同账号或恢复代次。只向窗口返回可复核的摘要，保存时需再向目录所有者请求授权。
+	out.TreeScope = current.windowScope(id, owner)
+	out.SourceRevision = projectWindowScope("report-source/v2", id, owner, out.SourceRevision)
 	writeJSON(w, 200, out)
 }

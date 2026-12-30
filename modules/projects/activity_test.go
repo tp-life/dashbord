@@ -70,6 +70,15 @@ func TestNoteActivityBoundary(t *testing.T) {
 		}
 	}
 	req.Cursor = page.After[0]
+	// 换身份后即使新用户可见同一页，也必须从头读取。还原身份后可继续读取原锚点以后的内容。
+	items = []activityItem{b}
+	owner = "second"
+	reject()
+	owner = "first"
+	if response := aiPost(t, m, path, req); response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	items = []activityItem{a, b}
 	reject()
 	req.Cursor = ""
 	for _, bad := range [][]activityItem{{b, a}, {a, a}, {a, {ID: "outside", At: &from}}, {{ID: "a", At: &to}}} {
@@ -183,4 +192,39 @@ func TestActivityCursor(t *testing.T) {
 			t.Fatal("复用了无效的检索位置")
 		}
 	}
+}
+
+// TestActivitySharedRoot 接收 t（*testing.T），无返回值。主树和共享引用只在当前检索范围内去重，解绑不得删除他项的单页授权。
+func TestActivitySharedRoot(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	a, err := st.CreateProject(Project{Name: "主树所属"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.CreateProject(Project{Name: "共享引用"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "shared"
+	if _, err = st.UpdateProjectMeta(a.ID, ProjectMeta{NoteID: &root}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.changeKnowledge(t.Context(), b.ID, knowledgeCommand{Expected: b.UpdatedAt, Add: root}); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	// check 接收范围和预期的主树、单页标识（string），没有返回值。每轮独立读取，避免复用上一轮合并结果。
+	check := func(scope, tree, page string) {
+		t.Helper()
+		got, err := st.noteScope(t.Context(), b.ID, activityRequest{Scope: scope, Source: "note"})
+		if err != nil || strings.Join(got.Roots, ",") != tree || strings.Join(got.Pages, ",") != page {
+			t.Fatal(scope, got, err)
+		}
+	}
+	check("all", root, "")
+	check("project", "", root)
+	empty := ""
+	if _, err = st.UpdateProjectMeta(a.ID, ProjectMeta{NoteID: &empty}); err != nil {
+		t.Fatal(err)
+	}
+	check("all", "", root)
 }

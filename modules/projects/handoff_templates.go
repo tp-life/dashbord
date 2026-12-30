@@ -3,10 +3,7 @@ package projects
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -119,9 +116,7 @@ func (s *Store) changeBriefTemplate(ctx context.Context, id string, cmd briefTem
 // templateScope 接收项目和使用者标识（string），返回当前进程内的模板编辑范围，无外部错误。
 // 项目版本单独保护并发编辑。身份摘要不随模板刷新改变，便于同一用户保留手稿，切换身份后则须重新打开。
 func templateScope(project, owner string) string {
-	mac := hmac.New(sha256.New, assistantSessionKey)
-	_ = json.NewEncoder(mac).Encode([]string{"brief-templates/v1", project, owner})
-	return hex.EncodeToString(mac.Sum(nil))
+	return projectWindowScope("brief-templates/v1", project, owner, "")
 }
 
 // handleBriefTemplates 接收 w（HTTP 响应）与 r（项目范围及可选编辑命令），无返回值。保存失败不会伪报成功。
@@ -138,7 +133,7 @@ func (m *Module) handleBriefTemplates(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		var cmd briefTemplateCommand
 		r.Body = http.MaxBytesReader(w, r.Body, 48<<10)
-		if !decodeAIRequest(w, r, &cmd) {
+		if !decodeProjectRequest(w, r, &cmd) {
 			return
 		}
 		// 模板可以在关闭模型时维护，但请求体到达期间切换了登录身份就不能代原用户提交便携说明。

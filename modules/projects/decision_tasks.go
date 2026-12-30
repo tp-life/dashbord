@@ -74,7 +74,7 @@ func (s *Store) decisionTasks(ctx context.Context, scope decisionScope) ([]decis
 func (m *Module) readDecisionTasks(ctx context.Context, caller broker.Caller, arg any) (any, error) {
 	raw, ok := arg.(json.RawMessage)
 	var scope decisionScope
-	if !caller.Internal || caller.Kind != module.KindBuiltin || caller.ID != "notes" || !ok || len(raw) > 4096 || json.Unmarshal(raw, &scope) != nil {
+	if !caller.Internal || caller.Kind != module.KindBuiltin || caller.ID != "notes" || !ok || len(raw) > 4096 || !decodeProjectMessage(raw, &scope) {
 		return nil, broker.ErrCapabilityDenied
 	}
 	rows, err := m.st.decisionTasks(ctx, scope)

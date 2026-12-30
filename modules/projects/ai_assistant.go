@@ -4,7 +4,6 @@ package projects
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -27,13 +26,10 @@ type assistantSession struct {
 	Revision string `json:"revision"`
 }
 
-// 随进程更换密钥，避免暴露身份和未选择任务的版本，也让重启前的窗口重新读取候选。
-var assistantSessionKey = []byte(rand.Text())
-
 // session 接收 policy（项目规则与版本）和 taskVersion（任务更新时间，项目会话为零值），返回窗口范围。
 // 仅编码标识、整数和格式化时间，不含可失败的自定义编码器。身份和停止代次来自同一请求开始时的许可。
 func (a assistantAccess) session(policy aiPolicySnapshot, taskVersion time.Time) assistantSession {
-	mac := hmac.New(sha256.New, assistantSessionKey)
+	mac := hmac.New(sha256.New, projectWindowKey)
 	_ = json.NewEncoder(mac).Encode([]any{a.owner, a.generation, a.project, a.task, policy.Policy, policy.Updated.UTC().Format(time.RFC3339Nano), taskVersion.UTC().Format(time.RFC3339Nano)})
 	return assistantSession{Project: a.project, Task: a.task, Revision: fmt.Sprintf("%x", mac.Sum(nil))}
 }

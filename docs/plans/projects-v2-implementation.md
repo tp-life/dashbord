@@ -185,10 +185,10 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 
 ### 资料、报告与风险的来源核对
 
-1. 阶段末执行[目录与决策](../../modules/projects/knowledge_headers_test.go)、[资料范围](../../modules/projects/activity_test.go)和[时间线分页](../../modules/projects/web/tests/activityTimeline.test.mjs)。创建途中修改任务时不重复提交。读取期间同页重绑、身份切换、时间越界和游标不前进时不交付旧内容。
-2. 执行[周期报告](../../modules/projects/reports_test.go)和[周报贡献](../../modules/projects/weekly_test.go)。同名任务交换编号，核对正文不变但来源版本变化。检查估算点数及计划分钟均不计实际耗时。另用关闭 AI 的工作台核对下载、保存和再次打开。
-3. 执行[风险汇总](../../modules/projects/risk_ci_test.go)与[本机提醒](../../modules/projects/web/tests/projectRisks.test.mjs)。读取缓存时改绑分支，确认不以空结果解除提醒。晚到的旧窗口不能清除另一窗口刚设置的 Git 或部署延后。
-4. 执行[资料同步与恢复](../../modules/projects/knowledge_test.go)，对照单项和全量导出，恢复前登记的请求应被取消且旧代次不得再签发确认。另行核对整机恢复的笔记正文、已采纳决定与项目引用。
+1. 阶段末执行[目录与决策](../../modules/projects/knowledge_headers_test.go)、[目录与共享页回执](../../modules/projects/web/tests/knowledgePage.test.mjs)、[资料范围](../../modules/projects/activity_test.go)和[时间线分页](../../modules/projects/web/tests/activityTimeline.test.mjs)。解绑后重新选择同一主树，旧窗口提交应在调用笔记前被拒绝。跨项目解除主树后应保留其他项目的单页引用。创建途中修改任务时不重复提交。读取期间同页重绑、身份切换、时间越界和游标不前进时不交付旧内容。
+2. 执行[周期报告](../../modules/projects/reports_test.go)和[周报贡献](../../modules/projects/weekly_test.go)。同名任务交换编号或切换身份，核对正文不变但来源版本变化。检查估算点数及计划分钟均不计实际耗时。另用关闭 AI 的工作台核对下载、保存和再次打开。
+3. 执行[风险汇总](../../modules/projects/risk_ci_test.go)与[本机提醒](../../modules/projects/web/tests/projectRisks.test.mjs)。读取缓存时改绑分支，确认不以空结果解除提醒。晚到的旧窗口不能清除另一窗口刚设置的 Git 或部署延后。同一证据续期后分别用新旧窗口恢复，只有看到新期限的窗口可解除。
+4. 执行[资料同步与恢复](../../modules/projects/knowledge_test.go)，对照单项和全量导出，恢复前登记的请求应被取消且旧代次不得再签发确认。资料和报告的窗口摘要应随本机恢复代次切换。另行核对整机恢复的笔记正文、已采纳决定与项目引用。
 
 ### 任务会话与手工交接
 

@@ -47,7 +47,7 @@ function SourceRequest({ request, receive }: { request: Request; receive: (value
     const path = source === 'script' ? '/activity/scripts' : '/activity/query'
     void api<Page>('/api/projects-hub/' + encodeURIComponent(project) + path, {
       method: 'POST', cache: 'no-store', signal: controller.signal, body: JSON.stringify({ source, scope, query, cursor, from, to, merged }),
-    }).then(result => { if (live) receive(checkedActivityPage(result, source, project, scope, cursor)) }).catch(() => { if (live) receive(null) })
+    }).then(result => { if (live) receive(checkedActivityPage(result, source, project, scope, cursor, { from, to })) }).catch(() => { if (live) receive(null) })
       .finally(() => window.clearTimeout(timeout))
     return () => { live = false; window.clearTimeout(timeout); controller.abort() }
   }, [project, source, scope, query, cursor, from, to, merged, receive])

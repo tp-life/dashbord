@@ -149,6 +149,8 @@ export interface ProjectNoteNode {
 }
 
 export interface ProjectNoteTree {
+  project_id: string
+  scope: string
   status: 'unlinked' | 'missing' | 'linked' | 'denied' | 'unavailable'
   note_id: string
   root: ProjectNoteNode | null

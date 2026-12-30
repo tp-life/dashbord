@@ -140,8 +140,10 @@ function useReminders(scope: string | null, items: Risk[], complete: (record: Re
   }, [records, items, complete, now, save, readAt, key, temporary])
   /** 接收 risk（本次证据）和 defer（延后或恢复），无返回值。操作前读取其他页面最新记录，减少覆盖并行修改。 */
   function change(risk: Risk, defer: boolean) {
+    const seen = records.find(record => record.key === risk.key)
+    if (!defer && !seen) return
     if (temporary) {
-      setRecords(previous => setReminder(previous, risk, Date.now(), defer))
+      setRecords(previous => setReminder(previous, risk, Date.now(), defer, undefined, seen))
       return
     }
     const current = lifetime.current
@@ -155,10 +157,10 @@ function useReminders(scope: string | null, items: Risk[], complete: (record: Re
         latest = readReminders(localStorage.getItem(key), Date.now())
       } catch {
         setTemporary(true)
-        setRecords(previous => setReminder(previous, risk, clicked, defer))
+        setRecords(previous => setReminder(previous, risk, clicked, defer, undefined, seen))
         return
       }
-      const updated = setReminder(latest, risk, clicked, defer, readAt[risk.source])
+      const updated = setReminder(latest, risk, clicked, defer, readAt[risk.source], seen)
       if (updated === latest) {
         setRecords(latest)
         superseded = true

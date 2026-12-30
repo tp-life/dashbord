@@ -2,6 +2,7 @@
 package projects
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,9 @@ func TestKnowledgeOfflineMerge(t *testing.T) {
 		t.Fatal(result, err)
 	}
 	// 同一设备恢复前登记一次授权、一次未完成请求和一条本机回执。它们均不应进入单项或整机导出。
+	reader := NewWithStore(right)
+	req := httptest.NewRequest("GET", "/", nil)
+	before := reader.windowReader(req)
 	generation := right.aiRuns.generation(project.ID)
 	active, release := right.aiRuns.register(ctx, project.ID)
 	defer release()
@@ -106,6 +110,9 @@ func TestKnowledgeOfflineMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 恢复已提交时即使项目标识没有变化，旧代次也失效。再次预览必须使用恢复后的资料重新签发。
+	if after := reader.windowReader(req); before == "" || after == "" || after == before {
+		t.Fatal("恢复后仍接受旧资料和报告窗口")
+	}
 	if active.Err() == nil || right.aiRuns.generation(project.ID) == generation ||
 		approvals.issue(&right.aiRuns, project.ID, generation, [32]byte{1}, [32]byte{2}, time.Now()) != "" {
 		t.Fatal("恢复后仍可沿用本机授权")

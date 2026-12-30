@@ -26,7 +26,11 @@ func (m *Module) handleNoteTree(w http.ResponseWriter, r *http.Request) {
 	// 失败响应也禁止复用，避免按旧绑定恢复标题。
 	w.Header().Set("Cache-Control", "private, no-store")
 	project := chi.URLParam(r, "id")
-	owner := m.requestIdentity(r)
+	owner := m.windowReader(r)
+	if owner == "" {
+		writeErr(w, http.StatusForbidden, errors.New("无法确认当前资料访问身份"))
+		return
+	}
 	binding, err := m.st.readNoteBinding(r.Context(), project)
 	if err != nil {
 		storeErr(w, err)
@@ -38,7 +42,7 @@ func (m *Module) handleNoteTree(w http.ResponseWriter, r *http.Request) {
 	if id != "" {
 		view, err = m.lookupNote(r.Context(), noteLookup{ID: id, Tree: true})
 		// 笔记授权与项目绑定分属两个所有者，查询期间不得持有项目事务。旧根的目录和状态都不能投给新关联。
-		if current, readErr := m.st.readNoteBinding(r.Context(), project); readErr != nil || current != binding || owner != m.requestIdentity(r) {
+		if current, readErr := m.st.readNoteBinding(r.Context(), project); readErr != nil || current != binding {
 			writeErr(w, http.StatusConflict, errors.New("项目主笔记已变化，请重新读取"))
 			return
 		}
@@ -53,11 +57,15 @@ func (m *Module) handleNoteTree(w http.ResponseWriter, r *http.Request) {
 			status = "unavailable"
 		}
 	}
+	if r.Context().Err() != nil || m.windowReader(r) != owner {
+		writeErr(w, http.StatusConflict, errors.New("访问身份已变化，请重新核对主笔记"))
+		return
+	}
 	if view.Children == nil {
 		view.Children = []ProjectNoteNode{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": status, "note_id": id, "root": view.Root, "children": view.Children,
+		"status": status, "note_id": id, "project_id": project, "scope": binding.windowScope(project, owner), "root": view.Root, "children": view.Children,
 	})
 }
 
