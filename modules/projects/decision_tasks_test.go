@@ -20,7 +20,12 @@ func TestDecisionTaskScope(t *testing.T) {
 	// 创建两个关联同一主目录的项目，验证授权不能只凭主目录推断任务归属。各次写入由项目仓储独立提交。
 	var rows []*Task
 	for _, name := range []string{"架构", "交付"} {
-		p, err := st.CreateProject(Project{Name: name, NoteID: parent})
+		p, err := st.CreateProject(Project{Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 关联目录是项目元数据，建立部署配置不会自动绑定。通过正式保存路径授权，避免误把空引用当作有效目录。
+		p, err = st.UpdateProjectMeta(p.ID, ProjectMeta{NoteID: &parent})
 		if err != nil {
 			t.Fatal(err)
 		}

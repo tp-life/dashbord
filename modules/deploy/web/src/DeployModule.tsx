@@ -217,6 +217,8 @@ export function useDeployController(
     }
   }, [notify, refreshAll])
 
+  /** 无参数，返回 Promise<void>。按任务号识别本次观察到的结束事件，查询失败保留原有现场，避免误报。
+   * 未核实可能已有远端修改，只提示用户核对，不自动重新提交。 */
   const refreshDeployTasks = useCallback(async () => {
     try {
       const list = await api<DeployTask[]>('/api/deploy-tasks')
@@ -227,6 +229,7 @@ export function useDeployController(
         if (prevRunning.has(t.id) && t.status !== 'running') {
           anyJustCompleted = true
           if (t.status === 'success') notify(`发布完成：${t.title}`)
+          else if (t.status === 'unverified') notify('发布结果待核实，请用原任务号核对回执 · ' + t.id, true)
           else if (t.status === 'error') notify(`发布失败：${t.title} (${t.error || '请查看日志'})`, true)
         }
       }

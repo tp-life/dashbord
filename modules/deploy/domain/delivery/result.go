@@ -40,3 +40,18 @@ func Failure(prior, restored string, uncertain bool) (string, *Runtime) {
 	}
 	return "failed", nil
 }
+
+// ExecutionStatus 接收 status（发布流水状态）、recorded（是否收到当前实例的流水）、failed（执行器是否返回错误）。
+// 返回任务结论，无异常。流水创建前被拒绝属于明确失败；成功流水之后仍可能无法确认目标机收尾，此时禁止暗示可以重试。
+func ExecutionStatus(status string, recorded, failed bool) string {
+	if !recorded && failed {
+		return "failed"
+	}
+	if recorded && status == "success" && !failed {
+		return "success"
+	}
+	if recorded && status == "failed" && failed {
+		return "failed"
+	}
+	return "unverified"
+}

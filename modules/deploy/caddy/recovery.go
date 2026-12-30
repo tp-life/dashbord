@@ -19,6 +19,28 @@ import (
 // 固定数量的互斥锁避免按历史主机永久积累。不同主机偶然落在同一组只会排队，不会共享文件。
 var proxyLocks [64]sync.Mutex
 
+// restoredSite 保留原始错误链，同时区分只恢复文件和重新加载成功。没有完成恢复时不产生该标记。
+type restoredSite struct {
+	error
+	reloaded bool
+}
+
+// Unwrap 无参数，返回原始发布错误，无额外异常。调用方仍可识别取消、超时或健康检查错误。
+func (s *restoredSite) Unwrap() error { return s.error }
+
+// RecoveryState 接收 err（代理应用或检查错误），返回已完成的恢复范围，无额外错误。
+// 旧适配器和恢复中断都没有可靠的完成标记，禁止从日志文字推断已恢复。
+func RecoveryState(err error) string {
+	var site *restoredSite
+	if !errors.As(err, &site) {
+		return "unverified"
+	}
+	if site.reloaded {
+		return "reloaded"
+	}
+	return "restored"
+}
+
 // ApplyChecked 接收 ctx（任务上下文）、client（目标）、d（实例）、onLog（脱敏日志）与 check（重载后探活），返回应用或恢复错误。
 // 校验成功后才清理现场。探活失败时先补偿代理，调用方随后恢复代码和服务并再次探活。
 func ApplyChecked(ctx context.Context, client sshkit.Target, d *deploymodel.Deployment, onLog func(string), check func() error) error {
@@ -153,7 +175,7 @@ done
 		} else {
 			logf("[Caddy] 原代理文件已恢复，未重载新配置")
 		}
-		return cause
+		return &restoredSite{error: cause, reloaded: reloaded}
 	}
 	if _, err := client.RunSudo(swap); err != nil {
 		return restore(errors.New("代理文件替换失败"), false)

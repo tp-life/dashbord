@@ -3,6 +3,7 @@ package tasks
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"dashbord/modules/deploy/deploytest"
 	"dashbord/modules/deploy/domain/delivery"
+	deploymodel "dashbord/modules/deploy/model"
 )
 
 // TestDeliveryReceiptSurvivesRestart 接收 t（*testing.T，测试上下文），无返回值。回执丢失、重复授权或历史泄露时报告失败。
@@ -29,6 +31,14 @@ func TestDeliveryReceiptSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.digest = digest
+	plan, err := req.wavePlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.slots, _, err = plan.ReceiptSlots()
+	if err != nil {
+		t.Fatal(err)
+	}
 	candidate := &deployTask{id: req.RequestID, kind: req.Kind, action: req.Action, startedAt: now, status: "running"}
 	if prior, err := first.admit(req, candidate); prior != nil || err != nil {
 		t.Fatalf("首次受理失败 %v %v", prior, err)
@@ -44,6 +54,18 @@ func TestDeliveryReceiptSurvivesRestart(t *testing.T) {
 	if _, err := first.Start(changed); !errors.Is(err, delivery.ErrRequestConflict) {
 		t.Fatalf("顺序变化仍被接受 %v", err)
 	}
+	// 整批成功必须由每一项的启动和成功记录共同证明，不能仅凭主任务发出的成功通知。
+	if err = st.FinishDelivery(req.RequestID, digest, "success", now); !errors.Is(err, delivery.ErrRequestConflict) {
+		t.Fatal("整批成功缺少单项证据", err)
+	}
+	for _, slot := range req.slots {
+		for _, state := range []string{"started", "success"} {
+			slot.State = state
+			if err = st.AdvanceDeliverySlot(req.RequestID, digest, slot); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	candidate.finish("success", "包含本机运行信息的完成说明", "")
 	if first.ClearFinished() != 1 {
 		t.Fatal("完成现场未清除")
@@ -52,7 +74,7 @@ func TestDeliveryReceiptSurvivesRestart(t *testing.T) {
 	newer := delivery.TargetVersions{"a": now.Add(time.Minute), "b": now}
 	snap, err := restarted.StartAuthorized(t.Context(), req, newer)
 	if err != nil || snap == nil || !snap.ReceiptOnly || !snap.Replayed || snap.Status != "success" || snap.FinishedAt == nil ||
-		snap.Summary == candidate.summary || len(snap.Logs) != 0 || len(snap.DeploymentIDs) != 0 {
+		!reflect.DeepEqual(snap.BatchProgress, [][]string{{"success"}, {"success"}}) || snap.Summary == candidate.summary || len(snap.Logs) != 0 || len(snap.DeploymentIDs) != 0 {
 		t.Fatalf("重启后未取得最小终态回执 %v %v", snap, err)
 	}
 	if err = st.FinishDelivery(req.RequestID, digest, "error", now); !errors.Is(err, delivery.ErrRequestConflict) {
@@ -60,5 +82,65 @@ func TestDeliveryReceiptSurvivesRestart(t *testing.T) {
 	}
 	if snap, err = first.Get(req.RequestID, true); err != nil || snap == nil || snap.Status != "success" {
 		t.Fatalf("按原号读取回执失败 %v %v", snap, err)
+	}
+}
+
+// TestExecutionStatus 接收 t（测试上下文），无返回值。发布与回滚不得凭空流水、异实例或缺失目标机收尾确认成功。
+func TestExecutionStatus(t *testing.T) {
+	fault := errors.New("未收到应答")
+	for _, sample := range []struct {
+		release *deploymodel.Release
+		err     error
+		want    string
+	}{
+		{nil, nil, "unverified"},
+		{nil, fault, "failed"},
+		{&deploymodel.Release{DeploymentID: "other", Status: "success"}, nil, "unverified"},
+		{&deploymodel.Release{DeploymentID: "d", Status: "success"}, nil, "success"},
+		{&deploymodel.Release{DeploymentID: "d", Status: "success"}, fault, "unverified"},
+		{&deploymodel.Release{DeploymentID: "d", Status: "failed"}, fault, "failed"},
+		{&deploymodel.Release{DeploymentID: "d", Status: "unverified"}, fault, "unverified"},
+	} {
+		if got := executionStatus("d", sample.release, sample.err); got != sample.want {
+			t.Fatalf("发布结论 %s，预期 %s", got, sample.want)
+		}
+	}
+}
+
+// TestSingleUnverifiedReceipt 接收 t（测试上下文），无返回值。模拟执行已结束但目标机收尾失联。
+// 保留结束时间与原号防重，不能在广播前或重启后把它误认为仍在执行、已失败或已成功。
+func TestSingleUnverifiedReceipt(t *testing.T) {
+	st := deploytest.Open(t)
+	m := NewDeployManager(st, nil)
+	for _, action := range []string{"deploy", "rollback", "config_sync"} {
+		req := DeployTaskRequest{Kind: "single", RequestID: uuid.NewString(), DeploymentID: "d", Action: action}
+		if action == "rollback" {
+			req.Mode, req.Action = "rollback", ""
+		}
+		var err error
+		req.digest, err = req.inputDigest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := &deployTask{id: req.RequestID, kind: "single", action: action, startedAt: time.Now(), status: "running"}
+		if prior, err := m.admit(req, job); err != nil || prior != nil {
+			t.Fatal(prior, err)
+		}
+		// 模拟先提交终态、尚未更新内存的窗口。数据库写入使用仓储条件更新，不持有任务锁。
+		if err = st.FinishDelivery(job.id, req.digest, "unverified", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := m.Receipt(job.id)
+		if err != nil || snap == nil || snap.Status != "unverified" || snap.FinishedAt == nil || len(snap.BatchProgress) != 0 {
+			t.Fatal(snap, err)
+		}
+		restarted := NewDeployManager(st, nil)
+		got, err := restarted.Start(req)
+		if err != nil || got == nil || !got.Replayed || !got.ReceiptOnly || got.Status != "unverified" || got.FinishedAt == nil || len(restarted.List(false)) != 0 {
+			t.Fatal("失联后恢复了执行权", got, err)
+		}
+		if err = st.FinishDelivery(job.id, req.digest, "success", time.Now()); !errors.Is(err, delivery.ErrRequestConflict) {
+			t.Fatal("后到请求覆盖已关闭回执", err)
+		}
 	}
 }

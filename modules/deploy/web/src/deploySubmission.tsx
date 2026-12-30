@@ -1,5 +1,6 @@
 /** 部署模块的单次确认与只读跟踪。页面只在用户确认时提交一次，断线、重连或重查都不会重新发布。 */
-import { matchesRun, matchesWindow } from './deliveryImpact'
+import { restoreBatchStates } from './receiptSteps'
+import { matchesRun, matchesWaves, matchesWindow } from './deliveryImpact'
 import { DeliveryReview, type ReviewPlan, type ReviewLevel } from './components/DeliveryReview'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, wsUrl, type DeployTask, type DeployInstanceState, type DeployLogEntry } from './runtime'
@@ -37,6 +38,8 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
   const current = useRef('')
   const mounted = useRef(false)
   const sending = useRef(false)
+  // 原确认页关闭或切换项目后销毁位置映射。只保留任务号和实例标识，不持有确认值、参数或主机配置。
+  const confirmedBatch = useRef<{ id: string; groups: string[][] } | undefined>(undefined)
   // 预览阶段不占用交付回执。双击、快速切换实例和迟到的响应都不能替换当前待确认的计划。
   const [startAt, setStartAt] = useState('')
   const [level, setLevel] = useState<ReviewLevel>('L2')
@@ -64,6 +67,7 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
     callbacks.current = observers
     if (previous.current === scope) return
     previous.current = scope
+    confirmedBatch.current = undefined
     sending.current = false
     setStartAt('')
     setLevel('L2')
@@ -96,6 +100,7 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
   /** 接收 id（string，已知任务号），无返回值。只订阅既有任务，不会替换当前待核对的请求，无异常。 */
   function follow(id: string) {
     if (current.current || !id) return
+    confirmedBatch.current = undefined
     current.current = id
     setRequestId(id)
     setActiveTaskId(id)
@@ -114,8 +119,20 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
   /** 接收 task（DeployTask，快照或终态），无返回值。状态未知时只允许核对，已结束的任务仅回调一次。 */
   function apply(task: DeployTask) {
     if (!mounted.current || task.id !== current.current) return
-    if (task.logs) setLogs(task.logs)
-    if (task.instance_status) setStatusMap(task.instance_status)
+    if (task.receipt_only) {
+      // 服务已重启时，只有原确认页持有批次与实例的对应关系。禁止复用断线前的运行中快照或按新列表猜测。
+      const binding = confirmedBatch.current
+      setStatusMap({})
+      try {
+        if (binding && binding.id === task.id) setStatusMap(restoreBatchStates(binding.groups, task))
+      } catch {
+        pause(task.id)
+        return
+      }
+    } else {
+      if (task.logs) setLogs(task.logs)
+      if (task.instance_status) setStatusMap(task.instance_status)
+    }
     if (task.status === 'running' && !task.receipt_only) {
       setResultState('running')
       setPending('')
@@ -128,6 +145,7 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
       return
     }
     current.current = ''
+    confirmedBatch.current = undefined
     setActiveTaskId('')
     setPending('')
     setRunning(false)
@@ -175,6 +193,7 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
       })
       if (!mounted.current || current.current !== id) return
       if ((level !== 'L3' && plan.request_id !== id) || !plan.confirmation || plan.level !== level || !plan.targets?.length || !Array.isArray(plan.findings) || plan.targets.some(target => !Array.isArray(target.findings)) || (body.kind === 'batch' && !plan.waves)) throw new Error('未收到完整的发布预览')
+      if (!matchesWaves(plan, intent)) throw new Error('批次、首发目标或观察条件与所选策略不一致，请重新预览。')
       if (!matchesWindow(plan, intent)) throw new Error('未收到匹配的定时窗口和授权范围，请返回重新预览。')
       if (!matchesRun(plan, intent)) throw new Error('未收到与选包一致的 CI 核对结果，请确认服务端支持指定运行核对。')
       // 首次请求号只标识在途预览。授权、断线核对和撤销均使用服务端派生的稳定任务号。
@@ -196,6 +215,7 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
     sending.current = true
     const { plan, body } = preview
     const id = plan.request_id
+    confirmedBatch.current = plan.waves ? { id, groups: plan.waves.batches.map(group => [...group]) } : undefined
     setPreview(undefined)
     setLogs([])
     setStatusMap({})
@@ -219,6 +239,7 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
         return
       }
       current.current = ''
+      confirmedBatch.current = undefined
       setRequestId('')
       setRunning(false)
       setResultState('error')

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"dashbord/modules/deploy/domain/delivery"
 	"dashbord/modules/hostkit/model"
 )
 
@@ -373,15 +374,17 @@ func sanitizeIdentifier(s string) string {
 
 // Release 单次发布、回滚或配置生效的执行记录。
 type Release struct {
-	ID           string     `json:"id"`
-	DeploymentID string     `json:"deployment_id"`
-	ArtifactID   string     `json:"artifact_id"`
-	Version      string     `json:"version"`
-	Action       string     `json:"action"`
-	Status       string     `json:"status"`
-	LogOutput    string     `json:"log_output"`
-	StartedAt    time.Time  `json:"started_at"`
-	FinishedAt   *time.Time `json:"finished_at"`
+	// 本机执行证据不随实例配置同步。旧记录不从日志反推恢复结果。
+	Recovery     *delivery.RecoveryReport `json:"recovery,omitempty"`
+	ID           string                   `json:"id"`
+	DeploymentID string                   `json:"deployment_id"`
+	ArtifactID   string                   `json:"artifact_id"`
+	Version      string                   `json:"version"`
+	Action       string                   `json:"action"`
+	Status       string                   `json:"status"`
+	LogOutput    string                   `json:"log_output"`
+	StartedAt    time.Time                `json:"started_at"`
+	FinishedAt   *time.Time               `json:"finished_at"`
 }
 
 // InitScript 部署模块管理的主机初始化脚本。

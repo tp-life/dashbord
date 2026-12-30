@@ -31,6 +31,39 @@ export function matchesWindow(plan: ReviewPlan, body: Record<string, unknown>): 
     Date.parse(plan.expires_at) <= from
 }
 
+/** 接收 plan（服务端预览）和 body（本次请求），返回批次是否逐位匹配，非法输入直接返回 false。
+ * 允许把指定的金丝雀单独提前，其他实例仍须按原序分组。即使目标集合未变，也不能悄悄扩大首批或取消观察。 */
+export function matchesWaves(plan: ReviewPlan, body: Record<string, unknown>): boolean {
+  if (body.kind !== 'batch') return !plan.waves
+  const waves = plan.waves
+  const ids = body.deployment_ids
+  const policy = body.rollout as Record<string, unknown> | undefined
+  const strategy = body.strategy ?? 'rolling'
+  if (!waves || !Array.isArray(waves.batches) || !Array.isArray(ids) || !ids.length ||
+      !ids.every(id => typeof id === 'string' && id.length > 0) || new Set(ids).size !== ids.length ||
+      typeof strategy !== 'string' || !['serial', 'rolling', 'parallel', 'canary'].includes(strategy)) return false
+  const specified = policy?.max_unavailable ?? 0
+  const limit = specified === 0 ? (strategy === 'parallel' ? 4 : 1) : specified
+  const seconds = policy?.observe_seconds ?? 0
+  const canary = strategy === 'canary'
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 4 || (strategy === 'serial' && limit !== 1) ||
+      typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < (canary ? 5 : 0) || seconds > 600 ||
+      waves.observe_seconds !== seconds || waves.limit !== Math.min(ids.length, limit) || waves.failure_threshold !== 1) return false
+  const first = policy?.canary_id
+  const lead = waves.batches[0]
+  if (canary && (ids.length < 2 || !ids.includes(first) || !Array.isArray(lead) || lead.length !== 1 || lead[0] !== first)) return false
+  if (!canary && first) return false
+  const rest = canary ? ids.filter(id => id !== first) : ids
+  const offset = canary ? 1 : 0
+  if (waves.batches.length !== offset + Math.ceil(rest.length / limit)) return false
+  for (let i = 0; i < rest.length; i += limit) {
+    const group = waves.batches[offset + i / limit]
+    if (!Array.isArray(group) || group.length !== Math.min(limit, rest.length - i) ||
+        group.some((id, index) => id !== rest[i + index])) return false
+  }
+  return true
+}
+
 /** 接收 plan（服务端预览）和 body（原始提交快照），返回按主机标识去重的影响数、风险分布和范围错误。
  * 分批执行允许调整先后顺序，不能多发、漏发或重复执行任何实例。目标缺失或旧端缺少标识时禁止确认，无外部请求。
  */
@@ -39,16 +72,14 @@ export function deliveryImpact(plan: ReviewPlan, body: Record<string, unknown>) 
   const requested = batch && Array.isArray(body.deployment_ids) ? body.deployment_ids : [body.deployment_id]
   const expected = new Set(requested)
   const ids = plan.targets.map(target => target.id)
-  const groups = plan.waves?.batches ?? [ids]
-  const scheduled = groups.flat()
+  const validWaves = matchesWaves(plan, body)
+  const groups = validWaves ? plan.waves?.batches ?? [ids] : []
   const action = body.mode === 'rollback' ? 'rollback' : body.action || 'deploy'
-  const mismatch = !matchesWindow(plan, body) || !matchesRun(plan, body) || !ids.length || !['single', 'batch'].includes(String(body.kind)) ||
+  const mismatch = !validWaves || !matchesWindow(plan, body) || !matchesRun(plan, body) || !ids.length || !['single', 'batch'].includes(String(body.kind)) ||
     batch !== !!plan.waves || action !== plan.action || plan.level !== body.level ||
     (action === 'rollback' && (!plan.target_version || plan.target_version !== body.target_version)) ||
     expected.size !== requested.length || expected.size !== ids.length || new Set(ids).size !== ids.length ||
-    plan.targets.some(row => !row.host_id || !row.id || !expected.has(row.id)) ||
-    groups.some(group => !group.length) || scheduled.length !== ids.length ||
-    new Set(scheduled).size !== ids.length || scheduled.some(id => !expected.has(id))
+    plan.targets.some(row => !row.host_id || !row.id || !expected.has(row.id))
   const counts = { production: 0, staging: 0, other: 0, unknown: 0 }
   for (const target of plan.targets) {
     if (!target.environment || !target.risk) counts.unknown++

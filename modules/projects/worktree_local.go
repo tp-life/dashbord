@@ -100,11 +100,25 @@ func treePortFree(port int) bool {
 	if port < 1024 || port > 65535 {
 		return false
 	}
-	listener, err := net.Listen("tcp", ":"+strconv.Itoa(port))
-	if err != nil {
-		return false
+	// 部分系统允许通配地址与已有的回环监听共存。分别试绑两个地址族的回环和通配地址，避免误报空闲。
+	// 每次只保留一个监听器，防止试探之间互相占用。仅跳过本机缺少的地址族，权限或占用错误一律阻止启动。
+	checked := false
+	for _, address := range []struct{ network, host string }{
+		{"tcp4", "127.0.0.1"}, {"tcp4", "0.0.0.0"}, {"tcp6", "::1"}, {"tcp6", "::"},
+	} {
+		listener, err := net.Listen(address.network, net.JoinHostPort(address.host, strconv.Itoa(port)))
+		if err != nil {
+			if errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL) {
+				continue
+			}
+			return false
+		}
+		if listener.Close() != nil {
+			return false
+		}
+		checked = true
 	}
-	return listener.Close() == nil
+	return checked
 }
 
 const treePortFile = "dashbord-worktree-port"

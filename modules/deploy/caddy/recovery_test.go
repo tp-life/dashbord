@@ -64,7 +64,11 @@ func TestProxyRecoveryAfterCheck(t *testing.T) {
 		if !drift {
 			want += " validate reload cleanup"
 		}
-		if !errors.Is(err, failed) || strings.Join(target.events, " ") != want {
+		state := "reloaded"
+		if drift {
+			state = "unverified"
+		}
+		if RecoveryState(err) != state || !errors.Is(err, failed) || strings.Join(target.events, " ") != want {
 			t.Fatalf("恢复结果错误 %v %v", err, target.events)
 		}
 	}

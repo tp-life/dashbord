@@ -55,6 +55,12 @@ func TestReleaseRuntimeSync(t *testing.T) {
 			t.Fatal(err)
 		}
 		pending.Status, runtime = delivery.Failure(dep.CurrentRelease, "", true)
+		// 非协议正文不得写入终态。拒绝后应仍能在原流水上提交合法结果，且不触发额外出站。
+		pending.Recovery = &delivery.RecoveryReport{Failure: "health", Health: "私有地址"}
+		if _, err := f.st.FinishRelease(*pending, *dep, runtime); err == nil {
+			t.Fatal("未拒绝非协议恢复数据")
+		}
+		pending.Recovery.Health = "failed"
 		if _, err := f.st.FinishRelease(*pending, *dep, runtime); err != nil {
 			t.Fatal(err)
 		}

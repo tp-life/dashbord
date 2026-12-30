@@ -31,7 +31,7 @@ func TestFieldReviewProtectsConfiguration(t *testing.T) {
 	if w.Code != 200 || strings.Contains(w.Body.String(), "private") || json.Unmarshal(w.Body.Bytes(), &preview) != nil || len(preview.Rows) != 3 || preview.Token == "" {
 		t.Fatal("冲突预览不完整或泄露敏感内容", w.Code)
 	}
-	in := reviewInput{Token: preview.Token, Choices: map[string]changes.Choice{
+	in := fieldReviewInput{Token: preview.Token, Choices: map[string]changes.Choice{
 		"name": {Source: "remote"}, "delivery": {Source: "current"}, "scripts": {Source: "remote"},
 	}}
 	if w = taskRequest(t, st, http.MethodPost, path, in); w.Code != 400 {
@@ -97,7 +97,7 @@ func TestMembershipReviewVersion(t *testing.T) {
 	if _, err = s.changeGroup(ctx, groupCommand{Action: "dissolve", ID: id, Expected: catalog.Groups[0].UpdatedAt}); err != nil {
 		t.Fatal(err)
 	}
-	in := reviewInput{Token: v.Token, Choices: map[string]changes.Choice{"membership": {Source: "remote"}}}
+	in := fieldReviewInput{Token: v.Token, Choices: map[string]changes.Choice{"membership": {Source: "remote"}}}
 	if w := taskRequest(t, s, http.MethodPost, path, in); w.Code != 409 {
 		t.Fatal("过期选择被接受", w.Code)
 	}

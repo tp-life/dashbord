@@ -118,6 +118,7 @@ export function DeliveryReview({ plan, body, cancel, confirm }: ReviewProps) {
           {body.strategy === 'canary' && '指定实例金丝雀 · '}
           共 {plan.waves.batches.length} 批，每批最多切换 {plan.waves.limit} 台，观察 {plan.waves.observe_seconds} 秒。
           全批激活并通过所配置的检查后继续，失败或待核实达到 {plan.waves.failure_threshold} 台即停止后续批次。
+          本机回执按下方批次和批内序号展示，请保留任务号和对应顺序。
         </p>
       )}
       {plan.sha256 && <p className="break-all font-mono">SHA-256 {plan.sha256}</p>}
@@ -174,7 +175,7 @@ export function DeliveryReview({ plan, body, cancel, confirm }: ReviewProps) {
           )
         }))}
       </ol>
-      {mismatch && <p role="alert" className="text-tone-error">操作、主机、版本或批次与选择不一致，请返回重新生成。</p>
+      {mismatch && <p role="alert" className="text-tone-error">操作、主机、版本或批次与选择不一致，请返回重新生成。</p>}
       <div className="flex flex-wrap items-center justify-end gap-2 bg-surface py-1 sm:sticky sm:bottom-0">
         {needCheck && (
           <label className="mr-auto flex min-h-11 items-center gap-2 text-tone-warn">

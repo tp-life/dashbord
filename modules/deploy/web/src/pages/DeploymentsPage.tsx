@@ -1,4 +1,5 @@
 /** 部署页面的手工实例动作统一通过本次目标确认后提交。 */
+import { recoveryRows } from '../releaseRecovery'
 import { useInstanceControl } from '../components/InstanceControl'
 /** 部署实例页负责当前目标的操作和历史查询。本机发布回执可独立于实例列表查询。 */
 import type { InspectionView } from '../inspection'
@@ -1910,6 +1911,7 @@ export function DeploymentsPage({
                     {r.status === 'unverified' && (
                       <p className="px-3.5 pb-2 text-xs text-tone-warn">请先核对实际版本、配置和服务状态，避免重复执行。</p>
                     )}
+                    <RecoveryDetails release={r} />
                     {r.artifact_id && <p className="break-all px-3.5 pb-2 font-mono text-xs text-muted">产物 ID　{r.artifact_id}</p>}
                     <pre className="max-h-60 overflow-auto border-t border-hairline-soft ui-code p-3 font-mono text-[12px] text-body">
                       {r.log_output || '(无日志)'}
@@ -1922,5 +1924,25 @@ export function DeploymentsPage({
         </ModalShell>
       )}
     </div>
+  )
+}
+
+/** 接收 release（Release，本机发布流水），返回恢复明细或空节点，无异常。明细仅代表执行当时的结果。 */
+function RecoveryDetails({ release }: { release: Release }) {
+  const rows = recoveryRows(release.recovery)
+  if (!rows.length) return null
+  return (
+    <section className="mx-3.5 mb-3 rounded border border-hairline-soft bg-canvas p-3 text-xs">
+      <h4 className="mb-2 font-medium text-ink">{release.action === 'rollback' ? '手动回滚核对' : '发布失败与恢复记录'}</h4>
+      <dl className="grid gap-1.5 sm:grid-cols-2">
+        {/* 每行接收固定标签和值（字符串），返回独立检查项。未观察的维度不补写成功状态。 */}
+        {rows.map(([label, value]) => (
+          <div key={label} className="flex flex-wrap gap-x-2">
+            <dt className="text-muted">{label}</dt><dd className="text-body">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-2 text-muted">记录仅反映当次检查。数据库、共享数据和钩子产生的外部变更需另行核实。</p>
+    </section>
   )
 }

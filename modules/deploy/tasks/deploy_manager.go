@@ -39,6 +39,8 @@ type DeployInstanceState struct {
 
 // DeployTaskSnapshot 是任务实时状态或已归档的最小回执，归档结果不能取消或重启。
 type DeployTaskSnapshot struct {
+	// 批次位置仅用于原确认号的只读查询，运行订阅仍按实例标识推送现场。
+	BatchProgress  [][]string                     `json:"batch_progress,omitempty"`
 	Replayed       bool                           `json:"replayed,omitempty"`
 	ReceiptOnly    bool                           `json:"receipt_only,omitempty"`
 	ID             string                         `json:"id"`
@@ -78,6 +80,8 @@ type DeployTaskRequest struct {
 	StartAt       *time.Time `json:"start_at,omitempty"`
 	AuthorizeOnce bool       `json:"authorize_once,omitempty"`
 	scheduled     *reviewPermit
+	// 内部位置从已确认的分批计划派生，不能由客户端提供，也不重复参与原始请求摘要。
+	slots []delivery.ReceiptSlot
 	// 确认号只在本机进程消费，不计入历史输入摘要。级别属于用户意图，更改级别必须重新确认。
 	Level               delivery.Level `json:"level,omitempty"`
 	Confirmation        string         `json:"confirmation,omitempty"`
@@ -136,23 +140,27 @@ type deployTask struct {
 	lastStage      string
 }
 
-// trayLocked describes the task for the task tray (events.Task).
+// trayLocked 无参数，返回托盘事件快照，无错误。调用者需持有任务锁，避免混用不同阶段的状态和说明。
 func (t *deployTask) trayLocked() events.Task {
 	link := &events.Link{Module: "deploy", Tab: "deployments", Ref: t.deploymentID}
 	info := events.Task{
 		ID: t.id, Kind: "deploy", Module: "deploy", Title: t.title, Status: t.status, Stage: t.lastStage,
 		Link: link, StartedAt: t.startedAt, FinishedAt: t.finishedAt,
 	}
-	if t.status != "running" {
+	// 总线可能把事件送往外部通知。错误正文只在授权任务详情保留，避免传播命令、主机路径和日志。
+	switch t.status {
+	case "error":
+		info.Message = "交付失败，请查看任务详情和发布历史"
+	case "unverified":
+		info.Message = "交付结果待核实，请先检查目标状态"
+	case "success", "cancelled":
 		info.Message = t.summary
-		if t.errMsg != "" {
-			info.Message = t.errMsg
-		}
 	}
 	return info
 }
 
-// publish sends a task lifecycle event (call without holding t.mu).
+// publish 接收 started（bool，是否首次开始），无返回值。调用时不能持锁，避免总线订阅者回查任务造成死锁。
+// 任务终态使用 error，实例终态才使用 failed。待核实只发任务状态，不将未知结果当成可重试的明确失败。
 func (t *deployTask) publish(started bool) {
 	if t.bus == nil {
 		return
@@ -163,11 +171,11 @@ func (t *deployTask) publish(started bool) {
 	title := t.title
 	projID := t.projectID
 	projName := t.projectName
-	errMsg := t.errMsg
+	errMsg := info.Message
 	taskID := t.id
 	t.mu.Unlock()
 	t.bus.Publish(events.TaskEvent(info, started))
-	if !started && status == "failed" {
+	if !started && status == "error" {
 		t.bus.Publish(events.Event{
 			Type:     "deploy.failed",
 			Source:   "deploy",
@@ -243,6 +251,8 @@ func (t *deployTask) emitLog(depID, instance, stage, msg string) {
 	}
 }
 
+// setInstanceState 接收 depID、status 和 msg（string，实例标识、状态与说明），无返回值。
+// 任务锁只保护内存快照和订阅广播，不跨越回执写入。慢订阅者可重新读取快照。
 func (t *deployTask) setInstanceState(depID, status, msg string) {
 	st := DeployInstanceState{Status: status, Message: msg}
 	t.mu.Lock()
@@ -412,6 +422,7 @@ func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot,
 	// 无参数的后台执行函数不返回结果，错误通过任务终态上报。只有首次占用成功才会启动。
 	go func() {
 		defer cancel()
+		// 接收阶段和经过执行器处理的日志，无返回值。只发送到本机任务现场，不写入核对回执。
 		onLog := func(stage, msg string) {
 			task.emitLog(dep.ID, "", stage, msg)
 		}
@@ -431,10 +442,11 @@ func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot,
 			}
 			task.setInstanceState(dep.ID, "running", "正在核对目标机占用与当前版本")
 		}
+		var release *deploymodel.Release
 		if req.Mode == "rollback" {
-			_, runErr = m.deployer.RollbackChecked(ctx, dep.ID, req.TargetVersion, dep.UpdatedAt, onLog)
+			release, runErr = m.deployer.RollbackChecked(ctx, dep.ID, req.TargetVersion, dep.UpdatedAt, onLog)
 		} else {
-			_, runErr = m.deployer.Deploy(ctx, dep.ID, deployer.DeployOptions{
+			release, runErr = m.deployer.Deploy(ctx, dep.ID, deployer.DeployOptions{
 				ExpectedUpdatedAt: dep.UpdatedAt,
 				ArtifactID:        req.ArtifactID,
 				BuildNow:          req.BuildNow,
@@ -447,6 +459,13 @@ func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot,
 				Notes:             req.Notes,
 				Action:            req.Action,
 			}, onLog)
+		}
+		// 已修改目标后的取消不证明切换被撤销。先判定执行证据，再处理明确失败和人工中止。
+		if executionStatus(dep.ID, release, runErr) == "unverified" {
+			const message = "目标结果待核实，请核对发布历史和目标机回执，勿重复执行"
+			task.setInstanceState(dep.ID, "unverified", message)
+			task.finish("unverified", message, message)
+			return
 		}
 		if runErr != nil {
 			if errors.Is(runErr, context.Canceled) || ctx.Err() == context.Canceled {
@@ -468,6 +487,18 @@ func (m *DeployManager) startSingle(req DeployTaskRequest) (*DeployTaskSnapshot,
 	}()
 
 	return &snap, nil
+}
+
+// executionStatus 接收 id（预期实例标识）、release（本机发布流水）和 err（执行错误），返回任务结论，无额外错误。
+// 单项、批量及回滚遵循同一规则。收到其他实例的记录时禁止将其当作本次操作结果。
+func executionStatus(id string, release *deploymodel.Release, err error) string {
+	if release == nil {
+		return delivery.ExecutionStatus("", false, err != nil)
+	}
+	if release.DeploymentID != id {
+		return "unverified"
+	}
+	return delivery.ExecutionStatus(release.Status, true, err != nil)
 }
 
 // wavePlan 无额外参数，返回由请求中有序目标与策略派生的分批计划或输入错误。
@@ -495,6 +526,12 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 	if err != nil {
 		return nil, err
 	}
+	// 位置和实际执行均使用这一份计划。并发完成的顺序不能改变核对时的批内编号。
+	slots, positions, err := plan.ReceiptSlots()
+	if err != nil {
+		return nil, err
+	}
+	req.slots = slots
 	type targetItem struct {
 		dep   *deploymodel.Deployment
 		host  *deploymodel.Host
@@ -632,7 +669,7 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 				OverrideConfigs: req.OverrideConfigs, FillMissingPaths: req.FillMissingPaths, ReinitPaths: req.ReinitPaths, Action: action, Notes: req.Notes,
 				// 阶段和消息由引擎产生，无返回值。按实例隔离日志以便并行时回查。
 			}, func(stage, msg string) { task.emitLog(id, t.label, stage, msg) })
-			if release != nil && (release.Status == "unverified" || release.Status == "success" && runErr != nil) {
+			if executionStatus(id, release, runErr) == "unverified" {
 				return waveResult{"unverified", "执行结果待核实，停止后续批次"}
 			}
 			if runErr != nil {
@@ -640,9 +677,6 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 					return waveResult{"unverified", "操作中止，尚未核实远端结果"}
 				}
 				return waveResult{"failed", "发布失败，请核对实例日志"}
-			}
-			if release == nil || release.Status != "success" {
-				return waveResult{"unverified", "未收到成功回执"}
 			}
 			if plan.ObserveSeconds > 0 {
 				task.setInstanceState(id, "observing", "正在观察健康状态")
@@ -666,7 +700,11 @@ func (m *DeployManager) startBatch(req DeployTaskRequest) (*DeployTaskSnapshot, 
 				return nil
 			}
 		}
-		status, summary := runWaves(ctx, plan, runOne, task.setInstanceState, recheck)
+		// 接收 id（当前批次的实例标识），返回持久化后的执行结论。只读位置映射由并行成员共享。
+		recorded := func(id string) waveResult {
+			return task.runRecorded(ctx, positions[id], id, runOne)
+		}
+		status, summary := runWaves(ctx, plan, recorded, task.setInstanceState, recheck)
 		if status == "success" {
 			task.finish(status, summary, "")
 		} else {

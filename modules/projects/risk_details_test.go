@@ -85,7 +85,8 @@ func TestCrossProjectRiskEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("unresolved")
-	task.DependencyEdit = &board.DependencyEdit{}
+	// 显式提交空集合才能解除失效依赖，省略列表应被拒绝。
+	task.DependencyEdit = &board.DependencyEdit{IDs: []string{}}
 	if _, err = s.UpdateTask(task.ID, *task); err != nil {
 		t.Fatal(err)
 	}

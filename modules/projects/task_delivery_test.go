@@ -39,17 +39,23 @@ func TestDeliveryRequiresTargetBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = inspectDelivery(t.Context(), project, row, nil, sha); err == nil {
+	// 与正式预览使用同一份项目列定义。传入空布局会回退到旧三列，确认时的列名与新项目不符。
+	// 读取无须写锁，提交时仍在事务内复查列和版本，避免覆盖预览后的看板修改。
+	layout, err := readBoard(st.db, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = inspectDelivery(t.Context(), project, row, layout, sha); err == nil {
 		t.Fatal("仅检出来源分支就允许关闭")
 	}
 	fixtureGit(t, dir, "checkout", "main")
 	fixtureGit(t, dir, "merge", "--ff-only", "topic")
-	proof, err := inspectDelivery(t.Context(), project, row, nil, sha)
+	proof, err := inspectDelivery(t.Context(), project, row, layout, sha)
 	if err != nil || proof.Column.Semantic != "done" {
 		t.Fatal("目标分支上的明确请求未识别", proof, err)
 	}
 	fixtureGit(t, dir, "commit", "--allow-empty", "-m", "new head")
-	fresh, err := inspectDelivery(t.Context(), project, row, nil, sha)
+	fresh, err := inspectDelivery(t.Context(), project, row, layout, sha)
 	if err != nil || proof.same(fresh) {
 		t.Fatal("目标分支前进后仍接受旧预览", err)
 	}

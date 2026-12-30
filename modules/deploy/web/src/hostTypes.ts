@@ -156,6 +156,8 @@ export interface DeployLogEntry {
 /** 当前设备的交付任务状态。只读回执没有日志或可操作的运行现场，未知结果不能视作失败后重试。 */
 export interface DeployTask {
   receipt_only?: boolean
+  /** 仅本机回执提供，外层按批次，内层按确认页的位置排序。旧版不含此字段。 */
+  batch_progress?: string[][]
   id: string
   kind: 'single' | 'batch'
   project_id: string
@@ -507,6 +509,7 @@ export interface Project {
 
 /** 本机发布流水。待核实表示目标可能已变更，需要结合实际指向和日志判断，不能直接重发。 */
 export interface Release {
+  recovery?: import('./releaseRecovery').ReleaseRecovery
   id: string
   deployment_id: string
   artifact_id: string

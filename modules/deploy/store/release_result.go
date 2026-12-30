@@ -3,6 +3,7 @@ package deploystore
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -51,6 +52,18 @@ func (s *Store) FinishRelease(r Release, dep Deployment, runtime *delivery.Runti
 	if r.DeploymentID != dep.ID || r.Status != "success" && r.Status != "failed" && r.Status != "unverified" {
 		return nil, errors.New("发布终态或实例不合法")
 	}
+	// 先在事务外限制报告内容，绝不把错误正文当作恢复说明落盘。终态和证据必须同时可见。
+	report := ""
+	if r.Recovery != nil {
+		if !r.Recovery.Valid() {
+			return nil, errors.New("恢复报告状态不合法")
+		}
+		raw, err := json.Marshal(r.Recovery)
+		if err != nil {
+			return nil, err
+		}
+		report = string(raw)
+	}
 	now := time.Now().UTC()
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -58,10 +71,10 @@ func (s *Store) FinishRelease(r Release, dep Deployment, runtime *delivery.Runti
 	}
 	defer tx.Rollback()
 	// 更新先取得 SQLite 写锁，再检查开始时的实例身份与上次确认版本，避免覆盖另一执行器或同步刚写入的指向。
-	if err := requireReleaseWrite(tx.Exec(`UPDATE releases SET status=?,log_output=?,finished_at=?,
+	if err := requireReleaseWrite(tx.Exec(`UPDATE releases SET status=?,log_output=?,finished_at=?,recovery_report=?,
  config_snapshot_enc=CASE WHEN ?='success' THEN config_snapshot_enc ELSE '' END
  WHERE id=? AND deployment_id=? AND status='running' AND finished_at IS NULL AND artifact_id=? AND version=?`,
-		r.Status, r.LogOutput, now, r.Status, r.ID, dep.ID, r.ArtifactID, r.Version)); err != nil {
+		r.Status, r.LogOutput, now, report, r.Status, r.ID, dep.ID, r.ArtifactID, r.Version)); err != nil {
 		return nil, err
 	}
 	if r.Status == "unverified" && runtime == nil {

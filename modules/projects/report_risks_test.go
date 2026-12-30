@@ -26,7 +26,7 @@ func TestReportRiskMovement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := s.CreateTask(Task{ProjectID: p.ID, Title: "后续迭代中的任务", Description: "不能导出正文", DependencyEdit: &board.DependencyEdit{Waiting: true}})
+	task, err := s.CreateTask(Task{ProjectID: p.ID, Title: "后续迭代中的任务", Description: "不能导出正文", DependencyEdit: &board.DependencyEdit{IDs: []string{}, Waiting: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestReportRiskPages(t *testing.T) {
 	m := NewWithStore(s)
 	var tasks []*Task
 	for i := 0; i < riskPageSize+1; i++ {
-		item, err := s.CreateTask(Task{ProjectID: p.ID, Title: fmt.Sprintf("变化 %d", i), DependencyEdit: &board.DependencyEdit{Blocked: true}})
+		item, err := s.CreateTask(Task{ProjectID: p.ID, Title: fmt.Sprintf("变化 %d", i), DependencyEdit: &board.DependencyEdit{IDs: []string{}, Blocked: true}})
 		if err != nil {
 			t.Fatal(err)
 		}

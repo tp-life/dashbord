@@ -38,3 +38,67 @@ export function receiptView(raw: unknown, id: string, deployment: string): Recei
   if (value.status === 'success' && steps.length && order[last] !== 'record') throw invalid
   return { status, steps }
 }
+
+/** 批量结果按原确认页的顺序编号。待核实可能仍在执行，未登记启动也不代表任务已撤销。 */
+const batchLabels = new Map([
+  ['success', '成功'], ['failed', '失败'], ['unverified', '待核实'],
+  ['skipped', '未开始'], ['queued', '尚未登记启动'],
+])
+
+/** 每个数组对应一个批次。旧版批量回执用空数组表示没有明细，单实例不展示此区域。 */
+export type BatchView = { label: string; warn: boolean }[][]
+
+/** 接收 kind（任务范围）、status（本机总状态）与 raw（未知位置矩阵），返回固定中文结论或单项的 undefined。
+ * 批内位置与确认页一致。批次数量不依赖当前实例列表，避免删除、改名或重新排序后错认机器。
+ * 非法状态、成功与明细矛盾或前一批未通过却继续执行时抛出统一错误，不展示部分可信的片段。 */
+export function batchReceiptView(kind: string, status: string, raw: unknown): BatchView | undefined {
+  const invalid = new Error('批次回执无法核实')
+  if (kind === 'single' && raw === undefined) return undefined
+  if (kind !== 'batch' || !['running', 'success', 'error', 'cancelled', 'unverified'].includes(status)) throw invalid
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || !raw.length) throw invalid
+  const pending = status === 'running' || status === 'unverified'
+  const untouched = pending ? 'queued' : 'skipped'
+  const view: BatchView = []
+  let stopped = false
+  for (const batch of raw) {
+    if (!Array.isArray(batch) || !batch.length || batch.length > 4) throw invalid
+    const items: BatchView[number] = []
+    // 已经并发启动的同一批可以有不同结果，限制从下一批开始生效。
+    let passed = true
+    for (const state of batch) {
+      const label = typeof state === 'string' && batchLabels.get(state)
+      if (!label || (status === 'success' && state !== 'success') || (stopped && state !== untouched) ||
+          (state === 'skipped' && pending) || (state === 'queued' && !pending)) throw invalid
+      if (state !== 'success') passed = false
+      items.push({ label, warn: state === 'failed' || state === 'unverified' })
+    }
+    stopped = !passed
+    view.push(items)
+  }
+  return view
+}
+
+/** 接收 groups（当前弹窗确认过的实例分组）与 task（已匹配原号的本机回执），返回各实例的执行状态。
+ * 旧版无明细时清空现场，范围或位置不符时抛错。调用方只能在本次确认页面仍打开时使用，不能通过当前实例列表恢复对应关系。 */
+export function restoreBatchStates(groups: string[][], task: { kind: string; status: string; batch_progress?: string[][] }) {
+  const invalid = new Error('批次与原确认不符')
+  if (task.kind !== 'batch') throw invalid
+  const result: Record<string, { status: string; message: string }> = Object.create(null)
+  const progress = batchReceiptView(task.kind, task.status, task.batch_progress)
+  if (!task.batch_progress) return result
+  if (!progress || progress.length !== groups.length) throw invalid
+  for (const [index, group] of groups.entries()) {
+    const batch = progress[index]
+    const states = task.batch_progress[index]
+    if (!batch || !states || batch.length !== group.length) throw invalid
+    for (const [position, id] of group.entries()) {
+      const state = states[position]
+      const row = batch[position]
+      if (!id || result[id] || !state || !row) throw invalid
+      // 失去现场后不能用排队图标暗示本地仍有执行器，原回执只能证明没有登记过启动。
+      result[id] = { status: state === 'queued' ? 'unverified' : state, message: row.label }
+    }
+  }
+  return result
+}

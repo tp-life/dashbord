@@ -393,7 +393,13 @@ func (a *registeredProjectsAdapter) ConfirmLocalDelete(ctx context.Context, kind
 // 用同一快照保护后续写入，禁止将未知状态当成可以重新创建的空记录。
 func retiredPlan(tx projectSyncDB, kind, id string) (bool, error) {
 	var raw []byte
-	err := tx.QueryRow("SELECT proof FROM projects_individual_deletions WHERE entity_type=? AND entity_id=?", kind, id).Scan(&raw)
+	// 单条同步已知实体类型，直接走所属表的主键。联合视图仅用于整批导出，避免每次都启动两个分支再扫描中间结果。
+	var err error
+	if kind == "group" {
+		err = tx.QueryRow("SELECT proof FROM projects_group_deletions WHERE entity_id=?", id).Scan(&raw)
+	} else {
+		err = tx.QueryRow("SELECT proof FROM projects_plan_deletions WHERE entity_type=? AND entity_id=?", kind, id).Scan(&raw)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		if kind == "group" {
 			return false, nil

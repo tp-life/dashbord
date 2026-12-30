@@ -105,15 +105,19 @@ func TestLocalPlanActivity(t *testing.T) {
 	if pending, err := wb.ListSyncOutbox(SyncModProjects); err != nil || len(pending) != 0 {
 		t.Fatal("恢复产生回环", err)
 	}
-	if err = s.DeleteTask(task.ID); err != nil {
+	// 恢复过的任务仍有回收保护，旧接口不得连带清空历史。物理清理的级联断言放在正式清理事务测试中。
+	if err = s.DeleteTask(task.ID); err == nil {
+		t.Fatal("旧接口绕过恢复保护")
+	}
+	read(s, 6)
+	current, err := s.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.changeRecycle(ctx, "task", task.ID, removalVersion{p.ID, current.UpdatedAt}, ""); err != nil {
 		t.Fatal(err)
 	}
 	read(s, 2)
-	// 物理清理后直接确认流水已删除。单条只读语句由 SQLite 固定快照，独立库无需额外锁。
-	var count int
-	if err = s.db.QueryRow("SELECT COUNT(*) FROM projects_plan_activity WHERE task_id=?", task.ID).Scan(&count); err != nil || count != 0 {
-		t.Fatal("永久清理遗留历史", err)
-	}
 }
 
 // TestPlanRiskEvidence 接收 t（测试环境），无返回值。风险重复计数、区间越界或把关闭当成原因解除时失败。
@@ -129,6 +133,8 @@ func TestPlanRiskEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, cmd := range []board.DependencyEdit{{Blocked: true}, {Blocked: true, Waiting: true}, {Waiting: true}, {}} {
+		// 空数组显式保留无前置任务的选择，缺省字段不能代表删除全部依赖。
+		cmd.IDs = []string{}
 		task.DependencyEdit = &cmd
 		task, err = s.UpdateTask(task.ID, *task)
 		if err != nil {

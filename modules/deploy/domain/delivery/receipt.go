@@ -1,4 +1,4 @@
-// 交付回执属于执行设备。只保存确认过的请求身份与最终状态，不保存命令、日志、凭据或可重新执行的请求正文。
+// 交付回执属于执行设备。只保存请求身份、批次位置与状态，不保存命令、日志、凭据或可重新执行的请求正文。
 package delivery
 
 import (
@@ -18,6 +18,7 @@ type Receipt struct {
 	Status     string
 	StartedAt  time.Time
 	FinishedAt *time.Time
+	Slots      []ReceiptSlot
 }
 
 // Match 接收 digest（string，本次规范请求摘要），返回输入冲突错误。
@@ -36,6 +37,8 @@ func (r Receipt) Outcome() (string, string) {
 		return "success", "本次交付已完成，未重复执行"
 	case "error":
 		return "error", "本次交付记录为失败，请核实各实例的实际状态"
+	case "unverified":
+		return "unverified", "本机任务已结束，目标结果待核实。请核对发布历史和目标机回执，切勿重复执行"
 	case "cancelled":
 		return "cancelled", "本次交付已中止，请核实已执行的步骤"
 	default:

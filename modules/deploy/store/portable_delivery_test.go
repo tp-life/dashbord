@@ -29,7 +29,11 @@ func TestPortableDeliveryMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := uuid.NewString()
-	if ok, err := a.st.ClaimDelivery(delivery.Receipt{ID: request, Digest: strings.Repeat("b", 64), Kind: "single", Action: "deploy", StartedAt: now}); err != nil || !ok {
+	if ok, err := a.st.ClaimDelivery(delivery.Receipt{ID: request, Digest: strings.Repeat("b", 64), Kind: "batch", Action: "deploy", StartedAt: now, Slots: []delivery.ReceiptSlot{{Wave: 1, Position: 1, State: "queued"}}}); err != nil || !ok {
+		t.Fatal(err)
+	}
+	// 通过本机回执端口推进到执行中，不创建任何便携变更。恢复目的设备也不能得到这项占用。
+	if err = a.st.AdvanceDeliverySlot(request, strings.Repeat("b", 64), delivery.ReceiptSlot{Wave: 1, Position: 1, State: "started"}); err != nil {
 		t.Fatal(err)
 	}
 	// 单条原子更新模拟来源设备运行现场，不需要跨库事务。禁止携带用户日志、请求号或运行字段。
@@ -57,6 +61,11 @@ func TestPortableDeliveryMetadata(t *testing.T) {
 	}
 	if local, err := b.st.DeliveryReceipt(request); err != nil || local != nil {
 		t.Fatal("复制了执行回执", err)
+	}
+	var copied int
+	// 目的库单条只读统计，无并发写入和锁需求。即便缺失父记录，也不允许出现脱离任务的明细。
+	if err = b.wb.DB().QueryRow("SELECT count(*) FROM deploy_delivery_slots").Scan(&copied); err != nil || copied != 0 {
+		t.Fatal("恢复复制了批次位置", copied, err)
 	}
 	if packages, err := b.st.ListArtifacts(row.ProjectID); err != nil || len(packages) != 0 {
 		t.Fatal("新设备凭空出现了包", err)

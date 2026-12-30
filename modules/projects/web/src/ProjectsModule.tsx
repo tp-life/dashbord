@@ -2,7 +2,8 @@
 import { SlotPanels, useCapabilityAvailable } from '@workbench/shell'
 import { PlanSubmission, TaskSubmission, useTaskDrafts } from './TaskDrafts'
 import { ProjectDisplay, useDisplaySettings } from './ProjectDisplaySettings'
-import { useProjectShortcuts } from './ProjectShortcuts'
+// 明确组件扩展名，避免在大小写不敏感的文件系统误选同名的纯函数文件。
+import { useProjectShortcuts } from './ProjectShortcuts.tsx'
 import { NewProjectDialog } from './NewProjectDialog'
 import { ProjectRiskCard } from './ProjectRiskCard'
 import { DevOverviewSection } from './DevOverviewSection'

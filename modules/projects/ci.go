@@ -272,10 +272,10 @@ func (m *Module) ciAlerts(list []Project) (alerts []module.Alert, failing int) {
 
 // mountCI 接收 chi.Router，登记项目的只读 CI、预览及独立确认路由，无返回值。旧写入接口只返回升级提示。
 func (m *Module) mountCI(r chi.Router) {
-	r.Get("/projects-hub/{id}/ci/local", m.handleLocalCI)
+	r.Get("/projects-hub/{id}/ci/local", m.handleCIRepository)
 	r.Get("/projects-hub/{id}/ci/local/{file}", m.handleWorkflowFile)
 	r.Put("/projects-hub/{id}/ci/local/{file}", m.handleSaveWorkflowFile)
-	r.Get("/projects-hub/{id}/ci/workflows", m.handleWorkflows)
+	r.Get("/projects-hub/{id}/ci/workflows", m.handleGitHubWorkflows)
 	r.Get("/projects-hub/{id}/ci/runs", m.handleRuns)
 	r.Get("/projects-hub/{id}/ci/commits", m.handleCommitCI)
 	r.Get("/projects-hub/{id}/ci/runs/{rid}/jobs", m.handleJobs)
@@ -317,10 +317,8 @@ func (m *Module) githubProject(w http.ResponseWriter, r *http.Request) (*Project
 	return p, true
 }
 
-// handleLocalCI reports what the working tree says about CI: the remote from git config and the
-// workflow files. It needs neither GitHub credentials nor a GitHub remote.
-// handleLocalCI 接收响应和项目请求，无返回值。无目录或路径不可读时仍从项目绑定取得远端来源，读取失败显示存储错误。
-func (m *Module) handleLocalCI(w http.ResponseWriter, r *http.Request) {
+// handleCIRepository 接收响应和项目请求，无返回值。无目录或路径不可读时仍从项目绑定取得远端来源，读取失败显示存储错误。
+func (m *Module) handleCIRepository(w http.ResponseWriter, r *http.Request) {
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
@@ -438,7 +436,9 @@ func (m *Module) handleGitHubSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m.githubStatus(r.Context()))
 }
 
-func (m *Module) handleWorkflows(w http.ResponseWriter, r *http.Request) {
+// handleGitHubWorkflows 接收 w（HTTP 响应）及 r（仓库请求），返回平台工作流列表，无 Go 返回值。
+// 远端工作流与项目中的本机编排独立，仓库不可用或读取失败时只返回对应的 HTTP 错误。
+func (m *Module) handleGitHubWorkflows(w http.ResponseWriter, r *http.Request) {
 	p, ok := m.githubProject(w, r)
 	if !ok {
 		return

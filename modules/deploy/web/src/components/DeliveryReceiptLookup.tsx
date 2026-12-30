@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Search } from 'lucide-react'
 import { api, formatTime, Dialog, useLiveEvent, isLocalHost, type Deployment, type DeployTask } from '../runtime'
-import { receiptView, type ReceiptView } from '../receiptSteps'
+import { batchReceiptView, receiptView, type BatchView, type ReceiptView } from '../receiptSteps'
 
 /** 接收 deployments（当前列表的实例数组），返回部署实例页的查询入口，无错误。仅在显式查询时读取，不把输入或查询记录写到浏览器。 */
 export function DeliveryReceiptLookup({ deployments }: { deployments: Deployment[] }) {
@@ -25,6 +25,7 @@ function LookupDialog({ deployments, close }: { deployments: Deployment[]; close
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [receipt, setReceipt] = useState<ReceiptView>()
+  const [batches, setBatches] = useState<BatchView>()
   const pending = useRef<AbortController | null>(null)
   const stale = !!target && !remote.some(item => item.id === target.id && item.updated_at === target.updated_at &&
     item.host_id === target.host_id && item.project_id === target.project_id)
@@ -35,6 +36,7 @@ function LookupDialog({ deployments, close }: { deployments: Deployment[]; close
     pending.current = null
     setBusy(false)
     setReceipt(undefined)
+    setBatches(undefined)
     setMessage('')
   }
   // 弹窗卸载即放弃响应，不安排轮询。列表或授权改变后强制重新选定，防止相同实例号指向另一台机器。
@@ -60,6 +62,7 @@ function LookupDialog({ deployments, close }: { deployments: Deployment[]; close
     const request = new AbortController()
     pending.current = request
     setReceipt(undefined)
+    setBatches(undefined)
     setBusy(true)
     setMessage('')
     try {
@@ -79,9 +82,11 @@ function LookupDialog({ deployments, close }: { deployments: Deployment[]; close
       const task = await api<DeployTask>('/api/deploy-tasks/' + id + '?receipt=1', { cache: 'no-store', signal: request.signal, timeoutMs: 10000 })
       if (request.signal.aborted) return
       if (task.id !== id || !task.receipt_only) throw new Error('未收到对应回执')
+      const progress = batchReceiptView(task.kind, task.status, task.batch_progress)
       const action = task.action === 'rollback' ? '回滚' : task.action === 'config_sync' ? '配置同步' : '发布'
       const scope = task.kind === 'batch' ? '批量' : '单项'
       setMessage(scope + action + ' · ' + formatTime(task.started_at) + ' · ' + task.summary)
+      setBatches(progress)
     } catch {
       if (request.signal.aborted) return
       setMessage(target ? '目标机回执待核实。请检查原执行设备和发布历史，勿重复提交。' : '未能在当前设备核实这次发布。请检查原执行设备和发布历史，勿重复提交。')
@@ -116,6 +121,7 @@ function LookupDialog({ deployments, close }: { deployments: Deployment[]; close
         </label>
         {stale && <p className="text-xs text-tone-warn">所选目标发生变化，请重新选择实例。</p>}
         <p role="status" className="text-xs leading-relaxed text-muted">{message || (target ? '将通过 SSH 使用目标机管理权限读取所选实例的回执，不执行发布。' : '仅查询本机记录，不会连接目标机器或重新执行。')}</p>
+        {batches && !target && <BatchResults batches={batches} />}
         {receipt && !stale && <section aria-label="目标机步骤回执" className="space-y-2 text-xs">
           {receipt.steps.length > 0 && <ol className="divide-y divide-hairline rounded-lg border border-hairline px-3">
             {receipt.steps.map(row => <li key={row.label} className="flex items-center justify-between gap-2 py-2">
@@ -133,4 +139,27 @@ function LookupDialog({ deployments, close }: { deployments: Deployment[]; close
       </form>
     </Dialog>
   )
+}
+
+
+/** 接收 batches（经协议校验的批次列表），返回本机结果。旧记录不猜测单项状态，无网络操作或异常。 */
+function BatchResults({ batches }: { batches: BatchView }) {
+  if (!batches.length) return <p className="text-xs text-muted">原回执没有批次明细，请按实例核对发布历史。</p>
+  return <section aria-label="本机批次结果" className="space-y-2 text-xs">
+    <p className="leading-relaxed text-muted">序号对应原确认页。待核实的实例可能仍在执行或已经切换，请核对目标机回执。</p>
+    <ol className="max-h-56 divide-y divide-hairline overflow-y-auto rounded-lg border border-hairline px-3" tabIndex={0} aria-label="按原确认顺序排列的批次">
+      {batches.map((batch, wave) => (
+        <li key={wave} className="flex flex-wrap gap-x-4 gap-y-2 py-2">
+          <span className="font-medium text-ink">第 {wave + 1} 批</span>
+          <ol className="flex flex-wrap gap-x-4 gap-y-1">
+            {batch.map((row, position) => (
+              <li key={position} className={row.warn ? 'text-tone-warn' : 'text-body'}>
+                {position + 1}. {row.label}
+              </li>
+            ))}
+          </ol>
+        </li>
+      ))}
+    </ol>
+  </section>
 }

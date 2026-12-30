@@ -114,7 +114,10 @@ func (m *DeployManager) replay(req DeployTaskRequest) (*DeployTaskSnapshot, erro
 	}
 	snap := m.liveSnapshot(receipt.ID, false)
 	if snap == nil {
-		snap = receiptSnapshot(*receipt)
+		snap, err = receiptSnapshot(*receipt)
+		if err != nil {
+			return nil, err
+		}
 	}
 	snap.Replayed = true
 	return snap, nil
@@ -153,7 +156,7 @@ func (m *DeployManager) admit(req DeployTaskRequest, t *deployTask) (*DeployTask
 		}
 	}
 	won, err := m.store.ClaimDelivery(delivery.Receipt{
-		ID: t.id, Digest: req.digest, Kind: t.kind, Action: t.action, StartedAt: t.startedAt,
+		ID: t.id, Digest: req.digest, Kind: t.kind, Action: t.action, StartedAt: t.startedAt, Slots: req.slots,
 	})
 	if err != nil {
 		return nil, ErrReceiptUnavailable
@@ -190,12 +193,16 @@ func (m *DeployManager) liveSnapshot(id string, includeLogs bool) *DeployTaskSna
 	return &snap
 }
 
-// receiptSnapshot 接收 receipt（delivery.Receipt，已持久化回执），返回无日志、无目标配置的只读状态，无错误。
+// receiptSnapshot 接收 receipt（delivery.Receipt，已持久化回执），返回无日志、无目标配置的只读状态，批次证据矛盾时返回核对错误。
 // 进程重启、任务清理或另一进程执行中时，只有终态回执能证明结果，不能重建执行器或恢复执行权限。
-func receiptSnapshot(receipt delivery.Receipt) *DeployTaskSnapshot {
+func receiptSnapshot(receipt delivery.Receipt) (*DeployTaskSnapshot, error) {
+	progress, err := receipt.BatchProgress()
+	if err != nil {
+		return nil, ErrReceiptUnavailable
+	}
 	status, summary := receipt.Outcome()
 	return &DeployTaskSnapshot{ID: receipt.ID, Kind: receipt.Kind, Action: receipt.Action, Status: status,
-		Title: "本机交付回执", Summary: summary, StartedAt: receipt.StartedAt, FinishedAt: receipt.FinishedAt, ReceiptOnly: true}
+		Title: "本机交付回执", Summary: summary, StartedAt: receipt.StartedAt, FinishedAt: receipt.FinishedAt, ReceiptOnly: true, BatchProgress: progress}, nil
 }
 
 // archivedSnapshot 接收 id（string，任务标识），返回只读回执、未找到或存储错误，查询不会启动任务。
@@ -207,7 +214,7 @@ func (m *DeployManager) archivedSnapshot(id string) (*DeployTaskSnapshot, error)
 	if r == nil {
 		return nil, model.ErrNotFound
 	}
-	return receiptSnapshot(*r), nil
+	return receiptSnapshot(*r)
 }
 
 // Receipt 接收 id（string，原任务号），返回本机最小回执、未找到或存储错误。
@@ -217,7 +224,8 @@ func (m *DeployManager) Receipt(id string) (*DeployTaskSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	if snap.Status == "unverified" {
+	// 先写终态再广播时存在短暂交接窗口，已保存的结束时间优先于尚未刷新的运行快照。
+	if snap.Status == "unverified" && snap.FinishedAt == nil {
 		if live := m.liveSnapshot(id, false); live != nil && live.Status == "running" {
 			snap.Status = "running"
 			snap.Summary = "本机正在执行，请稍后再核对"

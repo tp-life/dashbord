@@ -215,5 +215,27 @@ CREATE INDEX deploy_config_versions ON releases(deployment_id,finished_at DESC,i
 CREATE INDEX deploy_recent_incidents ON releases(finished_at,deployment_id,status)
  WHERE status IN ('failed','unverified');
 `,
+	}, {
+		Version: 9,
+		// 批次位置属于本机执行流水，随受理回执长期保留，不同步、不随模块备份或实例删除。
+		// 旧任务没有位置证据，不能按现在的实例排序倒推。模块迁移事务串行增加计数及明细表。
+		UpSQL: `
+ALTER TABLE deploy_delivery_receipts ADD COLUMN slot_count INTEGER NOT NULL DEFAULT 0 CHECK(slot_count>=0);
+-- 兼容旧版只识别四种任务状态的约束。单项无法确认时保留异常终态，同时单独标识目标结果未知。
+ALTER TABLE deploy_delivery_receipts ADD COLUMN outcome_unknown INTEGER NOT NULL DEFAULT 0
+    CHECK(outcome_unknown=0 OR (outcome_unknown=1 AND status='error' AND kind='single'));
+CREATE TABLE deploy_delivery_slots (
+    request_id TEXT NOT NULL REFERENCES deploy_delivery_receipts(id),
+    wave INTEGER NOT NULL CHECK(wave>=1),
+    position INTEGER NOT NULL CHECK(position BETWEEN 1 AND 4),
+    state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','started','success','failed','unverified')),
+    PRIMARY KEY(request_id,wave,position)
+) WITHOUT ROWID;
+`,
+	}, {
+		Version: 10,
+		// 恢复核对属于本机执行流水，不进入同步、快照或整机模块备份。旧记录留空，不推断恢复结果。
+		// 由模块迁移事务串行加列。后续与发布终态在同一个条件更新中提交，不存在独立的写入窗口。
+		UpSQL: `ALTER TABLE releases ADD COLUMN recovery_report TEXT NOT NULL DEFAULT '';`,
 	}}
 }

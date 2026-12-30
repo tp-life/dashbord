@@ -1323,6 +1323,18 @@ Phase 8 推进 Q54、Q55、Q58 和 Q65。
 
 推进 Q43 [发布中断核对](./projects-v2-delivery.md#只核对中断的版本发布)。[发布中心](../../modules/projects/web/src/ReleaseCenter.tsx)为待核实请求增加[单独核对入口](../../modules/projects/release_reconcile.go)，只查询已经存在的标签与平台版本。正常发布和核对都在[最终标签检查](../../modules/projects/release_proof.go)成功后再更新回执，避免平台查询期间标签变化造成误报。沿用项目脚本权限和[本机回执归属](./projects-v2-sync.md#版本发布中断核对)。
 
+## 2026-12-30 第二百零五至二百零六批改动
+
+推进 Phase 7 的 Q47、Q49、Q53。[确认页](../../modules/deploy/web/src/deliveryImpact.ts)按用户选择逐位核对分批顺序、观察窗和停止阈值。[本机受理](../../modules/deploy/store/delivery_receipts.go)和初始位置在一个事务提交。[调度器](../../modules/deploy/tasks/waves.go)在启动和观察结束时更新位置，回执异常停止后续批次。[原弹窗](../../modules/deploy/web/src/deploySubmission.tsx)可用确认时的顺序还原对应状态，[独立查询](../../modules/deploy/web/src/components/DeliveryReceiptLookup.tsx)不返回机器标识。单项发布和回滚遇到本机流水与目标收尾不一致时保留待核实状态和结束时间。
+
+[部署迁移 v9](../../modules/deploy/store/migrations.go)只增加[本机执行记录](./projects-v2-sync.md#本机交付任务回执)，不进同步和备份。旧回执仍防重，无批次明细。操作步骤见[中断核对](./projects-v2-delivery.md#发布中断后的批次核对)。
+
+## 2026-12-30 第二百零七至二百零八批改动
+
+Phase 7 的 Q49 增加[故障与恢复核对](./projects-v2-delivery.md#发布失败与回滚核对)。[执行器](../../modules/deploy/deployer/deployer.go)分别记录发布失败和恢复范围。手动回滚在准备共享路径前后核对目录，拒绝被替换的历史目录。手动和自动回滚均区分进程启动、目录指向与健康检查。[代理恢复](../../modules/deploy/caddy/recovery.go)保留原错误链，能够区分文件恢复和重新加载。[发布历史](../../modules/deploy/web/src/pages/DeploymentsPage.tsx)只显示有证据的字段，旧记录不补推结果。[本机流水](./projects-v2-sync.md#本机交付任务回执)通过部署迁移 v10 升级，排除在多端同步及备份之外。
+
+阶段检查同时修复了任务失败告警状态、项目 CI 与本机工作流处理器重名、冲突复核类型重名、快捷键入口文件解析和确认页语法。工作树端口改为分别试绑回环和通配地址，单条同步按类型查对应清理基线表的主键。两处均未改变同步字段、权限或出站规则。
+
 ### 尚未覆盖的场景与存量边界
 
 下表记录下一步所需条件。静态确认的依赖仍需整改，边界脚本通过不能证明可选模块真正独立。
@@ -2252,3 +2264,15 @@ git diff --check
 
 - 已补[平台响应丢失和标签漂移](../../modules/projects/release_safety_test.go)、原计划校验、缺失标签禁止重建、重复点击及宿主权限用例源码。尚未执行。完整 Phase 编码结束后集中编译和测试。
 - 还需联验三种平台、真实账号切换、草稿权限、旧客户端和网络中断。终检时刻之后的外部变更无法被历史回执覆盖。
+
+### 第二百零五至二百零六批待验收项
+
+- 已补[旧库迁移](../../modules/deploy/store/delivery_receipts_test.go)、[批次故障](../../modules/deploy/tasks/batch_receipt_test.go)、[单项结果与重放](../../modules/deploy/tasks/submission_test.go)、[双设备隔离](../../modules/deploy/store/portable_delivery_test.go)、[预览](../../modules/deploy/web/tests/deliveryImpact.test.mjs)与[回执展示](../../modules/deploy/web/tests/receiptSteps.test.mjs)用例。本轮集中检查结果见下节。
+- 待联验批内乱序、金丝雀观察中服务退出、任务清理、浏览器断线和切换项目、旧服务混用、单项收尾丢失和多连接写盘故障。仅按本机位置核对不能推断目标当前状态，也不解除目标占用。
+
+### Phase 7 集中检查与余项
+
+- 部署模块 Go 测试通过，包括首次交付无前版、手动回滚进程退出、恢复后探活失败、代理漂移、旧库迁移、双设备隔离与重放。任务调度和目标占用的关键竞态用例通过。
+- 项目模块 Go 测试首次完整运行发现 9 项失败。修正预览所用看板、目录绑定、显式依赖列表、回收保护的测试准备方式以及端口判断和清理基线查询后，复测这 9 项与正式清理事务用例均通过。没有重跑整套项目测试。
+- 前端 TypeScript 检查、项目与部署共 124 个前端用例通过。共享工作区的 Tailscale 改动存在未定义的 `connector`，宿主检查使用基线 `8ccd7942` 加本轮项目与部署改动的隔离副本。模块迁移、首页登记、同步目录、版本计划和工作流同步往返检查通过。
+- 尚未在真实目标上进行故障演练，未做浏览器端到端验证或全仓竞态检查。仍需按计划复核跨设备、旧客户端、权限撤销和外部平台。以上结果不替代 Phase 9 联验。

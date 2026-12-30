@@ -42,7 +42,7 @@ func verifyPackage(a *deploymodel.Artifact, project, platform string) error {
 func verifyCurrent(client sshkit.Target, dir, version string) error {
 	link := sshkit.ShellQuote(path.Join(dir, "current"))
 	expected := sshkit.ShellQuote(path.Join(dir, "releases", version))
-	if _, err := runDirScript(client, dir, fmt.Sprintf(`[ -d %s ] && [ "$(readlink %s)" = %s ]`, link, link, expected)); err != nil {
+	if _, err := runDirScript(client, dir, fmt.Sprintf(`[ -d %s ] && [ ! -L %s ] && [ "$(readlink %s)" = %s ]`, expected, expected, link, expected)); err != nil {
 		return fmt.Errorf("无法确认 current 指向版本 %s: %w", version, err)
 	}
 	return nil
@@ -71,6 +71,13 @@ func (e *Engine) finishAttempt(r deploymodel.Release, dep *deploymodel.Deploymen
 	}
 	writeErr := fmt.Errorf("发布记录写入失败，结果待核实，请勿重复执行: %w", err)
 	r.Status = "unverified"
+	// 若本来已经执行失败，保留首次失败阶段，落库异常另见流水。成功路径发生写入错误时补记登记阶段。
+	if r.Recovery == nil {
+		r.Recovery = &delivery.RecoveryReport{}
+	}
+	if r.Recovery.Failure == "" {
+		r.Recovery.Failure = "record"
+	}
 	r.LogOutput += "[verify] 发布记录写入失败，请核对目标和实例指向\n"
 	// 只补记本机证据和待核实提示，绝不改写实例版本。连接中断或流水已结束时保留两次错误供核对。
 	fallback, second := e.Store.FinishRelease(r, *dep, nil)
@@ -91,4 +98,62 @@ func finishTargetClaim(claim *targetguard.Claim, result *deploymodel.Release, ca
 		return errors.Join(cause, err)
 	}
 	return cause
+}
+
+// checkRollbackPointer 接收 client（目标连接）、dir 和 version（部署目录及版本名）、report（本次恢复记录）。
+// 返回指向漂移或无法读取错误。每次复核先撤销之前的结论，防止激活期间被替换的版本仍显示已确认。
+func checkRollbackPointer(client sshkit.Target, dir, version string, report *delivery.RecoveryReport) error {
+	report.Pointer = "unverified"
+	if err := verifyCurrent(client, dir, version); err != nil {
+		return err
+	}
+	report.Pointer = "verified"
+	return nil
+}
+
+// verifyRollbackHealth 接收 ctx（取消上下文）、client（目标连接）、dep（实例）、emit（日志回调）和 report（恢复记录）。
+// 返回探活、取消或缺少可信观测的错误。人工和自动回滚采用同一规则，不会因启动命令退出成功就标记服务健康。
+func (e *Engine) verifyRollbackHealth(ctx context.Context, client sshkit.Target, dep *deploymodel.Deployment, emit func(string, string, ...any), report *delivery.RecoveryReport) error {
+	report.Health = "unverified"
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.runHealthCheck(ctx, client, dep, emit); err != nil {
+		if ctx.Err() == nil && CanObserve(dep) {
+			report.Health = "failed"
+		}
+		return fmt.Errorf("回滚后健康检查未通过: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if CanObserve(dep) {
+		report.Health = "passed"
+		return nil
+	}
+	// 静态站点没有常驻进程，允许仅验证目录指向。本机进程必须由控制器独立确认，其他服务需显式配置探活。
+	report.Health = "disabled"
+	switch dep.ProcessMode {
+	case "static":
+		return nil
+	case "process":
+		if e.ProcessCtrl == nil {
+			return errors.New("缺少回滚后的进程状态")
+		}
+		status, _ := e.ProcessCtrl.ProcessStatus(ctx, dep)
+		report.Health = "unverified"
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if status == "running" {
+			report.Health = "process_running"
+			return nil
+		}
+		if status == "stopped" {
+			report.Health = "process_stopped"
+		}
+		return errors.New("回滚后的进程未确认运行")
+	default:
+		return errors.New("已切回旧代码，缺少回滚后的健康检查")
+	}
 }

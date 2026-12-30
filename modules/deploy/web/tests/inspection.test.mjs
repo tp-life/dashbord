@@ -43,4 +43,4 @@ test('本机探活与配置漂移可以独立标记异常', () => {
   assert.equal(inspectionViews(data, now, 'local').views.get('app').problem, false)
   app.pointer = 'drift'
   assert.equal(inspectionViews(data, now, 'local').views.get('app').problem, true)
-}
+})

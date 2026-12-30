@@ -60,9 +60,9 @@ func (m *Module) handleFieldReviews(w http.ResponseWriter, r *http.Request) {
 // 正文已提交但账本未确认时发布刷新并返回单独警告，避免调用方误认为操作已完整结束。
 func (m *Module) handleFieldReview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	var input *reviewInput
+	var input *fieldReviewInput
 	if r.Method == http.MethodPost {
-		input = &reviewInput{}
+		input = &fieldReviewInput{}
 		if !decode(w, r, input) {
 			return
 		}

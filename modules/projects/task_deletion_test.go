@@ -90,6 +90,11 @@ func TestTaskDeletionAtomicity(t *testing.T) {
 	if err = m.commitPlanCleanup(ctx, report); !errors.Is(err, errRemovalPending) {
 		t.Fatal("未报告已提交", err)
 	}
+	// 清理事务已经提交，即使出站登记失败也应同时移除任务历史。临时库无并发写入，单条快照查询即可。
+	var count int
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM projects_plan_activity WHERE task_id=?", task.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("永久清理遗留历史", err)
+	}
 	if _, err = ad.DatasetBaselinesV1(ctx); err == nil {
 		t.Fatal("待办未登记即发布了基线")
 	}

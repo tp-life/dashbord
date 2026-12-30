@@ -25,7 +25,9 @@ test('初始完整显示，覆盖独立于基础档位', () => {
 /** 无参数和返回值。隐藏只影响入口投影，不能删除深链、绕过未安装模块或留下空区域。 */
 test('先核对能力，再按可见性过滤，原引用仍能解析', () => {
   const tabs = availableTabs({ git: false, platform: false, deploy: false, services: false })
-  const hidden = hiddenFeatures({ features, values: { preset: 'light', deploy: 'show' } })
+  // 发布计划不依赖部署模块，只有轻量预设明确隐藏版本入口后才应移除整个发布区。
+  assert.equal(tabs.includes('release'), true)
+  const hidden = hiddenFeatures({ features: [...features, { id: 'release', since: 'standard' }], values: { preset: 'light', deploy: 'show' } })
   const areas = detailAreas(tabs.filter(tab => !hidden.has(tab)))
   assert.equal(areas.some(area => area.value === 'publish' || area.value === 'run'), false)
   assert.equal(referenceTab('deploy:example'), 'deploy')

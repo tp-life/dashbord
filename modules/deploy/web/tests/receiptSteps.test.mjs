@@ -1,7 +1,7 @@
 /** 本地回执展示样本，测试只消费固定字段，不连接真实主机。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { receiptView } from '../src/receiptSteps.ts'
+import { batchReceiptView, receiptView, restoreBatchStates } from '../src/receiptSteps.ts'
 
 const receipt = { request_id: 'request', deployment_id: 'instance', status: 'failed' }
 
@@ -29,5 +29,46 @@ test('拒绝错误实例和不可信的步骤', () => {
     { status: 'success', steps: [{ step: 'restore-config', completed: true }] },
   ]) {
     assert.throws(() => receiptView({ ...receipt, ...change }, 'request', 'instance'), /目标回执无法核实/)
+  }
+})
+
+/** 无参数，无返回值。旧任务不生成位置，批内按确认顺序展示，未决任务的排队位置不可误称已取消。 */
+test('按确认顺序显示首发、同批部分失败和未开始的位置', () => {
+  assert.equal(batchReceiptView('single', 'success', undefined), undefined)
+  assert.deepEqual(batchReceiptView('batch', 'success', undefined), [])
+  assert.deepEqual(batchReceiptView('batch', 'error', [['success'], ['unverified', 'failed', 'success'], ['skipped']]), [
+    [{ label: '成功', warn: false }],
+    [{ label: '待核实', warn: true }, { label: '失败', warn: true }, { label: '成功', warn: false }],
+    [{ label: '未开始', warn: false }],
+  ])
+  assert.equal(batchReceiptView('batch', 'unverified', [['unverified'], ['queued']])[1][0].label, '尚未登记启动')
+})
+
+/** 无参数，无返回值。异常协议、额外位置、未知状态或批次间矛盾未被拒绝时触发断言错误。 */
+test('拒绝与范围及放量规则矛盾的本机回执', () => {
+  for (const [kind, status, data] of [
+    ['single', 'success', [['success']]], ['batch', 'success', [['unverified']]],
+    ['batch', 'error', [['failed'], ['success']]], ['batch', 'cancelled', [['queued']]],
+    ['batch', 'running', [['skipped']]], ['batch', 'error', [['private-log']]],
+    ['batch', 'error', []], ['batch', 'error', [[]]], ['batch', 'error', [Array(5).fill('success')]],
+  ]) {
+    // 无参数，返回解析结果。每个样本均应抛出统一错误，不能继续展示部分信息。
+    assert.throws(() => batchReceiptView(kind, status, data), /批次回执无法核实/)
+  }
+})
+
+/** 无参数，无返回值。断线后只能用冻结的首发与批内顺序，未知位置、重复标识和旧服务不得沿用运行中状态。 */
+test('从原确认页恢复每台实例的历史状态', () => {
+  const groups = [['first'], ['b', 'a'], ['last']]
+  const task = { kind: 'batch', status: 'unverified', batch_progress: [['success'], ['failed', 'success'], ['queued']] }
+  const states = restoreBatchStates(groups, task)
+  assert.equal(states.first.status, 'success')
+  assert.equal(states.a.status, 'success')
+  assert.equal(states.b.status, 'failed')
+  assert.deepEqual(states.last, { status: 'unverified', message: '尚未登记启动' })
+  assert.deepEqual(Object.keys(restoreBatchStates(groups, { kind: 'batch', status: 'error' })), [])
+  for (const changed of [[['first']], [['first'], ['b', 'b'], ['last']], [['first'], ['a'], ['last']]]) {
+    // 无参数，返回匹配的状态。错位样本均应抛错，不能只保留首批成功。
+    assert.throws(() => restoreBatchStates(changed, task), /批次与原确认不符/)
   }
 })

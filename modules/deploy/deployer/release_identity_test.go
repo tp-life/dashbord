@@ -261,7 +261,37 @@ func TestReleaseRecoveryEvidence(t *testing.T) {
 				t.Fatalf("实例指向被覆盖 %s", actual.CurrentRelease)
 			}
 			rows, err := st.ListReleases(dep.ID, 1)
-			if err != nil || len(rows) != 1 || rows[0].ID != r.ID || rows[0].Status != r.Status || rows[0].LogOutput != r.LogOutput {
+			if r.Recovery == nil || r.Recovery.Failure == "" {
+				t.Fatalf("未记录失败阶段 %+v", r)
+			}
+			report := r.Recovery
+			switch scenario {
+			case "activate", "stopped":
+				health := "process_running"
+				if scenario == "stopped" {
+					health = "process_stopped"
+				}
+				if report.Failure != "activate" || report.Pointer != "verified" || report.Health != health {
+					t.Fatal(report)
+				}
+			case "health", "unhealthy":
+				health := "passed"
+				if scenario == "unhealthy" {
+					health = "failed"
+				}
+				if report.Failure != "health" || report.Pointer != "verified" || report.Health != health {
+					t.Fatal(report)
+				}
+			case "proxy":
+				if report.Proxy != "unverified" || report.Failure != "caddy" {
+					t.Fatal(report)
+				}
+			case "record", "rollback_record", "bind", "concurrent":
+				if report.Failure != "record" {
+					t.Fatal(report)
+				}
+			}
+			if err != nil || len(rows) != 1 || rows[0].Recovery == nil || *rows[0].Recovery != *report || rows[0].ID != r.ID || rows[0].Status != r.Status || rows[0].LogOutput != r.LogOutput {
 				t.Fatal(rows, err)
 			}
 		})
@@ -343,5 +373,33 @@ func TestReleaseConfigDrift(t *testing.T) {
 	got, err := st.GetDeployment(dep.ID)
 	if err != nil || got.RuntimeStatus != "unknown" || got.CurrentRelease != first.Version {
 		t.Fatal(got, err)
+	}
+}
+
+// TestFirstDeploymentAndManualRecovery 接收 t（*testing.T），无返回值。首次交付无旧版时不盲目重启，
+// 随后手工切回时故障注入让启动成功但进程退出，任何误报健康或绕过目录检查均使测试失败。
+func TestFirstDeploymentAndManualRecovery(t *testing.T) {
+	eng, st, dep, _ := releaseFixture(t)
+	ctrl := &recoveryProcess{stopped: true}
+	eng.ProcessCtrl = ctrl
+	dep.ProcessMode = "process"
+	if _, err := st.UpdateDeployment(dep.ID, *dep); err != nil {
+		t.Fatal(err)
+	}
+	first, err := eng.Deploy(t.Context(), dep.ID, deployer.DeployOptions{SkipBuild: true}, nil)
+	if err == nil || first == nil || first.Status != "unverified" || first.Recovery == nil || first.Recovery.Pointer != "no_previous" || ctrl.calls != 1 {
+		t.Fatalf("首次失败错误补偿 %+v %v", first, err)
+	}
+	// 临时目标上的伪历史目录指向库外，必须在激活前拒绝它。
+	if err := os.Symlink(t.TempDir(), filepath.Join(dep.RemoteDir, "releases", "outside")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Rollback(t.Context(), dep.ID, "outside", nil); err == nil || ctrl.calls != 1 {
+		t.Fatal("回滚未阻止目录替换")
+	}
+	manual, err := eng.Rollback(t.Context(), dep.ID, first.Version, nil)
+	if err == nil || manual == nil || manual.Status != "unverified" || manual.Recovery == nil || manual.Recovery.Failure != "health" ||
+		manual.Recovery.Pointer != "verified" || manual.Recovery.Health != "process_stopped" || ctrl.calls != 2 {
+		t.Fatalf("手工回滚误报健康 %+v %v", manual, err)
 	}
 }

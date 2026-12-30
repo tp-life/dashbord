@@ -40,8 +40,8 @@ type fieldReview struct {
 	groups                 []changes.Group
 }
 
-// reviewInput 仅接受确认摘要与字段选择。实体标识及原值始终从本机冲突账本读取。
-type reviewInput struct {
+// fieldReviewInput 仅接受确认摘要与字段选择。实体标识及原值始终从本机冲突账本读取。
+type fieldReviewInput struct {
 	Token   string                    `json:"token"`
 	Choices map[string]changes.Choice `json:"choices"`
 }
@@ -108,7 +108,7 @@ func prepareReview(c *wbstore.SyncConflict, current syncer.ChangeRecord) (fieldR
 
 // selected 接收 input（用户逐组决议），返回以当前版本为底的正文或过期、缺项、非法文本错误。
 // 浏览器不能提交结构化字段值或生命周期，缺失的可选键按候选原样删除。
-func (r fieldReview) selected(input reviewInput) (json.RawMessage, error) {
+func (r fieldReview) selected(input fieldReviewInput) (json.RawMessage, error) {
 	if input.Token == "" || input.Token != r.Token || len(input.Choices) != len(r.groups) {
 		return nil, errReviewStale
 	}
@@ -238,7 +238,7 @@ func writeReview(tx *sql.Tx, c *wbstore.SyncConflict, raw json.RawMessage) error
 // reviewConflict 接收 ctx（请求上下文）、id（冲突标识）和 input（空为预览），返回三版投影或处理错误。
 // 写入期间排除同一连接池的恢复、清理及普通编辑，SQLite 事务再次核对正文。账本调用在事务外，避免单连接死锁。
 // 提交后先登记原实体再关闭冲突。任一登记失败时保留入口，重新预览后即使选择当前值也可补登记。
-func (s *Store) reviewConflict(ctx context.Context, id string, input *reviewInput) (fieldReview, error) {
+func (s *Store) reviewConflict(ctx context.Context, id string, input *fieldReviewInput) (fieldReview, error) {
 	var empty fieldReview
 	if input != nil {
 		if err := s.beginExclusiveProjectWrite(errReviewBusy); err != nil {

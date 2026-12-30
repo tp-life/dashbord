@@ -644,12 +644,15 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		return nil, err
 	}
 	stage := "artifact"
+	var report delivery.RecoveryReport
 	uncertain := false
 	restored := ""
 	// finishFail 接受原始错误，返回发布流水和合并错误。已恢复时仍保留原发布的失败结论。
 	finishFail := func(cause error) (*deploymodel.Release, error) {
 		// 登记应答丢失时必须保留待核实状态，即使还没收到第一次业务写入的结果。
 		uncertain = uncertain || errors.Is(cause, targetguard.ErrStepUnknown)
+		report.Failure = stage
+		rel.Recovery = &report
 		emit(stage, "部署失败: %v", cause)
 		status, runtime := delivery.Failure(dep.CurrentRelease, restored, uncertain)
 		if status == "unverified" {
@@ -830,9 +833,23 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			emit("config", "配置暂存未清理，请核实 %s", checkpoint.work)
 		}
 	}
+	// completeRestore 无参数，返回目标补偿登记错误。虚拟本机不写目标回执，不能显示为远端已确认。
+	completeRestore := func() error {
+		err := claim.CompleteRestore(ctx)
+		if !client.IsLocal() {
+			report.Receipt = "unverified"
+			if err == nil {
+				report.Receipt = "confirmed"
+			}
+		}
+		return err
+	}
 	// restoreConfig 接收 expected（string，应仍生效的版本）和 restoreVersion（bool，是否接着恢复代码），返回补偿错误。
 	// 先核实代码指向，避免把旧配置写入已被另一发布接管的站点。恢复文件不会重放钩子或数据库操作。
 	restoreConfig := func(expected string, restoreVersion bool) error {
+		if len(checkpoint.paths) > 0 {
+			report.Files = "unverified"
+		}
 		if expected != "" && dep.ProcessMode != "legacy" && !isDockerImageOnly {
 			if err := verifyCurrent(client, depDir, expected); err != nil {
 				return err
@@ -850,9 +867,12 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		if err := checkpoint.restore(); err != nil {
 			return err
 		}
+		if len(checkpoint.paths) > 0 {
+			report.Files = "restored"
+		}
 		// 不需要恢复版本时单独收尾。否则下一步登记会同时确认配置还原成功。
 		if !restoreVersion {
-			if err := claim.CompleteRestore(ctx); err != nil {
+			if err := completeRestore(); err != nil {
 				return err
 			}
 		}
@@ -936,18 +956,22 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	// 返回原发布的失败流水和错误，恢复失败时保留两个版本及分阶段证据。
 	recoverSwitch := func(cause error) (*deploymodel.Release, error) {
 		emit(stage, "新版本未通过: %v", cause)
-		if prevRelease != "" && prevRelease != dep.CurrentRelease {
+		if artifact != nil && prevRelease == "" && dep.CurrentRelease == "" {
+			report.Pointer = "no_previous"
+		} else if artifact != nil && prevRelease != dep.CurrentRelease {
+			report.Pointer = "mismatch"
 			emit("rollback", "切换前目录与上次确认版本不同，暂停自动回滚")
 		} else if prevRelease != "" {
+			report.Pointer = "unverified"
 			rbErr := restoreConfig(relVersion, true)
 			if rbErr == nil {
 				rbErr = claim.BeginRestore(ctx, targetguard.RestoreVersion)
 			}
 			if rbErr == nil {
-				rbErr = e.autoRollback(ctx, client, proj, dep, relVersion, prevRelease, emit)
+				rbErr = e.autoRollback(ctx, client, proj, dep, relVersion, prevRelease, &report, emit)
 			}
 			if rbErr == nil {
-				rbErr = claim.CompleteRestore(ctx)
+				rbErr = completeRestore()
 			}
 			if rbErr != nil {
 				emit("rollback", "恢复版本 %s 失败: %v", prevRelease, rbErr)
@@ -1004,7 +1028,11 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			return finishFail(err)
 		}
 		err = e.applyProxy(ctx, client, dep, emit, check)
+		if err != nil {
+			report.Proxy = caddy.RecoveryState(err)
+		}
 	} else {
+		stage = "verify"
 		if err := claim.Enter(ctx, targetguard.Verify); err != nil {
 			return finishFail(err)
 		}
@@ -1013,6 +1041,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	if err != nil {
 		return recoverSwitch(err)
 	}
+	stage = "record"
 	if err := claim.Enter(ctx, targetguard.Record); err != nil {
 		return finishFail(err)
 	}
@@ -1075,9 +1104,9 @@ func parsePrevRelease(out, releasesDir, newRelease string) string {
 }
 
 // autoRollback 通过 ctx（context.Context）、client（sshkit.Target）和 proj、dep（项目与实例指针）恢复代码。
-// attempted、prevRelease 分别为本次与上一目录名（string），emit 回调记录阶段日志。
+// attempted、prevRelease 分别为本次与上一目录名（string），report（*delivery.RecoveryReport）保存各项核对结论，emit 回调记录阶段日志。
 // 返回文件保留、共享路径、指向、进程或二次探活错误，失败后不再递归尝试。
-func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *records.Project, dep *deploymodel.Deployment, attempted, prevRelease string, emit func(stage, format string, args ...any)) error {
+func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *records.Project, dep *deploymodel.Deployment, attempted, prevRelease string, report *delivery.RecoveryReport, emit func(stage, format string, args ...any)) error {
 	emit("rollback", "新版本未通过，正在自动回滚到上一个版本 %s...", prevRelease)
 	depDir := dep.EffectiveRemoteDir()
 	targetDir := path.Join(depDir, "releases", prevRelease)
@@ -1096,36 +1125,24 @@ func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *r
 	}
 
 	// 准备共享路径期间可能已有人切换版本，执行切换的脚本再次校验来源，缩短竞态窗口。
-	script := fmt.Sprintf("set -e\n[ -d %s ]\n[ \"$(readlink %s)\" = %s ]\nln -sfn %s %s\n", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink), sshkit.ShellQuote(path.Join(depDir, "releases", attempted)), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
+	script := fmt.Sprintf("set -e\n[ -d %s ]\n[ ! -L %s ]\n[ \"$(readlink %s)\" = %s ]\nln -sfn %s %s\n", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink), sshkit.ShellQuote(path.Join(depDir, "releases", attempted)), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
 	if out, err := runDirScript(client, depDir, script); err != nil {
 		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(out))
 	}
+	// 先确认切回，避免错误目录被激活。即使二次探活失败，也要保留这次切换的实际结果。
+	if err := checkRollbackPointer(client, depDir, prevRelease, report); err != nil {
+		return err
+	}
+	report.Activation = "unverified"
 	if err := e.activateProcess(ctx, client, proj, dep, prevRelease, false, emit); err != nil {
 		return err
 	}
-	// Caddy 适配器自行处理应用失败后的还原。这里没有历史代理配置，不能再次下发失败的新配置。
-	if err := e.runHealthCheck(ctx, client, dep, emit); err != nil {
-		return fmt.Errorf("回滚后的版本健康检查也未通过: %w", err)
+	report.Activation = "completed"
+	// 代理适配器独立补偿，此处不能再次下发失败的新配置。
+	if err := e.verifyRollbackHealth(ctx, client, dep, emit, report); err != nil {
+		return err
 	}
-	// 没有探活配置时，静态站点可以验证链接，本机进程还需控制器确认。
-	// 仅启动命令退出成功不能证明后台服务已就绪，其余模式保留待核实。
-	if (dep.HealthCheckType != "http" && dep.HealthCheckType != "tcp") || strings.TrimSpace(dep.HealthCheckTarget) == "" {
-		switch dep.ProcessMode {
-		case "static":
-		case "process":
-			ctrl := e.ProcessCtrl
-			if ctrl == nil {
-				return errors.New("缺少回滚后的进程状态")
-			}
-			status, _ := ctrl.ProcessStatus(ctx, dep)
-			if status != "running" {
-				return errors.New("回滚后的进程未确认运行")
-			}
-		default:
-			return errors.New("已切回旧代码，缺少回滚后的健康检查")
-		}
-	}
-	if err := verifyCurrent(client, depDir, prevRelease); err != nil {
+	if err := checkRollbackPointer(client, depDir, prevRelease, report); err != nil {
 		return err
 	}
 	emit("rollback", "代码指向已恢复至 %s，已执行配置的检查", prevRelease)
@@ -1215,8 +1232,13 @@ func (e *Engine) RollbackChecked(ctx context.Context, deploymentID, targetVersio
 		return nil, err
 	}
 	uncertain := false
+	stage := "connect"
+	report := &delivery.RecoveryReport{}
+	rel.Recovery = report
 	// fail 接受原始错误并返回失败回执与合并错误。改动共享文件后不再假定旧状态保持完好。
 	fail := func(cause error) (*deploymodel.Release, error) {
+		report.Failure = stage
+		uncertain = uncertain || errors.Is(cause, targetguard.ErrStepUnknown)
 		status, runtime := delivery.Failure(dep.CurrentRelease, "", uncertain)
 		if uncertain {
 			cause = fmt.Errorf("结果待核实: %w", cause)
@@ -1238,6 +1260,7 @@ func (e *Engine) RollbackChecked(ctx context.Context, deploymentID, targetVersio
 	defer client.Close()
 
 	// 回滚与普通发布使用相同目标占用，当前设备的本机任务锁无法排除另一台设备。
+	stage = "verify"
 	claim, claimErr := targetguard.Acquire(ctx, client, dep.ID, true)
 	if claimErr != nil {
 		uncertain = true
@@ -1251,22 +1274,30 @@ func (e *Engine) RollbackChecked(ctx context.Context, deploymentID, targetVersio
 	}()
 	targetDir := path.Join(depDir, "releases", targetVersion)
 	currentLink := path.Join(depDir, "current")
-	checkScript := fmt.Sprintf(`set -e
-if [ ! -d %s ]; then
-  echo "历史版本目录不存在: %s" >&2
-  exit 1
-fi
-`, sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir))
-	if out, err := runDirScript(client, depDir, checkScript); err != nil {
-		return fail(fmt.Errorf("%w (%s)", err, strings.TrimSpace(out)))
+	// 待核实的实例可能已不指向本机上次确认的版本。先捕获实际指向，随后只允许覆盖同一现场。
+	// 目标名只作单个路径参数，不能把目录检查的错误输出拼进脚本或发布日志。
+	target, link := sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink)
+	checkTarget := fmt.Sprintf("set -e\n[ -d %s ]\n[ ! -L %s ]\n", target, target)
+	out, err := runDirScript(client, depDir, checkTarget+fmt.Sprintf("if [ -L %s ]; then readlink %s; else [ ! -e %s ]; fi", link, link, link))
+	if err != nil {
+		return fail(errors.New("历史版本目录或当前指向不可用"))
 	}
-
+	prior := strings.TrimSuffix(strings.TrimSuffix(out, "\n"), "\r")
+	sourceGuard := fmt.Sprintf("[ ! -e %s ]\n[ ! -L %s ]\n", link, link)
+	if prior != "" {
+		if strings.ContainsAny(prior, "\r\n") || path.Dir(prior) != path.Join(depDir, "releases") || path.Clean(prior) != prior {
+			report.Pointer = "mismatch"
+			return fail(errors.New("当前版本指向不在受管目录内"))
+		}
+		sourceGuard = fmt.Sprintf("[ \"$(readlink %s)\" = %s ]\n", link, sshkit.ShellQuote(prior))
+	}
 	curManifest := readTargetManifest(client, depDir, path.Join(currentLink, ".manifest.json"))
 	targetManifest := readTargetManifest(client, depDir, path.Join(targetDir, ".manifest.json"))
 	// 远端历史目录的读取可能耗时。首次修改共享文件前确认实例仍为用户选中的配置。
 	if err := e.confirmDeployment(dep); err != nil {
 		return fail(err)
 	}
+	stage = "config"
 	uncertain = true
 	if err := claim.Enter(ctx, targetguard.Configure); err != nil {
 		return fail(err)
@@ -1278,29 +1309,41 @@ fi
 		return fail(err)
 	}
 
+	stage = "switch"
 	if err := claim.Enter(ctx, targetguard.Switch); err != nil {
 		return fail(err)
 	}
-	if out, err := runDirScript(client, depDir, fmt.Sprintf("set -e\nln -sfn %s %s\n", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))); err != nil {
-		return fail(fmt.Errorf("%w (%s)", err, strings.TrimSpace(out)))
+	report.Pointer = "unverified"
+	// 共享路径准备可能耗时，切换脚本再次核对来源和目标。执行应答丢失时不能再发一次切换。
+	if _, err := runDirScript(client, depDir, checkTarget+sourceGuard+"ln -sfn "+target+" "+link+"\n"); err != nil {
+		return fail(errors.New("回滚切换未确认，请检查目录与当前指向"))
+	}
+	if err := checkRollbackPointer(client, depDir, targetVersion, report); err != nil {
+		return fail(err)
 	}
 
+	stage = "activate"
 	if err := claim.Enter(ctx, targetguard.Activate); err != nil {
 		return fail(err)
 	}
+	report.Activation = "unverified"
 	if err := e.activateProcess(ctx, client, proj, dep, targetVersion, false, emit); err != nil {
 		return fail(err)
 	}
+	report.Activation = "completed"
+	stage = "health"
 	if err := claim.Enter(ctx, targetguard.Verify); err != nil {
 		return fail(err)
 	}
-	if err := e.runHealthCheck(ctx, client, dep, emit); err != nil {
+	if err := e.verifyRollbackHealth(ctx, client, dep, emit, report); err != nil {
 		return fail(err)
 	}
 
-	if err := verifyCurrent(client, depDir, targetVersion); err != nil {
+	stage = "verify"
+	if err := checkRollbackPointer(client, depDir, targetVersion, report); err != nil {
 		return fail(err)
 	}
+	stage = "record"
 	if err := claim.Enter(ctx, targetguard.Record); err != nil {
 		return fail(err)
 	}

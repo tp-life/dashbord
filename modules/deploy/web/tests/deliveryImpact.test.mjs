@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { deliveryImpact } from '../src/deliveryImpact.ts'
 
-const body = { kind: 'batch', level: 'L2', deployment_ids: ['a', 'b', 'c'] }
+const body = { kind: 'batch', level: 'L2', deployment_ids: ['a', 'b', 'c'], strategy: 'canary',
+  rollout: { max_unavailable: 2, observe_seconds: 10, canary_id: 'b' } }
 const plan = {
-  action: 'deploy', level: 'L2', waves: { batches: [['b'], ['a', 'c']] },
+  action: 'deploy', level: 'L2', waves: { batches: [['b'], ['a', 'c']], limit: 2, observe_seconds: 10, failure_threshold: 1 },
   targets: [
     { id: 'a', host_id: '1', host: '同名', environment: '测试', risk: 'production' },
     { id: 'b', host_id: '2', host: '同名', environment: '预发', risk: 'staging' },
@@ -24,7 +25,7 @@ test('主机计数使用稳定标识，风险使用真实级别', () => {
 /** 无参数、无返回值。分批目标、请求或授权不一致仍可确认时断言失败。 */
 test('拒绝丢项、重复、异机替换和授权变化', () => {
   for (const batches of [[['a', 'a', 'c']], [['a', 'b']], [['x', 'b', 'c']], [[], ['a', 'b', 'c']]]) {
-    assert.ok(deliveryImpact({ ...plan, waves: { batches } }, body).mismatch)
+    assert.ok(deliveryImpact({ ...plan, waves: { ...plan.waves, batches } }, body).mismatch)
   }
   assert.ok(deliveryImpact(plan, { ...body, deployment_ids: ['a', 'b', 'x'] }).mismatch)
   assert.ok(deliveryImpact(plan, { ...body, level: 'L1' }).mismatch)
@@ -72,4 +73,19 @@ test('定时发布必须返回原时段、原目标与当前分支的同包证�
   ]) assert.ok(deliveryImpact({ ...preview, ...changed }, request).mismatch)
   assert.ok(deliveryImpact(preview, { ...request, start_at: undefined }).mismatch)
   assert.ok(deliveryImpact(preview, { ...request, level: 'L2' }).mismatch)
+})
+
+/** 无参数，无返回值。即使所有实例都在，首发替换、批内换位或观察条件变化也必须阻止确认。 */
+test('核对金丝雀位置、观察时间、每批上限和停止条件', () => {
+  for (const change of [
+    { batches: [['a'], ['b', 'c']] }, { batches: [['b'], ['c', 'a']] }, { batches: [['b', 'a'], ['c']] },
+    { batches: [['b'], ['a'], ['c']] }, { observe_seconds: 0 }, { failure_threshold: 2 }, { limit: 3 },
+  ]) {
+    assert.ok(deliveryImpact({ ...plan, waves: { ...plan.waves, ...change } }, body).mismatch)
+  }
+  const serial = { ...body, strategy: 'serial', rollout: { max_unavailable: 1, observe_seconds: 0 } }
+  const waves = { batches: [['a'], ['b'], ['c']], limit: 1, failure_threshold: 1, observe_seconds: 0 }
+  assert.equal(deliveryImpact({ ...plan, waves }, serial).mismatch, false)
+  assert.equal(deliveryImpact({ ...plan, waves: { ...waves, limit: 3, batches: [['a', 'b', 'c']] } },
+    { ...body, strategy: 'parallel', rollout: undefined }).mismatch, false)
 })

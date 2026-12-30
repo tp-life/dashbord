@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
+	"dashbord/modules/deploy/domain/delivery"
 	"dashbord/modules/hostkit/sealjson"
 )
 
@@ -650,12 +651,14 @@ func (s *Store) CreateRelease(r Release) (*Release, error) {
 	return &r, nil
 }
 
+// ListReleases 接收 deploymentID（实例标识）及 limit（最大条数），返回本机发布历史和查询错误。
+// 单条只读查询在同一快照内取得终态和恢复证据，无需写锁。旧数据或损坏的报告不影响查阅其他流水。
 func (s *Store) ListReleases(deploymentID string, limit int) ([]Release, error) {
 	if limit <= 0 {
 		limit = 20
 	}
 	rows, err := s.db.Query(`
-		SELECT id, deployment_id, artifact_id, version, action, status, log_output, started_at, finished_at
+		SELECT id, deployment_id, artifact_id, version, action, status, log_output, started_at, finished_at, recovery_report
 		FROM releases WHERE deployment_id=? ORDER BY started_at DESC LIMIT ?
 	`, deploymentID, limit)
 	if err != nil {
@@ -667,8 +670,15 @@ func (s *Store) ListReleases(deploymentID string, limit int) ([]Release, error) 
 	for rows.Next() {
 		var r Release
 		var finished sql.NullTime
-		if err := rows.Scan(&r.ID, &r.DeploymentID, &r.ArtifactID, &r.Version, &r.Action, &r.Status, &r.LogOutput, &r.StartedAt, &finished); err != nil {
+		var report string
+		if err := rows.Scan(&r.ID, &r.DeploymentID, &r.ArtifactID, &r.Version, &r.Action, &r.Status, &r.LogOutput, &r.StartedAt, &finished, &report); err != nil {
 			return nil, err
+		}
+		if report != "" {
+			var evidence delivery.RecoveryReport
+			if json.Unmarshal([]byte(report), &evidence) == nil && evidence.Valid() {
+				r.Recovery = &evidence
+			}
 		}
 		if finished.Valid {
 			t := finished.Time
