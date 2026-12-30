@@ -81,7 +81,7 @@
 | Q66 | 集中版 | [e2e-projects-input](../../scripts/e2e-projects-input.mjs) · 任务抽屉保存与焦点返回，三种视口 | 浅深色、双密度、错误重试组合 |
 | Q67 | 集中版 | [projectShortcuts](../../modules/projects/web/tests/projectShortcuts.test.mjs) · 输入法和浏览器保留键不触发命令 | 自定义键位与危险动作联验 |
 | Q68 | 集中版 | [e2e-projects-input](../../scripts/e2e-projects-input.mjs) · 360 和 768 像素宽模拟触控编辑及移动 | 手机和平板实机评审和异常确认 |
-| Q69 | 对照 | [e2e-projects-board](../../scripts/e2e-projects-board.mjs) · 千项目目录及万卡看板分开对照，单条同步另见 A18 | [长距离与筛选跨列](./projects-v2-implementation.md#万任务看板拖动采样)待运行，空闲 CPU 待测 |
+| Q69 | 对照 | [e2e-projects-board](../../scripts/e2e-projects-board.mjs) · 千项目目录及万卡看板分开对照，单条同步另见 A18 | [长距离与筛选跨列](./projects-v2-implementation.md#万任务看板拖动采样)及[宿主空闲对照](./projects-v2-implementation.md#千项目宿主空闲对照)待运行 |
 | Q70 | 集中版 | [e2e-projects-drafts](../../scripts/e2e-projects-drafts.mjs) · 草稿断网保留、重连、撤权和工作区隔离，[会话注销后重连](../../scripts/e2e-projects-access.mjs) | 整站冷启动和真实网络切换 |
 | Q71 | 集中版 | [e2e-projects-light](../../scripts/e2e-projects-light.mjs) · 30 天保留、过期确认与重复恢复拒绝 | 真实资源和本地文件保留 |
 | Q72 | 兼容版 | [project-legacy](../../scripts/lib/project-legacy.mjs) · 交错写入后三端人工决议收敛，空轮零上传 | 物理设备乱序和删改并发 |
@@ -2686,3 +2686,9 @@ git diff --check
 - **源码核对**　旧逻辑将列标题和侧边都解释成可见列尾。长列中可能把拖到标题的任务送到视口外。现以列标题、卡片中线和尾部空白分别定位，松手时复核命中矩形。侧边及尚未挂载的占位段不提交。无可见卡片时提示追加到完整列尾。
 - **采样范围**　[浏览器输入](../../scripts/lib/project-board-browser.mjs)在真实拖起后滚动到另一端，再定位和释放。筛选跨列通过页面选择高优先级，将卡片放在第一张可见卡片之前。[全量核对](../../scripts/lib/project-board-route.mjs)根据移动前的完整计划独立推算三列顺序，隐藏任务错位也视为失败。拖动指示和样本报告按第 3 类排除同步和备份。位置提交、同步及恢复沿用原项目协议。
 - **待验**　阶段编码结束后执行[万任务看板拖动采样](./projects-v2-implementation.md#万任务看板拖动采样)及统计规则用例。旧版同列结果不作为新增场景的通过依据。另需实机验证触控、侧边拒绝和浏览器原生边缘滚动。
+
+### Phase 9 · Q69 / A17 空闲资源与 CI 轮询
+
+- **源码核对**　CI 观察器每 20 秒调用完整项目列表，未绑定仓库的项目也会解密环境变量和解析部署配置。一条无关配置损坏会使整轮读取失败。[观察器](../../modules/projects/ci.go)现沿用模块运行期上下文，停用可取消在途查询和平台请求，正常轮询间隔保持不变。
+- **读取范围**　[绑定查询](../../modules/projects/store_ci.go)只取未归档、未回收且声明 GitHub 仓库的项目，按原规则清洗历史地址并核对账号。[项目迁移 v39](../../modules/projects/store_schema.go)新增部分索引。索引、运行缓存和本机采样报告均按第 3 类排除同步与备份，不新增业务字段，不改出站或已有绑定的恢复方式。
+- **待验**　已编写[旧库迁移与取消用例](../../modules/projects/store_ci_test.go)、[计量单位与异常窗口用例](../../scripts/lib/project-idle-samples.test.mjs)和[跨版本空闲采样](./projects-v2-implementation.md#千项目宿主空闲对照)。阶段末再运行并记录查询计划、宿主迁移检查和资源对照结果。当前没有新版本的空闲占用实测数据。

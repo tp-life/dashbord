@@ -26,7 +26,7 @@ const (
 	ciCachedRuns = 30
 )
 
-// TypeCIFinished is published when a watched workflow run completes.
+// TypeCIFinished 表示本机已观察到运行中的工作流结束。
 const TypeCIFinished = "projects.ci"
 
 // ciState 只保存当前设备最近一次取得的运行和刷新状态。
@@ -66,36 +66,33 @@ type ciCache struct {
 
 // ---------------------------------------------------------------- watcher
 
-// ciLoop polls GitHub for projects with a repository: every 20 s while runs are in progress,
-// otherwise every 5 minutes. Finished runs become events (notification center / activity).
-func (m *Module) ciLoop(stop <-chan struct{}) {
+// ciLoop 接收 ctx（模块运行期上下文），无返回值。运行中每二十秒检查一次，其他绑定由缓存控制五分钟间隔。
+// 单个协程串行完成各轮。停用时取消正在进行的查询与平台请求，避免等待整批仓库返回。
+func (m *Module) ciLoop(ctx context.Context) {
 	t := time.NewTicker(ciTick)
 	defer t.Stop()
 	for {
 		select {
-		case <-stop:
+		case <-ctx.Done():
 			return
 		case <-t.C:
-			m.pollAllCI(context.Background())
+			m.pollAllCI(ctx)
 		}
 	}
 }
 
 // pollAllCI 接收 ctx（观察器上下文），无返回值。授权或刷新失败时留待下一周期，绑定变化时不等待旧缓存过期。
 func (m *Module) pollAllCI(ctx context.Context) {
-	// 显式账号独立授权。内置账号不可用时仍应轮询其他绑定，缺失凭据的项目按空闲间隔重查。
-	list, err := m.st.ListProjects()
+	list, err := m.st.ciTargets(ctx)
 	if err != nil {
 		return
 	}
-	for i := range list {
-		p := &list[i]
+	for _, target := range list {
 		if ctx.Err() != nil {
 			return
 		}
-		if p.Archived || p.GithubRepo == "" {
-			continue
-		}
+		// 只把远端解析和结束通知需要的字段交给观察器。显式账号仍独立授权，缺少凭据的项目按空闲间隔重查。
+		p := &Project{ID: target.id, Name: target.name, GithubRepo: target.repo, RepoRemote: target.remote, GitAccountID: target.account}
 		m.ci.mu.Lock()
 		st := m.ci.by[p.ID]
 		due := !st.matches(p) || st.active() || time.Since(st.fetched) > ciIdlePoll

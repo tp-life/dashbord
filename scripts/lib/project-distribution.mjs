@@ -11,13 +11,19 @@ export function distribution(samples, budget, minimum = 100) {
     else if (sample?.failure || !Number.isFinite(sample?.ms) || sample.ms < 0) errors++
     else values.push(sample.ms)
   }
-  values.sort((a, b) => a - b)
-  /** 接收 fraction（0 到 1 之间的分位点），返回该秩的原始毫秒数，空组返回空值，无异常。 */
-  const rank = fraction => values[Math.ceil(fraction * values.length) - 1] ?? null
-  const p95 = rank(0.95)
+  const { p50, p95, max } = ranks(values)
   const verdict = !Number.isFinite(budget) ? 'observed'
     : errors + timeouts ? 'failed'
     : values.length < minimum ? 'insufficient'
     : p95 <= budget ? 'passed' : 'over-budget'
-  return { attempts: samples.length, valid: values.length, timeouts, errors, p50: rank(0.5), p95, max: rank(1), budget, verdict }
+  return { attempts: samples.length, valid: values.length, timeouts, errors, p50, p95, max, budget, verdict }
+}
+
+/** 接收 values（已校验且允许原地排序的 number 数组），按原始单位返回最近秩中位数、百分之九十五分位和最大值。
+ * 耗时、内存字节数和占用百分比各自独立排序。空组返回空值，不抛异常。 */
+export function ranks(values) {
+  values.sort((a, b) => a - b)
+  /** 接收 fraction（0 到 1 之间的分位点），返回该秩的原始值，空组返回空值，无异常。 */
+  const rank = fraction => values[Math.ceil(fraction * values.length) - 1] ?? null
+  return { p50: rank(0.5), p95: rank(0.95), max: rank(1) }
 }

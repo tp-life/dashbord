@@ -824,6 +824,10 @@ CREATE INDEX projects_activity_plans ON projects_release_plans(project_id,id);`}
 		// 只索引未回收任务，不改卡片正文、版本或出站。索引随数据库重建，不进入同步和备份载荷。
 		{Version: 38, UpSQL: `CREATE INDEX projects_board_neighbors
  ON projects_tasks(project_id, (status='done'), sort_order, number) WHERE recycled_at IS NULL;`},
+		// v39 仅索引未归档且声明了 GitHub 仓库的可见项目，空闲轮询无需扫描未绑定项目或排序。
+		// 内核在独占迁移事务中建索引，后续归档、回收与改绑随原写事务生效。不改正文或出站，索引无需同步和备份。
+		{Version: 39, UpSQL: `CREATE INDEX projects_ci_watch ON projects_items(created_at DESC,id)
+ WHERE archived=0 AND github_repo<>'' AND recycled_at IS NULL;`},
 	}
 }
 

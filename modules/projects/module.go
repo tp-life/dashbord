@@ -264,7 +264,7 @@ func (m *Module) Start() {
 	// 无参持续集成协程自行处理轮询错误，退出时归还等待计数，无返回值。
 	go func() {
 		defer wg.Done()
-		m.ciLoop(stop)
+		m.ciLoop(runCtx)
 	}()
 	// 无参后台协程在关闭后归还等待计数，无返回值，仓库异常不会终止模块。
 	go func() {
