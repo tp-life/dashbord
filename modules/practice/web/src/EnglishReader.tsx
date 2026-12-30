@@ -1,6 +1,7 @@
 /** 阅读选词与本机照片对照。只在点击保存时发送所选句子和本人核对的字段，文章、原图和设备地址不会存入工作区。 */
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Card, Notice } from './runtime'
+import { LocalVoice } from './LocalVoice'
 import { useLocalURL } from './SpeechRequest'
 import { gloss, tokens, useLanguageSave, type Entry } from './languageModel'
 
@@ -69,7 +70,8 @@ export function ReadingWord({ scope, text, source }: { scope: string; text: stri
 
 /** WordPicker 接收文章、出处与保存回调，返回句子选择和词条编辑区。本人可修正缩写导致的错误断句，保存前明确展示同步范围。 */
 function WordPicker({ text, source, scope, open }: { text: string; source: string; scope: string; open: (entry: Entry) => void }) {
-  const sentences = text.split(/(?<=[.!?])\s+|\n+/).map(s => s.trim()).filter(Boolean)
+  const sentences = useMemo(() => text.split(/(?<=[.!?])\s+|\n+/).map(s => s.trim()).filter(Boolean), [text])
+  const [listening, toggleListening] = useState(false)
   const [index, move] = useState(0)
   const [sentence, edit] = useState(sentences[0] || '')
   const [word, choose] = useState('')
@@ -91,6 +93,15 @@ function WordPicker({ text, source, scope, open }: { text: string; source: strin
     }}>{sentences.map((s,i) => <option key={i} value={i}>{i+1} · {s.slice(0,80)}</option>)}</select>}
     <label className="block">核对原句<textarea className="ui-textarea w-full" aria-label="核对原句" value={sentence} maxLength={2048} rows={2}
       onChange={e => { edit(e.target.value); if (!tokens(e.target.value).includes(word)) chooseWord('') }} /></label>
+    {sentences.length > 0 && <div className="space-y-2">
+      <button type="button" className="ui-btn" aria-expanded={listening} onClick={() => toggleListening(!listening)}>
+        {listening ? '关闭精听' : '逐句精听'}
+      </button>
+      {listening && <>
+        <p className="text-xs text-muted">只用本机英语语音。连续精听从核对后的本句开始，按设置次数重复每句，保留当前取词和笔记。</p>
+        <LocalVoice text={sentence} article={sentences} index={index} />
+      </>}
+    </div>}
     {clauses.length > 1 && <p className="break-words text-muted">按连接词试读 · {clauses.join(' ／ ')}<br />先找主句的主语和谓语，再判断各段表达条件、时间还是原因。</p>}
     {words.length ? <div className="flex flex-wrap gap-2">{words.map(w => <button key={w} aria-pressed={word === w}
       className={'ui-btn ui-btn-sm max-w-full break-all ' + (word === w ? 'ui-btn-primary' : '')} onClick={() => chooseWord(w)}>{w}</button>)}</div> : <p>输入至少一个英文单词后可点选。</p>}

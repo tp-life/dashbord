@@ -77,6 +77,15 @@ function makeWave(samples: Uint8Array<ArrayBuffer>) {
   return new Blob([header, samples], { type: 'audio/wav' })
 }
 
+/** speechExcerpt 接收本轮 16 kHz 单声道 PCM 采样和毫秒区间，返回精确裁切的本机 WAV。
+ * 无效区间不创建音频。每毫秒 16 个双字节采样，使用半开区间，避免原生播放器按进度事件停止时多播下一句。
+ */
+export function speechExcerpt(samples: SpeechAudio['samples'], { start_ms, end_ms }: Interval): Blob | undefined {
+  if (!Number.isSafeInteger(start_ms) || !Number.isSafeInteger(end_ms) ||
+      start_ms < 0 || start_ms >= end_ms || end_ms > samples.byteLength / 32) return
+  return makeWave(samples.subarray(start_ms * 32, end_ms * 32))
+}
+
 /** encodeSpeech 接收已试听的音频采样，返回确认请求用的 Base64。分块转换防止大数组展开时调用栈溢出，无额外读盘。 */
 export function encodeSpeech(samples: Uint8Array) {
   let binary = ''

@@ -63,6 +63,24 @@ export function SpeechRequest(props: Request) {
     window.addEventListener('offline', offline)
     return () => window.removeEventListener('offline', offline)
   }, [status])
+  const personal = !!props.job
+  useEffect(() => {
+    if (!personal) return
+    /** suspend 无参数，离开录音页时撤销未用的许可并停止等待，无返回值。请求已发出时无法保证服务商未扣费。 */
+    function suspend() {
+      if (!active.current && !ticket.current) return
+      cancel()
+      warn('已停止本轮转写操作。请重新预览，若已经发送请先核对用量。')
+    }
+    /** hidden 无参数，仅页面隐藏时撤销，回到前台不自动重发音频。无返回值或外部错误。 */
+    function hidden() { if (document.hidden) suspend() }
+    document.addEventListener('visibilitychange', hidden)
+    window.addEventListener('pagehide', suspend)
+    return () => {
+      document.removeEventListener('visibilitychange', hidden)
+      window.removeEventListener('pagehide', suspend)
+    }
+  }, [personal])
   useEffect(() => () => {
     active.current?.abort()
     revoke(ticket.current)
@@ -77,7 +95,7 @@ export function SpeechRequest(props: Request) {
 
   /** perform 接收用户操作，异步完成单个步骤，无业务返回。仅确认分支序列化音频，预览失败不会重试，鉴权失效立即退出工作区。 */
   async function perform(action: 'preview' | 'run') {
-    if (active.current || (props.job && !props.allowed())) return
+    if (active.current || (props.job && (document.hidden || !props.allowed()))) return
     const request = new AbortController()
     active.current = request
     const signal = request.signal
