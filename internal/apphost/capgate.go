@@ -34,6 +34,13 @@ var capRules = []wbfeatures.CapRule{
 	capRule(http.MethodGet, "/projects-hub/{id}/git/source", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/{id}/git/compare/view", features.CapFileBrowser),
 	capRule(http.MethodPost, "/projects-hub/{id}/git/{op}", features.CapProjectScripts),
+	// 单段操作规则不覆盖下一级预览。预览可能返回本机原件、命令或确认凭据，必须与对应写入使用相同权限。
+	// 工作树清单、冲突进度、储藏列表与提交记录的只读请求仍可独立使用。
+	capRule(http.MethodPost, "/projects-hub/{id}/git/discard/preview", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/stash/preview", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/worktrees/preview", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/history/preview", features.CapProjectScripts),
+	capRule(http.MethodPost, "/projects-hub/{id}/git/sequence/preview", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/git/stage", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/git/unstage", features.CapProjectScripts),
 	capRule(http.MethodPost, "/projects-hub/{id}/git/discard", features.CapProjectScripts),

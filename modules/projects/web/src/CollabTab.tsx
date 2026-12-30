@@ -17,7 +17,8 @@ import {
   RefreshCw,
   XCircle,
 } from 'lucide-react'
-import { CAP, Dialog, Field, useCapability, useLiveEvent, useSettingsChanged, useShell } from './runtime'
+import { useGitWriteAccess } from './useGitWriteAccess'
+import { Dialog, Field, useLiveEvent, useSettingsChanged, useShell } from './runtime'
 import { Card, EmptyState, Notice, Pill, Segmented, Tag } from './runtime'
 import {
   collabApi,
@@ -60,7 +61,7 @@ export function CollabTab({
   const [busyKey, setBusyKey] = useState('')
   const [expandedIssue, setExpandedIssue] = useState<number | null>(null)
 
-  const capability = useCapability(CAP.projectScripts)
+  const capability = useGitWriteAccess(project)
   const [creating, setCreating] = useState<{ id: string; caps: PlatformCapabilities }>()
   const [reviewTarget, setReviewTarget] = useState<{ project: string; pr: RemotePR }>()
   const [review, setReview] = useState<RemotePR | null>(null)
@@ -70,6 +71,14 @@ export function CollabTab({
   const request = useRef(0)
   const writing = useRef(false)
   const current = refs?.find((ref) => ref.kind === 'local' && ref.name === branch.trim())
+
+  // 远端协作可以继续浏览。只撤销针对旧目录的本地检出意图，避免恢复授权后沿用旧分支名。
+  useLayoutEffect(() => {
+    setReview(null)
+    setRefs(null)
+    setBranch('')
+    setCheckoutError('')
+  }, [project.local_dir, capability.available])
 
   /** 无参数，返回 Promise<void>。筛选切换时忽略上一次加载的回执，出错后允许刷新。 */
   const load = useCallback(async () => {
@@ -128,12 +137,13 @@ export function CollabTab({
 
   /** 根据 pr（RemotePR）读取本地引用并显示预览。返回 Promise<void>，读取失败时禁止继续。 */
   const previewPR = async (pr: RemotePR) => {
+    if (!capability.isCurrent()) return
     const seq = request.current
     setBusyKey(`preview:${pr.number}`)
     try {
       const local = await projectsApi.refs(project.id)
       // 仓库或账号可能在读取本地分支时改变。旧响应不得重新打开已撤下的预览。
-      if (seq !== request.current) return
+      if (seq !== request.current || !capability.isCurrent()) return
       setRefs(local)
       setBranch(`${caps?.provider === 'gitlab' ? 'mr' : 'pr'}-${pr.number}`)
       setCheckoutError('')
@@ -147,7 +157,7 @@ export function CollabTab({
 
   /** 无参数，返回 Promise<void>。界面预检只用于提示，服务端会重新核对目标、工作区和提交。 */
   const checkoutPR = async () => {
-    if (writing.current || !review?.source_key || !review.head_sha || current || !branch.trim()) return
+    if (!capability.isCurrent() || writing.current || !review?.source_key || !review.head_sha || current || !branch.trim()) return
     writing.current = true
     setBusyKey(`checkout:${review.number}`)
     setCheckoutError('')
@@ -274,7 +284,7 @@ export function CollabTab({
         </div>
       </div>
 
-      {review && (
+      {capability.available && review && (
         <Dialog
           title={`检出 #${review.number} 到新分支`}
           description={review.title}

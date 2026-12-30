@@ -1,28 +1,30 @@
 /** 分支页的本机工作树管理。展开时才扫描设备，预览期间锁定原选择，执行失败保留现场并提示核对。 */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { openApi, scriptsApi, type Opener, type ScriptRun } from './api'
-import { CAP, Notice, useCapability, useLiveEvent, useShell } from './runtime'
+import { Notice, useLiveEvent, useShell } from './runtime'
 import { applyTree, listTrees, previewTree, type TreeCatalog, type TreeChoice, type TreePreview, type TreeRow } from './worktrees'
 
 const labels = { checkout: '检出已有分支', worktree: '创建分支和工作树', remove: '移除工作树', port: '更新端口', open: '打开编辑器', run: '运行命令' }
-type Props = { id: string; seq: number; onRun: (id: string) => void; onBumped: () => void }
+type Props = { writable: boolean; id: string; seq: number; onRun: (id: string) => void; onBumped: () => void }
 type Choose = (choice: TreeChoice) => void
 
-/** 接收 props（项目、刷新序号与更新回调），返回折叠入口。关闭时销毁目录和授权草稿，无外部写入或异常。 */
+/** 接收 Props（项目、写权限、刷新序号与更新回调），返回折叠入口。关闭时销毁目录和授权草稿，无外部写入或异常。 */
 export function WorktreesPanel(props: Props) {
   const [expanded, setExpanded] = useState(false)
   return <section className="ui-card min-w-0 space-y-3 p-3 text-[13px]">
     <button type="button" className="flex w-full items-center justify-between gap-3 text-left" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       <strong>本机工作树</strong><span className="text-xs text-muted">{expanded ? '收起' : '查看目录、端口与运行状态'}</span>
     </button>
-    {expanded && <TreeManager {...props} />}
+    {/* 权限变化时仅重建清单，保留面板的展开状态，清除旧操作预览和端口输入。 */}
+    {expanded && <TreeManager key={props.writable ? 'write' : 'read'} {...props} />}
   </section>
 }
 
-/** 以 id（项目）、seq（仓库更新序号）和 onBumped（刷新分支）渲染清单与二次确认。读取可取消，执行结果未知时禁止重试旧预览。 */
-function TreeManager({ id, seq, onRun, onBumped }: Props) {
+/** 接收 Props（项目、写权限、仓库更新序号、运行和刷新回调），返回清单与二次确认。
+ * 只读时保留路径和运行状态，不探测编辑器。读取可取消，执行结果未知时禁止重试旧预览。
+ */
+function TreeManager({ writable, id, seq, onRun, onBumped }: Props) {
   const { notify, confirm } = useShell()
-  const cap = useCapability(CAP.projectScripts)
   const [catalog, setCatalog] = useState<TreeCatalog>()
   const [preview, setPreview] = useState<TreePreview>()
   const [error, setError] = useState('')
@@ -41,7 +43,7 @@ function TreeManager({ id, seq, onRun, onBumped }: Props) {
     setBusy(true)
     setPreview(undefined)
     setError('')
-    void openApi.openers().then(reply => {
+    if (writable) void openApi.openers().then(reply => {
       if (ctl.signal.aborted) return
       const options = reply.display ? reply.openers.filter(app => app.kind === 'editor') : []
       setEditors(options)
@@ -55,10 +57,10 @@ function TreeManager({ id, seq, onRun, onBumped }: Props) {
     } finally {
       if (!ctl.signal.aborted) setBusy(false)
     }
-  }, [id])
+  }, [id, writable])
 
   // 刷新序号可能在写回期间更新，只在面板销毁时取消当前读取，避免写入结束后停在忙碌状态。
-  useEffect(() => () => request.current?.abort(), [])
+  useLayoutEffect(() => () => request.current?.abort(), [])
   useEffect(() => { void load() }, [load, seq])
   useLiveEvent(event => {
     if (event.type === 'projects.changed' || event.type === 'reset' || (event.task?.module === 'projects' && event.task.kind === 'script')) void load()
@@ -66,7 +68,7 @@ function TreeManager({ id, seq, onRun, onBumped }: Props) {
 
   /** 以 choice（用户选择）取得只读预览，返回完成通知。后台更新使原请求失效，阻断原因在面板内展示。 */
   async function choose(choice: TreeChoice) {
-    if (!catalog || busy || writing.current) return
+    if (!writable || !catalog || busy || writing.current) return
     request.current?.abort()
     const ctl = new AbortController()
     request.current = ctl
@@ -84,7 +86,7 @@ function TreeManager({ id, seq, onRun, onBumped }: Props) {
 
   /** 接收可选 run（已登记的命令），返回一次确认的完成通知。停止只传运行标识，禁止把进程号作为授权。 */
   async function execute(run?: ScriptRun) {
-    if (writing.current || (!run && !preview) || request.current?.signal.aborted) return
+    if (!writable || writing.current || (!run && !preview) || !request.current || request.current.signal.aborted) return
     writing.current = true
     setBusy(true)
     setPreview(undefined)
@@ -119,7 +121,7 @@ function TreeManager({ id, seq, onRun, onBumped }: Props) {
       </select>}
     </div>
     {error && <Notice tone="error">{error}</Notice>}
-    {preview && <div role="region" aria-label="工作树操作预览" className="space-y-2 rounded-md border border-hairline p-3">
+    {writable && preview && <div role="region" aria-label="工作树操作预览" className="space-y-2 rounded-md border border-hairline p-3">
       <strong>{labels[preview.request.action]} · {preview.plan.tree.branch || '游离提交'}</strong>
       <p className="select-text break-all font-mono text-xs">{preview.plan.tree.path}<br />{preview.plan.tree.head}</p>
       <p>{preview.plan.port ? 'PORT=' + preview.plan.port : '不覆盖 PORT'}</p>
@@ -128,20 +130,20 @@ function TreeManager({ id, seq, onRun, onBumped }: Props) {
       {preview.request.action === 'remove' && <p>已核对合入 {preview.plan.target}。将删除该工作目录及其本机端口设置，保留分支。请确认没有其他程序正在使用。</p>}
       {preview.plan.command && <p className="break-all">将执行 <code>{preview.plan.command}</code>。项目脚本可能执行任意代码，请先确认此工作树及依赖可信。</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="ui-btn ui-btn-primary" disabled={busy || (preview.request.action === 'run' && !cap.available)} onClick={() => void execute()}>确认{labels[preview.request.action]}</button>
+        <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={() => void execute()}>确认{labels[preview.request.action]}</button>
         <button type="button" className="ui-btn ui-btn-ghost" onClick={() => setPreview(undefined)}>取消</button>
       </div>
     </div>}
     {catalog && <fieldset className="min-w-0 space-y-3 disabled:opacity-60" disabled={busy || !!preview} hidden={!!preview}>
       {!catalog.processes_known && <p>无法完整读取本用户的进程目录，移除已停用。</p>}
-      {catalog.rows.map(row => <TreeItem key={row.path + ':' + row.port} row={row} editor={editor} canRun={cap.available} choose={choose} stop={stop} />)}
-      <TreeCreation catalog={catalog} choose={choose} />
+      {catalog.rows.map(row => <TreeItem key={row.path + ':' + row.port} row={row} editor={editor} writable={writable} choose={choose} stop={stop} />)}
+      {writable && <TreeCreation catalog={catalog} choose={choose} />}
     </fieldset>}
   </>
 }
 
-/** 输入 row（单树状态）、editor（编辑器）、canRun（能力）及 choose、stop 回调，返回操作行。异常目录只展示原因，禁用写入口。 */
-function TreeItem({ row, editor, canRun, choose, stop }: { row: TreeRow; editor: string; canRun: boolean; choose: Choose; stop: (run: ScriptRun) => void }) {
+/** 输入 row（单树状态）、editor（编辑器）、writable（布尔写权限）及 choose、stop 回调，返回操作行。异常目录只展示原因，禁用写入口。 */
+function TreeItem({ row, editor, writable, choose, stop }: { row: TreeRow; editor: string; writable: boolean; choose: Choose; stop: (run: ScriptRun) => void }) {
   const [port, setPort] = useState(row.port ? String(row.port) : '')
   const [script, setScript] = useState('')
   const tree = { path: row.path, branch: row.branch, head: row.head }
@@ -160,12 +162,12 @@ function TreeItem({ row, editor, canRun, choose, stop }: { row: TreeRow; editor:
         {row.port ? ' · PORT=' + row.port + (row.occupied ? ' 已占用或不可用' : ' 可用') : ' · 未指定端口'}
         {!!row.pids?.length && ' · 进程 PID ' + row.pids.join('、')}
       </p>
-      {row.runs?.map(run => <button key={run.id} type="button" className="ui-btn ui-btn-ghost" onClick={() => stop(run)}>停止 {run.name}</button>)}
-      <div className="flex flex-wrap items-center gap-2">
+      {writable && row.runs?.map(run => <button key={run.id} type="button" className="ui-btn ui-btn-ghost" onClick={() => stop(run)}>停止 {run.name}</button>)}
+      {writable && <div className="flex flex-wrap items-center gap-2">
         {editor && <button type="button" className="ui-btn ui-btn-ghost" onClick={() => choose({ action: 'open', tree, editor })}>打开</button>}
         <input aria-label="工作树端口" className="ui-input w-28" type="number" min={1024} max={65535} placeholder="端口" value={port} onChange={e => setPort(e.target.value)} />
         <button type="button" className="ui-btn ui-btn-ghost" disabled={Number(port) === row.port} onClick={() => choose({ action: 'port', tree, port: Number(port) })}>{port ? '设置端口' : '清除端口'}</button>
-        {canRun && !!row.scripts?.length && <>
+        {!!row.scripts?.length && <>
           <select aria-label="根目录命令" className="ui-input max-w-full" value={selected} onChange={e => setScript(e.target.value)}>
             <option value="">选择根目录命令</option>
             {row.scripts.map(sc => <option key={sc.id} value={sc.id}>{sc.command}</option>)}
@@ -173,7 +175,7 @@ function TreeItem({ row, editor, canRun, choose, stop }: { row: TreeRow; editor:
           <button type="button" className="ui-btn ui-btn-ghost" disabled={!selected || row.occupied || Number(port) !== row.port} onClick={() => choose({ action: 'run', tree, script_id: selected })}>预览运行</button>
         </>}
         {!row.main && !row.current && <button type="button" className="ui-btn ui-btn-ghost ml-auto" disabled={!!row.blockers.length} onClick={() => choose({ action: 'remove', tree })}>预览移除</button>}
-      </div>
+      </div>}
       {!row.main && !row.current && !!row.blockers.length && <p className="text-xs text-muted">暂不可移除 · {row.blockers.join('。')}</p>}
     </>}
   </article>

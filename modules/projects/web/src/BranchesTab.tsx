@@ -1,13 +1,14 @@
 /** 本机分支列表和切换操作。自动保存的储藏只显示在当前项目，不写入任务和项目同步数据。 */
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, GitBranch, Loader2, Plus, Tag as TagIcon, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
+import { useGitWriteAccess } from './useGitWriteAccess'
 import { WorktreesPanel } from './WorktreesPanel'
 import { Dialog, Field } from './runtime'
 import { Card, Notice } from './runtime'
 import { gitOpsApi, isDirty, projectsApi, relTime, type GitRef, type GitStatus, type HubProject } from './api'
 
-/** 接收项目、Git 状态、刷新序号和更新回调，返回分支视图。切换中断时保留恢复指引供用户核对。 */
+/** 接收项目参数对象（HubProject、GitStatus、刷新序号和更新回调），返回分支视图。切换中断时保留恢复指引供用户核对。 */
 export function BranchesTab({
   project,
   status,
@@ -24,6 +25,7 @@ export function BranchesTab({
   onBumped: () => void
 }) {
   const { notify, confirm } = useShell()
+  const write = useGitWriteAccess(project)
   const [refs, setRefs] = useState<GitRef[] | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -34,25 +36,33 @@ export function BranchesTab({
   useEffect(() => { setStashNote('') }, [project.id, project.local_dir])
   const [autoStash, setAutoStash] = useState(true)
 
-  const load = useCallback(() => {
-    projectsApi.refs(project.id).then(
+  // 切换目录或撤权后废弃起点和新分支名，恢复权限时必须由用户重新发起。
+  useEffect(() => {
+    setCreating(false)
+    setNewName('')
+    setBaseRef('')
+  }, [project.id, project.local_dir, write.available])
+
+  // 只读模式仍可查看分支和标签。重新绑定、切换项目或收到刷新序号后，旧分支响应不能覆盖新列表。
+  useEffect(() => {
+    const controller = new AbortController()
+    projectsApi.refs(project.id, controller.signal).then(
       (r) => {
+        if (controller.signal.aborted) return
         setRefs(r)
         setError('')
       },
-      (e) => setError(e.message),
+      (e) => { if (!controller.signal.aborted) setError(e.message) },
     )
-  }, [project.id])
-
-  useEffect(() => {
-    load()
-  }, [load, seq])
+    return () => controller.abort()
+  }, [project.id, project.local_dir, seq])
 
   const dirty = isDirty(status || project.git)
   const localBranches = (refs || []).filter((r) => r.kind === 'local')
 
   /** 接收 name（本地分支名）和 withStash（是否先储藏），返回异步处理结果。失败后重新读取实际状态。 */
   const doSwitch = async (name: string, withStash = false) => {
+    if (!write.isCurrent()) return
     setBusy(true)
     try {
       const r = await gitOpsApi.branch(project.id, { action: 'switch', name, auto_stash: withStash })
@@ -70,6 +80,7 @@ export function BranchesTab({
     }
   }
 
+  /** 接收 name（字符串，本地分支名），无返回值。存在改动时先取得储藏确认，过期确认不执行。 */
   const handleSwitch = (name: string) => {
     if (dirty) {
       confirm({
@@ -85,7 +96,7 @@ export function BranchesTab({
 
   /** 无参数，按输入的新名称和起点创建并切换，返回异步处理结果。失败时不自动清理可能已经生成的储藏。 */
   const handleCreate = async () => {
-    if (!newName.trim()) return
+    if (!write.isCurrent() || !newName.trim()) return
     setBusy(true)
     try {
       const r = await gitOpsApi.branch(project.id, {
@@ -111,13 +122,16 @@ export function BranchesTab({
     }
   }
 
+  /** 接收 name（字符串，待删除分支），无返回值。确认后再次核对工作树，Git 拒绝时保留分支并提示。 */
   const handleDelete = (name: string) => {
     confirm({
       title: `删除本地分支「${name}」？`,
       description: '仅执行安全删除（git branch -d），若分支存在未合并的提交会被 Git 自动拒绝。',
       danger: true,
       confirmLabel: '安全删除',
+      /** 无参数，返回删除操作的完成信号。宿主保留的旧确认即使稍后被点击也不能写入新工作树。 */
       onConfirm: async () => {
+        if (!write.isCurrent()) return
         setBusy(true)
         try {
           const r = await gitOpsApi.branch(project.id, { action: 'delete', name })
@@ -145,7 +159,8 @@ export function BranchesTab({
 
   return (
     <div className="space-y-5">
-      {project.local_dir && !project.archived && <WorktreesPanel onRun={onRun} key={project.id + project.local_dir} id={project.id} seq={seq} onBumped={onBumped} />}
+      {!write.available && <Notice tone="info">当前环境只能查看分支与工作树，无法切换或修改。</Notice>}
+      {project.local_dir && !project.archived && <WorktreesPanel onRun={onRun} key={JSON.stringify([project.id, project.local_dir])} writable={write.available} id={project.id} seq={seq} onBumped={onBumped} />}
       {stashNote && <div role="status" className="ui-card flex flex-wrap items-center gap-3 p-3 text-xs">
         <p className="min-w-0 flex-1 break-all select-text">{stashNote}</p>
         <button type="button" className="ui-btn ui-btn-ghost" onClick={() => setStashNote('')}>关闭</button>
@@ -159,7 +174,7 @@ export function BranchesTab({
             title={`${s.title} · ${items.length}`}
             flush
             actions={
-              s.kind === 'local' ? (
+              write.available && s.kind === 'local' ? (
                 <button type="button" className="ui-btn h-8" disabled={busy} onClick={() => setCreating(true)}>
                   <Plus className="h-3.5 w-3.5" /> 新建分支
                 </button>
@@ -183,7 +198,7 @@ export function BranchesTab({
                   )}
                   <span className="hidden min-w-0 flex-1 truncate text-[12.5px] text-muted sm:inline">{r.subject}</span>
                   <span className="shrink-0 text-right text-[12px] text-muted sm:w-20">{relTime(r.at)}</span>
-                  {s.kind === 'local' && !r.current && (
+                  {write.available && s.kind === 'local' && !r.current && (
                     <div className="flex shrink-0 items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
                       <button type="button" className="ui-btn h-6 px-2 text-[11.5px]" disabled={busy} onClick={() => handleSwitch(r.name)}>
                         切换
@@ -209,7 +224,7 @@ export function BranchesTab({
         <ArrowUp className="inline h-3 w-3" /> 领先 / <ArrowDown className="inline h-3 w-3" /> 落后于上游分支；安全边界下仅支持普通切换、创建与已合并删除（-d）。
       </p>
 
-      {creating && (
+      {write.available && creating && (
         <Dialog
           title="新建本地分支"
           description="创建后自动切换到新分支。"

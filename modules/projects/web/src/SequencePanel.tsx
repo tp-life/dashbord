@@ -32,6 +32,7 @@ type Result = {
 type Props = {
   project: HubProject
   status: GitStatus
+  writable: boolean
   disabled: boolean
   changed: (reply?: Result) => void
   select: (path: string) => void
@@ -42,10 +43,10 @@ function fullRef(ref: GitRef) {
   return (ref.kind === 'remote' ? 'refs/remotes/' : 'refs/heads/') + ref.name
 }
 
-/** 接收项目、当前状态、互斥标志、刷新和定位冲突回调，返回操作进度及二次确认弹窗。
+/** 接收 Props（项目、当前状态、写权限、互斥标志、刷新和定位冲突回调），返回操作进度及二次确认弹窗。
  * 操作回执不明确时清除旧批准并刷新。只有仍处于相同工作树的组件才处理晚到回包。
  */
-export function SequencePanel({ project, status, disabled, changed, select }: Props) {
+export function SequencePanel({ project, status, writable, disabled, changed, select }: Props) {
   const url = '/api/projects-hub/' + encodeURIComponent(project.id) + '/git/sequence'
   const [state, setState] = useState<Progress>()
   const [reload, setReload] = useState(0)
@@ -126,7 +127,7 @@ export function SequencePanel({ project, status, disabled, changed, select }: Pr
 
   /** 接收 command（一次固定操作），返回复核结果。确认只发送已展示过的参数，失败时不自动重跑。 */
   async function request(command: Choice) {
-    if (disabled || writing.current || (preview && !ack)) return
+    if (!writable || disabled || writing.current || (preview && !ack)) return
     writing.current = true
     setBusy(true)
     setError('')
@@ -183,11 +184,11 @@ export function SequencePanel({ project, status, disabled, changed, select }: Pr
       {state?.step && <span className="text-xs">{state.step} / {state.total}</span>}
       <button type="button" className="ui-btn ui-btn-ghost ml-auto text-xs" disabled={busy}
         onClick={() => { setReload(n => n + 1); setError('') }}>刷新进度</button>
-      {state && !active && !state.blocked && <button type="button" className="ui-btn text-xs"
+      {writable && state && !active && !state.blocked && <button type="button" className="ui-btn text-xs"
         disabled={busy || disabled || !state.head || !state.branch || !!state.changed.length}
         onClick={() => { setError(''); setOpen(true) }}>选择操作</button>}
     </div>
-    {state && !active && !state.blocked && (!state.head || !state.branch || !!state.changed.length) &&
+    {writable && state && !active && !state.blocked && (!state.head || !state.branch || !!state.changed.length) &&
       <p className="text-xs text-muted">新操作需要已有提交的本地分支和干净工作树。请先提交或储藏改动。</p>}
     {readingError && <Notice tone="error">{readingError}</Notice>}
     {outcome && <p role="status" className="whitespace-pre-wrap break-all text-xs">{outcome}</p>}
@@ -196,18 +197,18 @@ export function SequencePanel({ project, status, disabled, changed, select }: Pr
     {state && active && <>
       <p className="break-all text-xs">起点 {state.original} · 目标 {state.target}</p>
       {state.conflicts.length > 0 && <>
-        <p>请在本机编辑文件消除冲突，核对后逐个暂存。下方路径可定位到文件差异。</p>
+        <p>{writable ? '请在本机编辑文件消除冲突，核对后逐个暂存。' : ''}下方路径可定位到文件差异。</p>
         <div className="max-h-40 overflow-auto">{state.conflicts.map(path =>
           <button type="button" className="block break-all py-1 text-left font-mono text-xs text-tone-info"
             key={path} onClick={() => select(path)}>{path}</button>)}</div>
       </>}
-      {!!state.untracked && <p>请先移开 {state.untracked} 个未跟踪文件，再刷新进度。</p>}
-      {!!state.unstaged && <p>仍有 {state.unstaged} 个文件含未暂存改动，请核对后再继续。</p>}
-      <div className="flex flex-wrap gap-2">{state.controls.map(action =>
+      {!!state.untracked && <p>{state.untracked} 个未跟踪文件。{writable && '请先移开文件，再刷新进度。'}</p>}
+      {!!state.unstaged && <p>仍有 {state.unstaged} 个文件含未暂存改动。{writable && '请核对后再继续。'}</p>}
+      {writable && <div className="flex flex-wrap gap-2">{state.controls.map(action =>
         <button type="button" className={'ui-btn ' + (action === 'continue' ? 'ui-btn-primary' : '')} key={action}
-          disabled={disabled || busy} onClick={() => void request({ kind: active, action })}>{steps[action]}</button>)}</div>
+          disabled={disabled || busy} onClick={() => void request({ kind: active, action })}>{steps[action]}</button>)}</div>}
     </>}
-    {(open || preview) && <Dialog title={choice ? steps[choice.action] + ' · ' + operations[choice.kind] : '选择操作和目标'}
+    {writable && (open || preview) && <Dialog title={choice ? steps[choice.action] + ' · ' + operations[choice.kind] : '选择操作和目标'}
       description={project.name} onClose={dismiss} footer={<>
         <button type="button" className="ui-btn" onClick={dismiss} disabled={busy}>取消</button>
         {choice?.action === 'start' && <button type="button" className="ui-btn" disabled={busy} onClick={() => setPreview(undefined)}>返回修改</button>}

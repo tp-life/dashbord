@@ -15,6 +15,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react'
+import { useGitWriteAccess } from './useGitWriteAccess'
 import { useShell } from './runtime'
 import { Card, EmptyState, Notice } from './runtime'
 import { useResourceSuspension } from './useResourceVisibility'
@@ -66,6 +67,7 @@ export function ChangesTab({
   onBumped: () => void
 }) {
   const { notify, confirm } = useShell()
+  const write = useGitWriteAccess(project)
   const [sel, setSel] = useState<{ path: string; staged: boolean } | null>(null)
   const recoveryRequest = useRef(0)
   // 项目变更或组件卸载后，使仍在飞行中的本机路径查询失效。
@@ -79,7 +81,7 @@ export function ChangesTab({
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
-  // Commit composer state
+  // 手写的说明仅保留在当前工作树内。清空确认意图不应连带丢失手写内容。
   const [msg, setMsg] = useState('')
   const [history, setHistory] = useState<{ project: string; root?: string; draft?: { message: string; amend: boolean } }>()
   const [savedRefs, setSavedRefs] = useState<string[]>([])
@@ -124,8 +126,15 @@ export function ChangesTab({
   }, [loadStashes])
 
   useEffect(() => {
-    projectAiApi.status().then((r) => setAiReady(r.configured), () => setAiReady(false))
-  }, [loadStashes])
+    // 没有提交入口时无需探测生成能力。旧项目的响应不能开启当前项目的提交助手。
+    setAiReady(false)
+    if (!write.available) return
+    let active = true
+    projectAiApi.status().then(r => { if (active) setAiReady(r.configured) }, () => {
+      // 状态读取失败时保持关闭，仍可手动编辑提交说明。
+    })
+    return () => { active = false }
+  }, [project.id, project.local_dir, write.available])
 
   /** 无参数及返回值。丢弃仍在生成的临时内容，保留已编辑的提交说明。多次撤权无需重复请求。 */
   const discardAI = () => {
@@ -134,6 +143,15 @@ export function ChangesTab({
     setAiPreview('')
     setAiBusy(false)
   }
+  // 只清除依赖写权限的预览、批准和生成内容，保留当前文件选择和同一工作树内手写的说明。
+  useLayoutEffect(() => {
+    if (write.available) return
+    discardAI()
+    setHistory(undefined)
+    setPartial(undefined)
+    setReview(undefined)
+    setAmend(false)
+  }, [write.available])
   useAIInvalidation(discardAI)
   useResourceSuspension(discardAI)
   // 在新项目首次绘制前清除上个项目的说明。迟到的回调不能再写入新的编辑框。
@@ -176,7 +194,9 @@ export function ChangesTab({
     return () => { active = false }
   }, [project.id, sel, status])
 
+  /** 接收 body（文件路径数组或全部标志），返回暂存完成信号。失去写权限时忽略，失败提示且不自动重试。 */
   const runStage = async (body: { paths?: string[]; all?: boolean }) => {
+    if (!write.isCurrent()) return
     setBusy(true)
     try {
       const r = await gitOpsApi.stage(project.id, body)
@@ -188,7 +208,9 @@ export function ChangesTab({
     }
   }
 
+  /** 接收 body（文件路径数组或全部标志），返回取消暂存的完成信号。失去写权限时忽略，失败由宿主提示。 */
   const runUnstage = async (body: { paths?: string[]; all?: boolean }) => {
+    if (!write.isCurrent()) return
     setBusy(true)
     try {
       const r = await gitOpsApi.unstage(project.id, body)
@@ -214,10 +236,13 @@ export function ChangesTab({
 
   /** 接收 f（列表项），返回异步核对结果。弹窗只批准服务端重新获取的精确版本，失败不隐式重试。 */
   async function runDiscard(f: FileChange) {
+    if (!write.isCurrent()) return
     const untracked = f.kind === 'untracked'
     setBusy(true)
     try {
       const view = await gitOpsApi.discardPreview(project.id, f.path, untracked)
+      // 预览读取和宿主确认都跨越异步边界。切换目录、撤权或离开面板后旧确认不能再提示或提交。
+      if (!write.isCurrent()) return
       const details = view.missing ? '该文件已从工作区删除，将从索引还原。'
         : (untracked ? '从工作区移出当前文件。' : '将工作区文件还原为当前索引内容。') +
           '原件（' + view.size.toLocaleString() + ' 字节）保留在此工作树的 Git 私有目录。原件可能含敏感内容，需手动清理，移除工作树前请另存。'
@@ -228,6 +253,7 @@ export function ChangesTab({
         confirmLabel: untracked ? '保留原件并移出' : '还原工作区文件',
         /** 无参数，返回本次确认的执行结果。失去回执时重新列出本机原件，避免重复丢弃新内容。 */
         onConfirm: async () => {
+          if (!write.isCurrent()) return
           setBusy(true)
           try {
             const r = await gitOpsApi.discard(project.id, f.path, untracked, view.token)
@@ -253,6 +279,7 @@ export function ChangesTab({
 
   /** 接收 approval（AIApproval，已核对的授权），返回 Promise<void>。只在收到完整回答后替换草稿，失败保留原文。 */
   const generateAI = async (approval: AIApproval) => {
+    if (!write.isCurrent()) return
     aiAbort.current?.abort()
     const ctrl = new AbortController()
     aiAbort.current = ctrl
@@ -279,6 +306,7 @@ export function ChangesTab({
 
   /** 接收可选的已批准操作，缺省时保存当前改动。返回异步执行结果，部分成功时也刷新，禁止自动重发。 */
   async function runStash(selection?: StashSelection & { token: string }) {
+    if (!write.isCurrent()) return
     setBusy(true)
     setStashError('')
     setStashOutcome('')
@@ -314,7 +342,8 @@ export function ChangesTab({
   return (
     <div className="space-y-4">
       {/* 同一文件切换到冲突视图后滚动到差异。序列中断和成功均刷新本机仓库，不自动提交已暂存文件。 */}
-      <SequencePanel key={JSON.stringify([project.id, project.local_dir])} project={project} status={status}
+      {!write.available && <Notice tone="info">当前工作树为只读。仍可查看文件差异、储藏和操作进度。</Notice>}
+      <SequencePanel key={JSON.stringify([project.id, project.local_dir, write.available])} writable={write.available} project={project} status={status}
         disabled={busy || aiBusy} select={path => {
           setSel({ path, staged: false })
           document.getElementById('project-work-diff')?.scrollIntoView({ block: 'nearest' })
@@ -327,7 +356,7 @@ export function ChangesTab({
           onBumped()
         }} />
       {/* 仅接受当前项目与工作树的回执。失败时重新加载状态并保留原始提交草稿。 */}
-      {history?.project === project.id && history.root === project.local_dir &&
+      {write.available && history?.project === project.id && history.root === project.local_dir &&
         <HistoryReview project={project} initial={history.draft} close={() => setHistory(undefined)}
           changed={reply => {
             if (reply?.status) onStatusChanged(reply.status, reply.project)
@@ -347,7 +376,7 @@ export function ChangesTab({
         </div>
         {savedRefs.map(ref => <code className="block select-all break-all" key={ref}>{ref}</code>)}
       </div>}
-      {review && <StashReview project={project.id} entry={review.entry} action={review.action}
+      {write.available && review && <StashReview project={project.id} entry={review.entry} action={review.action}
         close={() => setReview(undefined)} submit={runStash} />}
       {recovery?.project === project.id && <section className="ui-card space-y-2 p-3 text-xs">
         <div className="flex items-center justify-between">
@@ -376,9 +405,9 @@ export function ChangesTab({
             <span className="rounded-full bg-surface-sunken px-2 font-mono text-[11px] text-muted">{stashes.length}</span>
           </button>
           <button type="button" className="ui-btn ui-btn-ghost text-xs" onClick={() => void readRecoveries()}>本机恢复列表</button>
-          <button type="button" className="ui-btn ui-btn-ghost text-xs" disabled={busy || aiBusy}
-            onClick={() => setHistory({ project: project.id, root: project.local_dir })}>历史与恢复</button>
-          {files.length > 0 && (
+          {write.available && <button type="button" className="ui-btn ui-btn-ghost text-xs" disabled={busy || aiBusy}
+            onClick={() => setHistory({ project: project.id, root: project.local_dir })}>历史与恢复</button>}
+          {write.available && files.length > 0 && (
             <div className="ml-auto flex flex-wrap items-center gap-2">
               <input
                 className="ui-input h-7 w-44 text-[12px]"
@@ -399,7 +428,7 @@ export function ChangesTab({
         {stashOpen && (
           <div className="border-t border-hairline-soft">
             <div className="flex items-center justify-between gap-2 px-4 py-2 text-xs">
-              <span className="text-muted">应用和新分支恢复都会保留原储藏</span>
+              <span className="text-muted">{write.available ? '应用和新分支恢复都会保留原储藏' : '本机储藏记录'}</span>
               <button type="button" className="ui-btn ui-btn-ghost" disabled={busy} onClick={loadStashes}>刷新储藏</button>
             </div>
             {stashOutcome && <Notice tone="error">{stashOutcome}</Notice>}
@@ -412,18 +441,20 @@ export function ChangesTab({
                   <span className="font-mono text-[11.5px] text-tone-info" title={st.oid}>{st.ref} · {st.oid.slice(0, 10)}</span>
                   <span className="min-w-0 flex-1 truncate text-ink">{st.message}</span>
                   <span className="text-[11.5px] text-muted">{relTime(st.at)}</span>
-                  <button type="button" className="ui-btn ui-btn-ghost h-6 px-2 text-[11.5px]" disabled={busy} onClick={() => setReview({ entry: st, action: 'apply' })}>
-                    应用
-                  </button>
-                  <button type="button" className="ui-btn h-6 px-2 text-[11.5px]" disabled={busy} onClick={() => setReview({ entry: st, action: 'pop' })}>
-                    弹出
-                  </button>
-                  <button type="button" className="ui-btn h-6 px-2 text-xs" disabled={busy} onClick={() => setReview({ entry: st, action: 'branch' })}>
-                    恢复到新分支
-                  </button>
-                  <button type="button" className="ui-btn ui-btn-ghost h-6 px-1.5 text-tone-error" disabled={busy} onClick={() => setReview({ entry: st, action: 'drop' })} title="删除">
-                    <Trash2 className="h-3 w-3" />
-                  </button>
+                  {write.available && <>
+                    <button type="button" className="ui-btn ui-btn-ghost h-6 px-2 text-[11.5px]" disabled={busy} onClick={() => setReview({ entry: st, action: 'apply' })}>
+                      应用
+                    </button>
+                    <button type="button" className="ui-btn h-6 px-2 text-[11.5px]" disabled={busy} onClick={() => setReview({ entry: st, action: 'pop' })}>
+                      弹出
+                    </button>
+                    <button type="button" className="ui-btn h-6 px-2 text-xs" disabled={busy} onClick={() => setReview({ entry: st, action: 'branch' })}>
+                      恢复到新分支
+                    </button>
+                    <button type="button" className="ui-btn ui-btn-ghost h-6 px-1.5 text-tone-error" disabled={busy} onClick={() => setReview({ entry: st, action: 'drop' })} title="删除">
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </>}
                 </div>
               ))
             )}
@@ -441,10 +472,10 @@ export function ChangesTab({
               title={`${files.length} 个改动文件`}
               actions={
                 <div className="flex items-center gap-1">
-                  <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" disabled={busy} onClick={() => void runStage({ all: true })} title="暂存全部改动与新文件">
+                  {write.available && <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" disabled={busy} onClick={() => void runStage({ all: true })} title="暂存全部改动与新文件">
                     <Plus className="h-3.5 w-3.5" /> 全暂存
-                  </button>
-                  {stagedCount > 0 && (
+                  </button>}
+                  {write.available && stagedCount > 0 && (
                     <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" disabled={busy} onClick={() => void runUnstage({ all: true })} title="取消全部暂存">
                       <Minus className="h-3.5 w-3.5" /> 全取消
                     </button>
@@ -483,7 +514,7 @@ export function ChangesTab({
                               {slash > 0 && <span className="ml-2 text-muted-soft">{f.path.slice(0, slash)}</span>}
                             </span>
                           </button>
-                          <div className="flex shrink-0 items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
+                          {write.available && <div className="flex shrink-0 items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
                             {gp.staged ? (
                               <button
                                 type="button"
@@ -518,7 +549,7 @@ export function ChangesTab({
                                 )}
                               </>
                             )}
-                          </div>
+                          </div>}
                         </div>
                       )
                     })}
@@ -527,7 +558,7 @@ export function ChangesTab({
               </div>
             </Card>
 
-            <Card
+            {write.available && <Card
               title="提交"
               actions={
                 aiReady ? (
@@ -588,11 +619,11 @@ export function ChangesTab({
                   </button>
                 </div>
               </div>
-            </Card>
+            </Card>}
           </div>
 
           <div id="project-work-diff" className="xl:sticky xl:top-4">
-            {partial?.project === project.id && <PartialStage key={JSON.stringify(partial)} {...partial}
+            {write.available && partial?.project === project.id && <PartialStage key={JSON.stringify(partial)} {...partial}
               close={() => setPartial(undefined)} refreshed={reply => {
                 setPartial(undefined)
                 setSel(null)
@@ -609,12 +640,12 @@ export function ChangesTab({
               <div className="overflow-hidden rounded-md border border-hairline">
                 <div className="bg-surface px-3 py-2">
                   <FileHeader diff={diff} />
-                  {diff.status === 'M' && !diff.binary && !diff.truncated && (diff.additions > 0 || diff.deletions > 0) ? (
+                  {write.available && (diff.status === 'M' && !diff.binary && !diff.truncated && (diff.additions > 0 || diff.deletions > 0) ? (
                     <button type="button" className="ui-btn mt-2 text-xs" disabled={busy}
                       onClick={() => setPartial({ project: project.id, path: sel.path, staged: sel.staged })}>
                       {sel.staged ? '按块或行取消暂存' : '按块或行暂存'}
                     </button>
-                  ) : <p className="mt-1 text-xs text-muted">此差异请按文件操作。</p>}
+                  ) : <p className="mt-1 text-xs text-muted">此差异请按文件操作。</p>)}
                 </div>
                 <div className="max-h-[66vh] overflow-y-auto border-t border-hairline">
                   <PatchBody diff={diff} />

@@ -57,6 +57,36 @@ export async function createDeliveryRepository(root) {
   return sample
 }
 
+/** 接收 sample（createDeliveryRepository 创建的独立样本），准备分支、储藏和同一文件的两层改动。
+ * 返回只读核对函数。必须先在干净样本上保存版本计划，已有远端、分支、改动或储藏时停止，避免覆盖非样本内容。
+ */
+export async function prepareAccessChanges(sample) {
+  assert.ok(await git(sample, 'rev-parse', 'HEAD') === sample.before && await git(sample, 'branch', '--show-current') === 'main' &&
+    !(await git(sample, 'remote')) && !(await git(sample, 'status', '--porcelain')) && !(await git(sample, 'stash', 'list')) &&
+    (await git(sample, 'branch', '--format=%(refname:short)')) === 'main', '访问联验需要独立的干净仓库')
+  const file = join(sample.repo, filename)
+  await git(sample, 'branch', 'access-spare')
+  await writeFile(file, 'held\n')
+  await git(sample, 'stash', 'push', '-m', 'access-saved', '--', filename)
+  await writeFile(file, 'access-index\n')
+  await git(sample, 'add', '--', filename)
+  await writeFile(file, 'access-working\n')
+  /** 无参数，返回工作树、分支、储藏和两层差异的本机快照。任一读取失败即中止，内容不进入报告。 */
+  async function snapshot() {
+    return Promise.all([
+      git(sample, 'worktree', 'list', '--porcelain'), git(sample, 'show-ref'), git(sample, 'stash', 'list', '--format=%H'),
+      git(sample, 'status', '--porcelain'), git(sample, 'diff', '--cached'), git(sample, 'diff'),
+    ])
+  }
+  const baseline = await snapshot()
+  assert.ok(baseline[2] && baseline[3] === 'MM ' + filename && baseline[4].includes('+access-index') &&
+    baseline[5].includes('+access-working'), '未能构造暂存和未暂存两层改动')
+  /** 无参数，返回仓库是否仍与本轮基线一致。只比较结果，不把文件内容、目录或对象号写入报告。 */
+  return async function unchanged() {
+    return (await snapshot()).every((value, i) => value === baseline[i])
+  }
+}
+
 /** 接收 legacy（旧程序路径）、build（新程序摘要）、root、left（临时根目录和设备目录字符串）及 children（进程数组）。
  * 返回迁移前的身份和版本样本。相同二进制、错误接口代际、非空库或不完整导入均中止，旧进程退出后才返回。 */
 export async function importDelivery(legacy, build, root, left, children) {

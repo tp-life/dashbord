@@ -39,9 +39,9 @@
 | Q24 | 集中版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认 | 跨仓库同号任务的实地操作 |
 | Q25 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护 | 离线双方改同一字段的真实平台确认 |
 | Q26 | 集中版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入 | 跨模块核对日程时间块未移动 |
-| Q27 | 集中版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复 | 高级历史操作的退出与恢复 |
-| Q28 | 集中版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险 | 两个真实服务并行运行 |
-| Q29 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护 | 进程外并发变更与中断恢复 |
+| Q27 | 集中版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs) | 写权限修复复测、高级历史操作的退出与恢复 |
+| Q28 | 集中版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险，[只读工作树对照](./projects-v2-implementation.md#项目访问撤回与恢复) | 受限入口修复复测、两个真实服务并行运行 |
+| Q29 | 集中版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护 | 撤权后旧确认失效、进程外并发变更与中断恢复 |
 | Q30 | 集中版 | [批量操作授权与回执隔离](../../modules/projects/batch_repository_test.go)，[只重试同版本且可见的失败项](../../modules/projects/web/tests/batch.test.mjs) | 真实多仓取消后续办 |
 | Q31 | 集中版 | [source](../../modules/projects/source_test.go) · 源码快照、按需读取、文件历史与逐行来源 | 移除阅读扩展后在界面继续使用 |
 | Q32 | 集中版 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移 | 图片及两种差异视图实机操作 |
@@ -2667,3 +2667,10 @@ git diff --check
 - **修复前失败**　服务器确认文件、脚本、本机服务均受限，仍有 7 组可用按钮，分别位于侧栏导入、空项目页头和设置、仅远端项目概览和设置、本地 Git 操作与发布中心。脚本按失败退出，未点击这些操作。另在宿主规则表发现批量目录导入缺少文件权限检查。
 - **已改源码，待复测**　批量导入和扫描分别检查文件权限，新增宿主 403 契约用例。项目页面分别按文件、脚本与本机服务能力提供入口，保留空项目创建、远端身份和版本记录。阶段末按[访问联验步骤](./projects-v2-implementation.md#项目访问撤回与恢复)复测新程序，随后再更新结论。单项能力在同一会话中动态变化及整包裁剪仍待验。
 - **数据与回退**　项目、任务和版本计划沿用原同步与备份路径。权限、弹窗意图、临时登录状态及报告均属本机运行态，按第 3 类排除。无新增表、偏好或同步消息。演练恢复项目开关并移除临时库。若界面回退，仍须保留宿主对导入路径的授权检查。
+
+### Phase 9 · Q27–Q29 只读工作树与 Git 操作权限
+
+- **对照方法**　使用集中版程序 `9bf310b8` 和 Chromium 149 运行[访问联验](../../scripts/e2e-projects-access.mjs)。[临时仓库](../../scripts/lib/project-delivery.mjs)包含两个分支、一条储藏和一个同时有暂存及未暂存改动的文件。分别读取两份补丁，按新增行内容区分索引和工作区。
+- **修复前证据**　桌面模式六组写入口均可用。服务器模式能查看分支、工作树、文件、储藏和两层差异，但分支操作、工作树操作、整文件操作、储藏操作、逐行取消暂存、逐行暂存这六组检查均发现可用写入口。连同前次七组问题，旧程序报告按失败退出。两轮工作树、引用、储藏、状态和两层补丁均未变化，浏览器项目写请求 0 次。注销后单独核对旧会话被拒绝和页面清屏，两项均通过。报告在本机 `.omx/audits/projects-v2/81f52244/git-access-before.json`。
+- **源码调整**　宿主按项目脚本能力保护丢弃、储藏、工作树、历史、合并与变基等序列操作的五条预览路径，单段写入继续使用现有规则。浏览器保留进度和冲突文件定位，收起写操作。宿主延迟确认在离开页面、改绑或撤权后失效，恢复权限需要重新确认。确认意图和仓库对照快照属于本机运行态，按第 3 类排除同步和备份。
+- **待验**　阶段末对新构建执行[宿主契约和浏览器复测](./projects-v2-implementation.md#项目访问撤回与恢复)。仍需覆盖未关闭确认框时撤权再授权、检出预览期间改绑、真实合并冲突和两个运行中的工作树。临时库和仓库已回收，若回退界面改动应保留宿主检查。

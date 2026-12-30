@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { startChrome, startDashbord } from './lib/e2e-harness.mjs'
 import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampling.mjs'
-import { createDeliveryRepository, prepareReleasePlan, verifyUnreleased } from './lib/project-delivery.mjs'
+import { createDeliveryRepository, prepareAccessChanges, prepareReleasePlan, verifyUnreleased } from './lib/project-delivery.mjs'
 
 /** 接收 api（临时工作台请求函数）和 repo（独立仓库对象），返回无仓库、仅远端和带计划的本地项目样本。
  * 远端只登记保留域名，不访问代码平台。任一项目身份、初始状态或计划不符即终止。 */
@@ -35,22 +35,27 @@ async function seed(api, repo) {
 /** 接收 view（合成项目的展示样本），在工作台启动前安装只读观察器，无返回值。使用真实宿主响应，网络错误原样传播。
  * 只累计项目请求，不采集请求体或认证头。登录和功能设置由独立控制方处理，不计作项目写入。 */
 function observe(view) {
-  const p = window.accessProbe = { view, writes: 0, denied: 0 }
+  const p = window.accessProbe = { view, writes: 0 }
   const send = window.fetch.bind(window)
-  /** 接收 input（地址或请求）与 init（可选请求配置），异步返回原响应。仅检查同源项目请求的方法和状态。 */
+  /** 接收 input（地址或请求）与 init（可选请求配置），异步返回原响应。仅检查同源项目请求的方法。 */
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href)
     const project = url.origin === location.origin && url.pathname.startsWith('/api/projects-hub/')
     if (project && !['GET', 'HEAD'].includes(init?.method || input.method || 'GET')) p.writes++
-    const response = await send(input, init)
-    if (project && response.status === 401) p.denied++
-    return response
+    return send(input, init)
   }
   /** 接收 key（项目样本键名），返回当前实际详情是否匹配。空白页和旧项目均返回假。 */
   p.here = key => document.querySelector('[data-project-detail]')?.dataset.projectDetail === view[key]
   /** 接收 label（按钮标题），返回首个可见且能操作的按钮，无匹配返回未定义。 */
   p.button = label => Array.from(document.querySelectorAll('button')).find(node =>
-    node.getClientRects().length && !node.disabled && node.innerText.trim() === label)
+    node.getClientRects().length && !node.matches(':disabled') && node.innerText.trim() === label)
+  /** 接收 selector（选择器字符串），返回所有可见且未受外层表单禁用的元素，无匹配时返回空数组。 */
+  p.visible = selector => Array.from(document.querySelectorAll(selector)).filter(node =>
+    node.getClientRects().length && !node.matches(':disabled'))
+  /** 无参数，按已暂存、未暂存的顺序返回同一文件的两行按钮。文件缺失时返回空数组。 */
+  p.files = () => p.visible('button').filter(node => node.querySelector('[title="delivery.txt"]'))
+  /** 接收 label（按钮开头文本），返回带计数或状态说明的按钮，缺失返回未定义。 */
+  p.starts = label => p.visible('button').find(node => node.innerText.trim().startsWith(label))
   /** 接收 ref（项目引用字符串），向当前地址投递公开导航事件，身份不明确时抛错，无返回值。 */
   p.open = ref => {
     const tab = document.querySelector('[data-project-detail]')?.dataset.projectDetail
@@ -71,10 +76,44 @@ function openSample(browser, base, view) {
   })
 }
 
-/** 接收 tab（桌面模式标签），返回 Promise<void>。先证明同一批样本有可用操作，避免界面改名或永远隐藏按钮也通过。
+/** 接收 tab（同一仓库的独立标签）、writable（是否预期桌面写权限）和 checks（脱敏结果对象）。
+ * 先定位真实分支、目录、储藏和差异，再对照写入口。只点击读取按钮，样本不可见或读取超时即中止。
+ */
+async function inspectGit(tab, writable, checks) {
+  const mode = writable ? 'desktop' : 'server'
+  /** 接收 name（步骤名）、action（一次性导航脚本）和 ready（就绪条件），返回完成信号。动作异常或超时中止。 */
+  async function visit(name, action, ready) {
+    const key = mode + name
+    checks[key] = await tab.eval('((p) => { ' + action + '; return true })(accessProbe)') === true &&
+      await tab.until('((p) => p.here("local") && !!(' + ready + '))(accessProbe)', 8000) === true
+    if (!checks[key]) throw new Error(key)
+  }
+  /** 接收 name（动作组名）和 controls（逐项布尔表达式字符串数组），记录是否全部符合预期。
+   * 两种环境共用同一批选择器，避免控件改名或读取失败导致受限检查误报通过。异常按失败记录。
+   */
+  async function compare(name, controls) {
+    const observed = await tab.eval('((p) => [' + controls.join(',') + '].map(Boolean))(accessProbe)')
+    checks[mode + name] = Array.isArray(observed) && observed.length === controls.length && observed.every(value => value === writable)
+  }
+  await visit('Refs', 'p.open("tab:branches")', 'p.starts("本机工作树") && document.body.innerText.includes("access-spare")')
+  await compare('Branches', ['p.button("新建分支")', 'p.button("切换")', 'p.visible(\'button[title="安全删除已合并分支 (-d)"]\').length'])
+  await visit('Trees', 'p.starts("本机工作树").click()', 'document.body.innerText.includes("当前绑定") && document.body.innerText.includes("主工作树")')
+  await compare('TreeActions', ['p.visible(\'input[aria-label="工作树端口"]\').length', 'p.visible("summary").some(n => n.innerText.includes("新建工作树"))'])
+  await visit('Files', 'p.open("tab:changes")', 'p.files().length === 2 && p.button("刷新进度")')
+  await compare('Index', ['p.button("全暂存")', 'p.button("全取消")', 'p.button("储藏当前改动")', 'p.button("历史与恢复")',
+    'p.visible(\'button[title="暂存此文件"]\').length', 'p.visible(\'button[title="取消暂存"]\').length', 'p.visible(\'button[title="丢弃改动"]\').length'])
+  await visit('Stashes', 'p.starts("储藏（Stash）").click()', 'document.body.innerText.includes("access-saved")')
+  await compare('StashActions', ['p.button("应用")', 'p.button("弹出")', 'p.button("恢复到新分支")'])
+  await visit('Staged', 'p.files()[0].click()', 'document.querySelector("#project-work-diff")?.innerText.includes("access-index")')
+  await compare('UnstageLines', ['p.button("按块或行取消暂存")'])
+  await visit('Working', 'p.files()[1].click()', 'document.querySelector("#project-work-diff")?.innerText.includes("access-working")')
+  await compare('StageLines', ['p.button("按块或行暂存")'])
+}
+
+/** 接收 tab（桌面模式标签）和 checks（脱敏检查结果对象），返回 Promise<void>。先证明同一批样本有可用操作，避免界面改名或永远隐藏按钮也通过。
  * 仅导航和查看，等待期间不会点击任何执行按钮。超时用固定步骤名称报错，不记录页面正文。
  */
-async function desktopControls(tab) {
+async function desktopControls(tab, checks) {
   /** 接收 expression（期望条件字符串），返回完成信号。必须等按钮实际可用，避免把渲染延迟当成无权限。 */
   async function ready(expression) {
     if (await tab.until('((p) => !!p && !!(' + expression + '))(window.accessProbe)', 6500) !== true) {
@@ -90,6 +129,7 @@ async function desktopControls(tab) {
   await ready('p.button("编辑资料") && p.button("绑定已有路径") && p.button("克隆到本机")')
   await tab.eval('location.hash = "#projects/" + accessProbe.view.local')
   await ready('p.here("local") && p.button("Fetch") && p.button("Pull") && p.button("Push")')
+  await inspectGit(tab, true, checks)
   await tab.eval('accessProbe.open("release:" + accessProbe.view.plan)')
   await ready('p.button("新建版本计划") && p.button("打开预览并核对") && p.writes === 0')
 }
@@ -139,22 +179,27 @@ async function exercise(tab, api, password, sample, report) {
   await check('remoteSettings', '!!p.button("编辑资料")')
   await restricted('remoteActions', ['绑定已有路径', '克隆到本机'])
   await act('location.hash = "#projects/" + p.view.local')
-  await check('repository', 'p.here("local") && !!p.button("代码")')
+  // 有改动的仓库在区域名后附加数量，只匹配区域按钮本身的文字节点。
+  await check('repository', 'p.here("local") && p.visible("nav[aria-label=项目区域] button").some(node => node.firstChild?.textContent.trim() === "代码")')
   await restricted('gitActions', ['Fetch', 'Pull', 'Push'])
+  await inspectGit(tab, false, checks)
   await act('p.open("release:" + p.view.plan)')
   await check('readPlan', 'document.body.innerText.includes(p.view.sha) && document.body.innerText.includes(p.view.notes)')
   await restricted('releaseActions', ['新建版本计划', '打开预览并核对'])
   await act('location.hash = "#projects/" + p.view.empty')
   await check('back', 'p.here("empty") && !!document.querySelector("[data-task-return]")')
   await drawer('beforeLogout')
+  const path = '/api/projects-hub/' + encodeURIComponent(sample.view.empty) + '/'
   // 从控制端主动注销本轮面板会话。标签页仍保留旧页面，重连只允许重新核实身份，不得重新提交任务。
   await request(api, 'POST', '/api/auth/logout')
   await act('window.dispatchEvent(new Event("online"))')
-  await check('expired', 'p.denied > 0 && p.cleared() && !!document.querySelector("#login-pwd")')
+  // 推送连接可能先收到撤权通知并卸载整个项目页。用同一浏览器会话独立核对 401，避免依赖页面额外发起一次读取。
+  // 原生请求只观察状态，不调用应用的认证拦截器，页面必须自行完成清屏。
+  checks.sessionRejected = await tab.eval('fetch(' + JSON.stringify(path + 'detail') + ', {cache:"no-store"}).then(r => r.status)') === 401
+  await check('expired', 'p.cleared() && !!document.querySelector("#login-pwd")')
   await login('restored')
   await drawer('beforeDisable')
   await request(api, 'PUT', '/api/features/projects', { enabled: false })
-  const path = '/api/projects-hub/' + encodeURIComponent(sample.view.empty) + '/'
   const off = await api('GET', path + 'detail')
   checks.moduleOff = off.status === 409 && off.json?.error === 'module_disabled'
   await check('closed', 'p.cleared()')
@@ -178,15 +223,17 @@ try {
   const env = { ...repo.env, GIT_ALLOW_PROTOCOL: '', DASHBORD_ALLOW_EXEC: '0', DASHBORD_TOKEN: '' }
   const desktop = await startDashbord(binary, data, children, { ...env, DASHBORD_PROFILE: 'desktop' })
   const sample = await seed(desktop.api, repo)
+  const unchanged = await prepareAccessChanges(repo)
   browser = await startChrome(process.env.CHROME || 'google-chrome-stable', dir, children)
   const control = await openSample(browser, desktop.base, sample.view)
   try {
-    await desktopControls(control)
+    await desktopControls(control, report.checks)
     report.checks.desktop = true
   } finally {
     await control.close()
   }
   await stop(children[0])
+  report.checks.desktopUnchanged = await unchanged()
   const password = randomUUID()
   const app = await startDashbord(binary, data, children, { ...env, DASHBORD_PROFILE: 'server', DASHBORD_TOKEN: password })
   /** 接收 method（方法）、path（公开路由）和 body（可选正文），返回本轮宿主响应。网络失败直接中止，不输出请求头。 */
@@ -203,6 +250,7 @@ try {
     await tab.close()
   }
   await verifyUnreleased(api, sample.confirmed)
+  report.checks.serverUnchanged = await unchanged()
   report.browserErrors = browser.errors.length
   report.passed = !report.failure && Object.values(report.checks).every(Boolean) && report.browserErrors === 0
   console.log(JSON.stringify(report))
