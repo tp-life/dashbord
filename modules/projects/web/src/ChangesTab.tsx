@@ -15,6 +15,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react'
+import { useGitReceipts, type GitInterruption } from './useGitReceipts'
 import { useGitWriteAccess } from './useGitWriteAccess'
 import { useShell } from './runtime'
 import { Card, EmptyState, Notice } from './runtime'
@@ -50,24 +51,27 @@ const KIND_MARK: Record<FileChange['kind'], { m: string; cls: string }> = {
 
 /**
  * 展示项目工作区与提交编辑器。
- * @param props 包含 HubProject 项目、GitStatus 或空状态以及刷新、状态更新和版本变更回调。
+ * @param props 包含 HubProject 项目、GitStatus 或空状态以及中断核对、刷新、状态更新和版本变更回调。
  * @returns 变更面板的 React 元素，Git 操作失败时在面板中提示。
  */
 export function ChangesTab({
   project,
   status,
   onReload,
+  onInterrupted,
   onStatusChanged,
   onBumped,
 }: {
   project: HubProject
   status: GitStatus | null
   onReload: () => void
+  onInterrupted: GitInterruption
   onStatusChanged: (st: GitStatus, proj: HubProject) => void
   onBumped: () => void
 }) {
   const { notify, confirm } = useShell()
   const write = useGitWriteAccess(project)
+  const begin = useGitReceipts(JSON.stringify([project.id, project.local_dir]), write.available, onInterrupted)
   const [sel, setSel] = useState<{ path: string; staged: boolean } | null>(null)
   const recoveryRequest = useRef(0)
   // 项目变更或组件卸载后，使仍在飞行中的本机路径查询失效。
@@ -76,7 +80,7 @@ export function ChangesTab({
     return () => { recoveryRequest.current++ }
   }, [project.id, project.local_dir])
   const [recovery, setRecovery] = useState<{ project: string; rows: GitRecovery[] }>()
-  const [partial, setPartial] = useState<{ project: string; path: string; staged: boolean }>()
+  const [partial, setPartial] = useState<{ project: string; path: string; staged: boolean; isCurrent: () => boolean }>()
   const [diff, setDiff] = useState<FileDiff | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -153,6 +157,10 @@ export function ChangesTab({
     setAmend(false)
   }, [write.available])
   useAIInvalidation(discardAI)
+  // 单独收到恢复联网事件时也会更换可见周期。检查打开时保存的授权，不能用重新渲染后的授权接续旧选行。
+  useLayoutEffect(() => {
+    if (partial && !partial.isCurrent()) setPartial(undefined)
+  }, [partial, write.isCurrent])
   // 不再使用切到后台之前授权的补丁、储藏或生成结果。手写提交说明由历史弹窗自行保留。
   useResourceSuspension(() => {
     discardAI()
@@ -162,6 +170,10 @@ export function ChangesTab({
   // 在新项目首次绘制前清除上个项目的说明。迟到的回调不能再写入新的编辑框。
   useLayoutEffect(() => {
     discardAI()
+    setPartial(undefined)
+    setSel(null)
+    setDiff(null)
+    setReview(undefined)
     setMsg('')
     return () => { aiAbort.current?.abort() }
   }, [project.id, project.local_dir])
@@ -197,32 +209,26 @@ export function ChangesTab({
       reason => { if (active) setError(reason.message) },
     )
     return () => { active = false }
-  }, [project.id, sel, status])
+  }, [project.id, project.local_dir, sel, status])
 
-  /** 接收 body（文件路径数组或全部标志），返回暂存完成信号。失去写权限时忽略，失败提示且不自动重试。 */
-  const runStage = async (body: { paths?: string[]; all?: boolean }) => {
+  /** 接收 action（暂存方向字符串）和 body（路径或全部标志对象），返回异步完成信号。断线时保留核对提示，不重试。 */
+  async function updateIndex(action: 'stage' | 'unstage', body: { paths?: string[]; all?: boolean }) {
     if (!write.isCurrent()) return
+    const finish = begin('index')
+    let verified = false
     setBusy(true)
     try {
-      const r = await gitOpsApi.stage(project.id, body)
-      if (write.isCurrent()) onStatusChanged(r.status, r.project)
-    } catch (e: any) {
-      if (write.isCurrent()) notify(e.message, true)
+      const r = await gitOpsApi[action](project.id, body)
+      if (!write.isCurrent()) return
+      if (!r.status || r.project?.id !== project.id || r.project.local_dir !== project.local_dir) {
+        throw new Error('未收到匹配的索引回执')
+      }
+      verified = true
+      onStatusChanged(r.status, r.project)
+    } catch (reason) {
+      if (write.isCurrent()) notify(reason instanceof Error ? reason.message : '请刷新仓库核对索引', true)
     } finally {
-      setBusy(false)
-    }
-  }
-
-  /** 接收 body（文件路径数组或全部标志），返回取消暂存的完成信号。失去写权限时忽略，失败由宿主提示。 */
-  const runUnstage = async (body: { paths?: string[]; all?: boolean }) => {
-    if (!write.isCurrent()) return
-    setBusy(true)
-    try {
-      const r = await gitOpsApi.unstage(project.id, body)
-      if (write.isCurrent()) onStatusChanged(r.status, r.project)
-    } catch (e: any) {
-      if (write.isCurrent()) notify(e.message, true)
-    } finally {
+      finish(verified)
       setBusy(false)
     }
   }
@@ -246,6 +252,9 @@ export function ChangesTab({
     setBusy(true)
     try {
       const view = await gitOpsApi.discardPreview(project.id, f.path, untracked)
+      // 摘要缺失时不能打开确认框，尤其不能把已删除文件误报为有原件可恢复。
+      if (typeof view.token !== 'string' || !/^[a-f0-9]{64}$/.test(view.token) || view.untracked !== untracked || typeof view.missing !== 'boolean' ||
+        !Number.isSafeInteger(view.size) || view.size < 0) throw new Error('丢弃预览不完整，请重新核对文件')
       // 预览读取和宿主确认都跨越异步边界。切换目录、撤权或离开面板后旧确认不能再提示或提交。
       if (!write.isCurrent()) return
       const details = view.missing ? '该文件已从工作区删除，将从索引还原。'
@@ -260,9 +269,16 @@ export function ChangesTab({
         onConfirm: async () => {
           if (!write.isCurrent()) return
           setBusy(true)
+          const finish = begin('discard')
+          let verified = false
           try {
             const r = await gitOpsApi.discard(project.id, f.path, untracked, view.token)
             if (!write.isCurrent()) return
+            if (r.project?.id !== project.id || r.project.local_dir !== project.local_dir ||
+              (!view.missing && (r.recovery?.path !== f.path || !r.recovery.original))) {
+              throw new Error('未收到匹配的丢弃回执，请核对本机恢复列表')
+            }
+            verified = true
             if (r.status) onStatusChanged(r.status, r.project)
             else onReload()
             if (sel?.path === f.path) setSel(null)
@@ -276,7 +292,7 @@ export function ChangesTab({
             notify(reason instanceof Error ? reason.message : '请核对变更和恢复列表', true)
             onReload()
             void readRecoveries()
-          } finally { setBusy(false) }
+          } finally { finish(verified); setBusy(false) }
         },
       })
     } catch (reason) {
@@ -317,11 +333,17 @@ export function ChangesTab({
     setBusy(true)
     setStashError('')
     setStashOutcome('')
+    const finish = begin('stash')
+    let verified = false
     try {
       const r = await gitOpsApi.stash(project.id, selection ?? {
         action: 'push', message: stashMsg.trim(), include_untracked: stashUntracked,
       })
       if (!write.isCurrent()) return
+      if (r.ok !== true || r.project?.id !== project.id || r.project.local_dir !== project.local_dir) {
+        throw new Error('未收到匹配的储藏回执')
+      }
+      verified = true
       if (r.status) onStatusChanged(r.status, r.project)
       else onReload()
       if (r.stashes) {
@@ -340,6 +362,7 @@ export function ChangesTab({
       loadStashes()
       setStashOutcome(message)
     } finally {
+      finish(verified)
       if (write.isCurrent()) {
         setReview(undefined)
         onBumped()
@@ -483,11 +506,11 @@ export function ChangesTab({
               title={`${files.length} 个改动文件`}
               actions={
                 <div className="flex items-center gap-1">
-                  {write.available && <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" disabled={busy} onClick={() => void runStage({ all: true })} title="暂存全部改动与新文件">
+                  {write.available && <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" disabled={busy} onClick={() => void updateIndex('stage', { all: true })} title="暂存全部改动与新文件">
                     <Plus className="h-3.5 w-3.5" /> 全暂存
                   </button>}
                   {write.available && stagedCount > 0 && (
-                    <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" disabled={busy} onClick={() => void runUnstage({ all: true })} title="取消全部暂存">
+                    <button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" disabled={busy} onClick={() => void updateIndex('unstage', { all: true })} title="取消全部暂存">
                       <Minus className="h-3.5 w-3.5" /> 全取消
                     </button>
                   )}
@@ -532,7 +555,7 @@ export function ChangesTab({
                                 className="rounded p-1 text-muted hover:bg-surface-strong hover:text-ink"
                                 disabled={busy}
                                 title="取消暂存"
-                                onClick={() => void runUnstage({ paths: [f.path] })}
+                                onClick={() => void updateIndex('unstage', { paths: [f.path] })}
                               >
                                 <Minus className="h-3.5 w-3.5" />
                               </button>
@@ -543,7 +566,7 @@ export function ChangesTab({
                                   className="rounded p-1 text-muted hover:bg-surface-strong hover:text-tone-ok"
                                   disabled={busy}
                                   title={gp.key === 'conflict' ? '已在本机解决冲突，暂存处理结果' : '暂存此文件'}
-                                  onClick={() => void runStage({ paths: [f.path] })}
+                                  onClick={() => void updateIndex('stage', { paths: [f.path] })}
                                 >
                                   <Plus className="h-3.5 w-3.5" />
                                 </button>
@@ -634,7 +657,8 @@ export function ChangesTab({
           </div>
 
           <div id="project-work-diff" className="xl:sticky xl:top-4">
-            {write.available && partial?.project === project.id && <PartialStage key={JSON.stringify(partial)} {...partial}
+            {write.available && project.local_dir && partial?.project === project.id && <PartialStage key={JSON.stringify(partial)} {...partial}
+              root={project.local_dir} begin={begin}
               close={() => setPartial(undefined)} refreshed={reply => {
                 if (!write.isCurrent()) return
                 setPartial(undefined)
@@ -654,7 +678,9 @@ export function ChangesTab({
                   <FileHeader diff={diff} />
                   {write.available && (diff.status === 'M' && !diff.binary && !diff.truncated && (diff.additions > 0 || diff.deletions > 0) ? (
                     <button type="button" className="ui-btn mt-2 text-xs" disabled={busy}
-                      onClick={() => setPartial({ project: project.id, path: sel.path, staged: sel.staged })}>
+                      onClick={() => {
+                        if (write.isCurrent()) setPartial({ project: project.id, path: sel.path, staged: sel.staged, isCurrent: write.isCurrent })
+                      }}>
                       {sel.staged ? '按块或行取消暂存' : '按块或行暂存'}
                     </button>
                   ) : <p className="mt-1 text-xs text-muted">此差异请按文件操作。</p>)}

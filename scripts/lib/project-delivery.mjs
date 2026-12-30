@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { devNull } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -121,6 +121,25 @@ export async function prepareAccessChanges(sample) {
   return async function unchanged() {
     return (await snapshot()).every((value, i) => value === baseline[i])
   }
+}
+
+/** 接收 sample（临时仓库对象）和 step（核对阶段字符串），返回本机 Git 数据是否与预期一致。
+ * 独立读取索引、工作区和原件，不使用浏览器回执中的路径。读失败直接中止，报告不保存内容或对象号。 */
+export async function verifyAccessWrite(sample, step) {
+  const expected = 'access-index\naccess-working'
+  if (step === 'branch') {
+    // 切换时只有已暂存内容，自动储藏的第二父提交须完整保留该索引，原有储藏仍在。
+    return await git(sample, 'branch', '--show-current') === 'access-spare' &&
+      !(await git(sample, 'status', '--porcelain')) && await git(sample, 'show', 'stash@{0}^2:' + filename) === expected &&
+      await git(sample, 'show', 'stash@{1}:' + filename) === 'held'
+  }
+  const work = await readFile(join(sample.repo, filename), 'utf8')
+  if (await git(sample, 'show', ':' + filename) !== expected) return false
+  if (step === 'index') return work === 'access-working\n'
+  const meta = join(sample.repo, '.git')
+  const copies = (await readdir(meta)).filter(name => name.startsWith('dashbord-recovery-'))
+  return step === 'discard' && work === expected + '\n' && copies.length === 1 &&
+    await readFile(join(meta, copies[0], 'original'), 'utf8') === 'access-working\n'
 }
 
 /** 接收 legacy（旧程序路径）、build（新程序摘要）、root、left（临时根目录和设备目录字符串）及 children（进程数组）。

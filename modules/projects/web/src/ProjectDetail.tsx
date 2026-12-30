@@ -3,6 +3,7 @@ import { ProjectAssistant } from './ProjectAssistant'
 import { PushReview } from './LocalCICheck'
 import { ProjectBatchDialog } from './ProjectRecycle'
 import { useResourceVisibility } from './useResourceVisibility'
+import { gitRecoveryHints, type GitWriteKind } from './useGitReceipts'
 import { useProjectBatch } from './useProjectBatch'
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
@@ -148,6 +149,16 @@ export function ProjectDetail({
     setChecked(value ? { path: project.local_dir, status: value } : null)
   }, [project.local_dir])
   const [statusErr, setStatusErr] = useState('')
+  // 页签离开时子面板会卸载，提示由详情持有。只按本机绑定展示，不能把旧工作树的恢复建议带到新目录。
+  const worktree = JSON.stringify([project.id, project.local_dir])
+  const [interrupted, setInterrupted] = useState<{ worktree: string; kinds: GitWriteKind[] }>()
+  /** 接收 kind（GitWriteKind，需核对的写入类别），无返回值。合并同类提示，保留不同恢复途径。 */
+  function reportInterruption(kind: GitWriteKind) {
+    setInterrupted(last => {
+      if (last?.worktree !== worktree) return { worktree, kinds: [kind] }
+      return last.kinds.includes(kind) ? last : { worktree, kinds: [...last.kinds, kind] }
+    })
+  }
   const [pushReview, setPushReview] = useState(false)
   const [running, setRunning] = useState<RemoteOp | null>(null)
   const [opOutput, setOpOutput] = useState<{ op: RemoteOp; ok: boolean; text: string } | null>(null)
@@ -616,6 +627,13 @@ export function ProjectDetail({
       {pushReview && gitReady && scripts.available && <PushReview key={project.id} project={project} close={() => setPushReview(false)}
         push={check => void runOp('push', check)} />}
       {recycling && <ProjectBatchDialog key={project.id} id={project.id} onClose={() => setRecycling(false)} onDone={onRecycled} />}
+      {interrupted?.worktree === worktree && <Notice tone="info" action={<>
+        <button type="button" className="ui-btn" onClick={() => { void loadStatus(); setSeq(n => n + 1) }}>刷新仓库</button>
+        <button type="button" className="ui-btn ui-btn-ghost" onClick={() => setInterrupted(undefined)}>已核对</button>
+      </>}>
+        <strong>Git 写入结果待核对，请勿重复执行。</strong>
+        {interrupted.kinds.map(kind => <p key={kind}>{gitRecoveryHints[kind]}</p>)}
+      </Notice>}
       {opOutput && (
         <Notice tone={opOutput.ok ? 'ok' : 'error'} action={<button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => setOpOutput(null)}>关闭</button>}>
           <div className="font-medium">{OP_LABEL[opOutput.op]} {opOutput.ok ? '完成' : '失败'}</div>
@@ -737,6 +755,7 @@ export function ProjectDetail({
           {tab === 'ci' && <CITab selection={ciSelection} clearSelection={() => setCISelection(undefined)} project={project} onChanged={onChanged} focusRun={focusRun} />}
           {tab === 'changes' && (
             <ChangesTab
+              onInterrupted={reportInterruption}
               project={project}
               status={status}
               onReload={() => void loadStatus()}
@@ -746,6 +765,7 @@ export function ProjectDetail({
           )}
           {tab === 'branches' && (
             <BranchesTab
+              onInterrupted={reportInterruption}
               onRun={showRun}
               project={project}
               status={status}

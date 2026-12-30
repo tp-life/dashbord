@@ -1,5 +1,5 @@
 /** 局部暂存只提交行号和服务端版本。关闭弹窗后丢弃全部预览，不把仓库内容或写入授权放进本机草稿。 */
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { api, Dialog, Notice, useShell } from './runtime'
 import type { GitStatus, HubProject } from './api'
 
@@ -9,7 +9,9 @@ type Snapshot = { version: string; blocks: Block[] }
 type Preview = { patch: string; token: string }
 type Receipt = { applied: boolean; status?: GitStatus; project?: HubProject }
 type Props = {
-  project: string; path: string; staged: boolean
+  project: string; path: string; staged: boolean; root: string
+  isCurrent: () => boolean
+  begin: (kind: 'index') => (verified: boolean) => void
   close: () => void; refreshed: (result: Receipt) => void
 }
 
@@ -18,10 +20,10 @@ function idsIn(block: Block) {
   return block.lines.flatMap(line => line.id ? [line.id] : [])
 }
 
-/** 接收项目、相对路径、是否已暂存及关闭与刷新回调，返回逐块逐行选择和只读补丁确认界面。
+/** 接收 Props（工作树身份、相对路径、暂存方向、授权校验、回执登记及关闭与刷新回调），返回逐块逐行选择和只读补丁确认界面。
  * 后端重新读取完整差异，失败时禁止使用变更列表中的截断预览替代原始内容。
  */
-export function PartialStage({ project, path, staged, close, refreshed }: Props) {
+export function PartialStage({ project, path, staged, root, isCurrent, begin, close, refreshed }: Props) {
   const { notify } = useShell()
   const url = '/api/projects-hub/' + encodeURIComponent(project) + '/git/partial'
   const label = staged ? '取消暂存' : '暂存'
@@ -32,11 +34,20 @@ export function PartialStage({ project, path, staged, close, refreshed }: Props)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const sending = useRef(false)
-  const mounted = useRef(false)
+  const session = useRef<AbortController | null>(null)
+  const writing = useRef(false)
 
-  useEffect(() => {
+  /** 无参数及返回值。关闭时先中止只读请求，写入发出后则等待回执，避免把中止网络误认为撤销索引修改。 */
+  function dismiss() {
+    if (writing.current) return
+    session.current?.abort()
+    close()
+  }
+
+  // 每次重读都分配独立的取消信号，防止上一轮回包在下次打开时因挂载标志恢复而被接受。
+  useLayoutEffect(() => {
     const ctl = new AbortController()
-    mounted.current = true
+    session.current = ctl
     setSnapshot(undefined)
     setLines(new Set())
     setPreview(undefined)
@@ -45,18 +56,21 @@ export function PartialStage({ project, path, staged, close, refreshed }: Props)
     async function read() {
       try {
         const data = await api<Snapshot>(url, { method: 'POST', body: JSON.stringify({ path, staged }), signal: ctl.signal })
-        if (!ctl.signal.aborted) setSnapshot(data)
+        if (ctl.signal.aborted || !isCurrent()) return
+        if (typeof data.version !== 'string' || !/^[a-f0-9]{64}$/.test(data.version) || !Array.isArray(data.blocks) || !data.blocks.length ||
+          data.blocks.some(block => !Array.isArray(block?.lines))) throw new Error('差异不完整，请重新读取')
+        setSnapshot(data)
       } catch (reason) {
-        if (!ctl.signal.aborted) setError(reason instanceof Error ? reason.message : '无法读取完整差异，请按文件操作')
+        if (!ctl.signal.aborted && isCurrent()) setError(reason instanceof Error ? reason.message : '无法读取完整差异，请按文件操作')
       }
     }
     void read()
-    return () => { mounted.current = false; ctl.abort() }
-  }, [url, path, staged, reload])
+    return () => ctl.abort()
+  }, [url, root, path, staged, reload, isCurrent])
 
   /** 接收 ids（要变更的行号数组）、checked（勾选状态）。清除旧批准，无返回值，提交期间禁止改动。 */
   function toggle(ids: number[], checked: boolean) {
-    if (sending.current) return
+    if (sending.current || !isCurrent() || session.current?.signal.aborted) return
     const next = new Set(lines)
     for (const id of ids) {
       if (checked) next.add(id)
@@ -69,37 +83,52 @@ export function PartialStage({ project, path, staged, close, refreshed }: Props)
 
   /** 无参数，返回预览或确认的异步结果。确认丢失回执时只提供重新读取入口，禁止复用原来的授权。 */
   async function submit() {
-    if (!snapshot || !lines.size || sending.current) return
+    const signal = session.current?.signal
+    if (!snapshot || !lines.size || sending.current || !signal || signal.aborted || !isCurrent()) return
     sending.current = true
     setBusy(true)
     setError('')
     const body = JSON.stringify({ path, staged, version: snapshot.version, lines: [...lines], confirm: preview?.token })
+    const finish = preview ? begin('index') : undefined
+    writing.current = !!preview
+    let verified = false
     try {
       if (!preview) {
-        const result = await api<Preview>(url, { method: 'POST', body, timeoutMs: 25000 })
-        if (mounted.current) setPreview(result)
+        const result = await api<Preview>(url, { method: 'POST', body, signal, timeoutMs: 25000 })
+        if (signal.aborted || !isCurrent()) return
+        if (typeof result.token !== 'string' || !/^[a-f0-9]{64}$/.test(result.token) || typeof result.patch !== 'string' || !result.patch.trim()) {
+          throw new Error('补丁预览不完整，请重新核对')
+        }
+        setPreview(result)
         return
       }
       const reply = await api<Receipt>(url, { method: 'POST', body, timeoutMs: 25000 })
-      if (!reply.applied || (reply.project && reply.project.id !== project)) throw new Error('未收到匹配的索引回执')
-      if (!mounted.current) return
+      if (signal.aborted || !isCurrent()) return
+      // 宿主替换索引后可能无法读取状态，此时只返回 applied。带状态的回执必须同时匹配项目和绑定目录。
+      if (reply.applied !== true || (!!reply.status !== !!reply.project) ||
+        (reply.project && (reply.project.id !== project || reply.project.local_dir !== root))) {
+        throw new Error('未收到匹配的索引回执')
+      }
+      verified = true
       notify('已' + label + ' ' + lines.size + ' 行' + (reply.status ? '' : '，正在重新读取仓库'))
       refreshed(reply)
     } catch (reason) {
-      if (!mounted.current) return
+      if (signal.aborted || !isCurrent()) return
       const message = reason instanceof Error ? reason.message : '未收到操作结果'
       setError(message + (preview ? '。请重新读取索引，核对实际结果。' : ''))
       setPreview(undefined)
       if (preview || (reason as { status?: number })?.status === 409) setSnapshot(undefined)
     } finally {
+      finish?.(verified)
+      writing.current = false
       sending.current = false
-      if (mounted.current) setBusy(false)
+      if (!signal.aborted) setBusy(false)
     }
   }
 
-  return <Dialog title={label + '选中改动'} description={path} onClose={() => { if (!sending.current) close() }}
+  return <Dialog title={label + '选中改动'} description={path} onClose={dismiss}
     footer={<>
-      <button type="button" className="ui-btn" disabled={busy} onClick={close}>取消</button>
+      <button type="button" className="ui-btn" disabled={busy && !!preview} onClick={dismiss}>取消</button>
       {preview && <button type="button" className="ui-btn" disabled={busy} onClick={() => setPreview(undefined)}>返回选行</button>}
       {error && <button type="button" className="ui-btn" disabled={busy} onClick={() => setReload(n => n + 1)}>重新读取</button>}
       {snapshot && <button type="button" className="ui-btn ui-btn-primary" disabled={busy || !lines.size} onClick={() => void submit()}>

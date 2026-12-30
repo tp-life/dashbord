@@ -2,17 +2,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, GitBranch, Loader2, Plus, Tag as TagIcon, Trash2 } from 'lucide-react'
 import { useShell } from './runtime'
+import { useGitReceipts, type GitInterruption } from './useGitReceipts'
 import { useGitWriteAccess } from './useGitWriteAccess'
 import { WorktreesPanel } from './WorktreesPanel'
 import { Dialog, Field } from './runtime'
 import { Card, Notice } from './runtime'
 import { gitOpsApi, isDirty, projectsApi, relTime, type BranchChoice, type BranchPlan, type GitRef, type GitStatus, type HubProject } from './api'
 
-/** 接收项目参数对象（HubProject、GitStatus、刷新序号和更新回调），返回分支视图。切换中断时保留恢复指引供用户核对。 */
+/** 接收项目参数对象（HubProject、GitStatus、刷新序号、中断提示和更新回调），返回分支视图。切换中断时保留恢复指引供用户核对。 */
 export function BranchesTab({
   project,
   status,
   seq,
+  onInterrupted,
   onStatusChanged,
   onRun,
   onBumped,
@@ -20,12 +22,14 @@ export function BranchesTab({
   project: HubProject
   status: GitStatus | null
   seq: number
+  onInterrupted: GitInterruption
   onStatusChanged: (st: GitStatus, proj: HubProject) => void
   onRun: (id: string) => void
   onBumped: () => void
 }) {
   const { notify, confirm } = useShell()
   const write = useGitWriteAccess(project)
+  const begin = useGitReceipts(JSON.stringify([project.id, project.local_dir]), write.available, onInterrupted)
   const [refs, setRefs] = useState<GitRef[] | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -72,17 +76,20 @@ export function BranchesTab({
     attempt.current++
     sending.current = true
     setBusy(true)
+    const finish = begin('branch')
+    let verified = false
     try {
       const reply = await gitOpsApi.branch(project.id, choice, plan.token)
       if (!write.isCurrent()) return
       const deleting = choice.action === 'delete'
       const branch = deleting ? plan.from_branch : choice.name
       const head = deleting ? plan.from_head : plan.target
-      if (!reply.ok || reply.token !== plan.token || reply.project?.id !== project.id ||
+      if (reply.ok !== true || reply.project?.local_dir !== project.local_dir || reply.token !== plan.token || reply.project?.id !== project.id ||
         reply.status?.branch !== branch || reply.status.head_sha !== head || !Array.isArray(reply.refs) ||
         (!!choice.auto_stash && plan.changes > 0 && !reply.saved?.oid)) {
         throw new Error('未收到匹配的分支回执，请刷新仓库并核对储藏列表')
       }
+      verified = true
       setRefs(reply.refs)
       onStatusChanged(reply.status, reply.project)
       if (choice.action === 'create') { setNewName(''); setBaseRef('') }
@@ -94,6 +101,7 @@ export function BranchesTab({
       if (choice.auto_stash) setStashNote(message + '。请在变更页核对储藏列表和当前文件。')
       notify(message, true)
     } finally {
+      finish(verified)
       sending.current = false
       setBusy(false)
       if (write.isCurrent()) onBumped()

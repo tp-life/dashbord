@@ -46,9 +46,9 @@
 | Q24 | 集中版、锁定版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认，[同源克隆和离线同号](./projects-v2-implementation.md#双仓库同号任务交付)本机用例通过，[分支头变化与重新确认](../../scripts/e2e-projects-acceptance.mjs) | 临时克隆之外的离线同号与实际交付 |
 | Q25 | 集中版、锁定版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护，[字段冲突与独立关闭](./projects-v2-implementation.md#议题双向修改与独立关闭)本机用例通过，[同源双标签相反选择](../../scripts/e2e-projects-issues.mjs) | 真实平台权限与离线双方修改 |
 | Q26 | 集中版、锁定版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入，[改期前后逐块比对](./projects-v2-implementation.md#甘特图改期与今日安排)本机用例通过，[双窗口改期及断线](../../scripts/e2e-projects-timeline.mjs) | 跨设备交错同步 |
-| Q27 | 集中版、锁定版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs)，[合并与重置确认](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过 | 浏览器撤权和中断恢复 |
+| Q27 | 集中版、锁定版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs)，[合并与重置确认](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过，[跨窗口归档与写入中断](../../scripts/e2e-projects-partial.mjs) | 宿主运行时撤回执行权限 |
 | Q28 | 集中版、锁定版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险，[只读工作树对照](./projects-v2-implementation.md#项目访问撤回与恢复)，[同路径替换](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过 | 两个真实服务并行运行 |
-| Q29 | 集中版、锁定版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护，[自动储藏、抓取期间修改与回执](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过 | 真实撤权与中断后的工作树恢复 |
+| Q29 | 集中版、锁定版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护，[自动储藏、抓取期间修改与回执](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过，[分支切换中断与储藏核对](../../scripts/e2e-projects-partial.mjs) | 真实平台撤权与检出中断恢复 |
 | Q30 | 集中版、阶段复测 | [批量操作授权与回执隔离](../../modules/projects/batch_repository_test.go)，[五仓取消与失败项重新确认](../../modules/projects/web/tests/batchRepositories.test.mjs) | 浏览器撤权与切网待验 |
 | Q31 | 集中版、本轮 | [source](../../modules/projects/source_test.go) · 源码快照、按需读取、文件历史与逐行来源，[阅读停用后浏览源码](../../scripts/e2e-projects-source.mjs) | 浏览时移除阅读扩展 |
 | Q32 | 集中版、本轮 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移，[图片、双栏和统一视图](../../scripts/e2e-projects-source.mjs) | 真实编辑器 |
@@ -3217,3 +3217,11 @@ git diff --check
 使用已有程序 `782b607d` 和从 `f23cd283` 加本批代码导出的隔离树 `6af78d8f`。临时 Vite 服务使用锁定的 Workbench v0.6.1、Node.js 26.15.1 和 Chrome for Testing 149。两项选择与回执用例通过。首次演练发现列表标签缺失会导致页面渲染失败，修复后使用空值样本。读取次数按另一标签操作前后的增量核对，兼容开发环境重复挂载。[双标签演练](./projects-v2-implementation.md#议题双向修改与独立关闭)的 43 个检查点通过。只向模拟接口发送两次明确操作，第一次收到重复导入回执，第二次重新比较后拉取标题。平台写回和独立关闭请求均为零。脱敏记录保存在 `.omx/audits/projects-v2/6af78d8f/`。
 
 议题来源、标签和共同版本沿用 `projects` 任务的同步、快照和整机恢复。本机方向仍受当前浏览器的草稿密钥保护，未确认的方向和临时授权不进入同步或备份。没有新增持久化字段。本轮复用已有程序，未重新编译。两标签共用同一浏览器，未验证真实平台或跨设备并发。
+
+### Phase 9 工作树写入中断与核对
+
+[局部暂存](../../modules/projects/web/src/PartialStage.tsx)绑定打开时的窗口和授权，取消时中止读取，重新打开须重新选行。整文件和逐行暂存、丢弃、储藏、分支操作在实际发出写请求时[登记回执](../../modules/projects/web/src/useGitReceipts.ts)。请求未完成就离开面板、断线或失去写权限时，项目详情保留对应工作树的核对提示。迟到的回执不会清除提示或重发操作。刷新仓库后由用户确认已核对。
+
+复用宿主程序 `782b607d`，从 `5bb8a1a0` 加本批代码导出隔离树 `9a6b8d4f`。使用锁定的 Workbench v0.6.1、Node.js 26.15.1、临时 Vite 服务和 Chrome for Testing 149 运行[浏览器演练](./projects-v2-implementation.md#git-操作与工作树身份)，72 个检查点通过。前台窗口收到另一窗口的归档和恢复通知，旧确认未复活。关闭预览、隐藏窗口和失效的丢弃确认均未改变合成仓库。随后延迟三次真实写入的成功回执，逐行暂存、丢弃、切换分支各发出一次。独立读取索引、工作区、原件、自动储藏的索引父提交和原有储藏，结果符合预期。脱敏记录保存在 `.omx/audits/projects-v2/9a6b8d4f/`。
+
+Git 索引、工作树文件、原件和储藏由本机仓库管理，临时授权和核对提示只在当前详情内存中保留，均不进入项目同步、快照或整机备份。未新增持久化字段。本批未重新编译或运行竞态测试。尚未验证宿主动态撤回执行能力、真实平台检出中断和双服务并行运行。
