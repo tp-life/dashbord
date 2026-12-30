@@ -61,3 +61,48 @@ test('同一毫秒的离线证据优先于在线标记', () => {
     assert.equal(view.status, 'unknown')
   }
 })
+
+/** 无参数或返回值。未部署服务的机器也必须如期失效，进程运行时的入口异常不能被运行总数抵消。 */
+test('概览按最早证据到期更新，保留独立的运行、异常和待核实计数', () => {
+  const data = {
+    sampled_at: at,
+    hosts: [
+      { id: 'host', status: 'online', last_checked_at: at },
+      { id: 'idle', status: 'online', last_checked_at: '2026-12-30T08:56:00Z' },
+    ],
+    deployments: [
+      { id: 'app', host_id: 'host', health_check_type: 'http' },
+      { id: 'other', host_id: 'host', runtime_status: 'running' },
+    ],
+    signals: { app: { checked_at: at, reachable: true, status: 'running', health_at: at, health: 'failed' } },
+  }
+  const initial = inspectionViews(data, now, 'local')
+  assert.deepEqual(initial.counts, { online: 2, running: 1, problems: 1, unknown: 1 })
+  assert.equal(initial.wait, 60000)
+  const next = inspectionViews(data, now + initial.wait, 'local')
+  assert.equal(next.hostStatus.get('idle'), 'unknown')
+  assert.equal(next.counts.online, 1)
+  assert.equal(next.wait, 240000)
+  const expired = inspectionViews(data, now + 300000, 'local')
+  assert.deepEqual(expired.counts, { online: 0, running: 0, problems: 0, unknown: 2 })
+  assert.equal(expired.wait, Infinity)
+})
+
+/** 无参数、无返回值。出具时属于未来的采样或跳板失联的机器若随页面时钟推进自动恢复，断言失败。 */
+test('时钟回拨与跳板失联不能产生虚假在线或离线', () => {
+  const future = '2026-12-30T09:00:01Z'
+  const data = {
+    sampled_at: at,
+    hosts: [
+      { id: 'host', status: 'online', last_checked_at: future },
+      { id: 'broken', status: 'online', jump_unavailable: true, last_checked_at: at },
+    ],
+    deployments: [{ id: 'app', host_id: 'host' }],
+    signals: { app: { checked_at: future, reachable: false } },
+  }
+  const result = inspectionViews(data, now + 2000, 'local')
+  assert.equal(result.counts.online, 0)
+  assert.equal(result.views.get('app').reach, '可达性未知')
+  assert.equal(result.views.get('app').problem, false)
+  assert.equal(result.views.get('app').unknown, true)
+})

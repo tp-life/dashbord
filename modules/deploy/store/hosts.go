@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"dashbord/modules/deploy/domain/delivery"
+	"dashbord/modules/deploy/records"
 )
 
 // validateJumpHost 接收 hostID 与 jumpHostID（当前机器和跳板机标识），返回循环、缺失、深度或查询错误。
@@ -187,16 +190,21 @@ func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
 	if strings.TrimSpace(in.Host) != existing.Host || in.Port != existing.Port {
 		hostKeyFP = ""
 	}
+	// 目标路径改变时随档案原子撤销旧机器的在线时间和启动基线，避免下一次巡检前借用原机器的资源。
+	changed := boolToInt(strings.TrimSpace(in.Host) != existing.Host || in.Port != existing.Port ||
+		strings.TrimSpace(in.Username) != existing.Username || jumpHostID != existing.JumpHostID || in.ViaProxy != existing.ViaProxy)
 	result, err := s.db.Exec(`
 		UPDATE hosts SET
+			status=CASE WHEN ?1 THEN 'unknown' ELSE status END, last_checked_at=CASE WHEN ?1 THEN NULL ELSE last_checked_at END,
+			last_boot_time=CASE WHEN ?1 THEN '' ELSE last_boot_time END, rebooted_recently=CASE WHEN ?1 THEN 0 ELSE rebooted_recently END,
 			name=?, group_name=?, host=?, port=?, username=?, auth_type=?,
 			password_enc=?, key_path=?, ssh_key_id=?, key_content_enc=?, sudo_password_enc=?, use_ssh_pass_for_sudo=?,
 			jump_host_id=?, via_proxy=?, host_key_fp=?, updated_at=?
-		WHERE id=? AND (?='' OR jump_host_id=? OR EXISTS(SELECT 1 FROM hosts WHERE id=?))
-	`, strings.TrimSpace(in.Name), strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Host),
+		WHERE id=? AND updated_at=? AND (?='' OR jump_host_id=? OR EXISTS(SELECT 1 FROM hosts WHERE id=?))
+	`, changed, strings.TrimSpace(in.Name), strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Host),
 		in.Port, strings.TrimSpace(in.Username), in.AuthType,
 		passEnc, strings.TrimSpace(in.KeyPath), strings.TrimSpace(in.SSHKeyID), keyEnc, sudoEnc, boolToInt(in.UseSSHPassForSudo),
-		jumpHostID, boolToInt(in.ViaProxy), hostKeyFP, now, id, jumpHostID, jumpHostID, jumpHostID)
+		jumpHostID, boolToInt(in.ViaProxy), hostKeyFP, now, id, existing.UpdatedAt, jumpHostID, jumpHostID, jumpHostID)
 	if err != nil {
 		return nil, err
 	}
@@ -212,45 +220,89 @@ func (s *Store) UpdateHost(id string, in HostInput) (*Host, error) {
 	return s.hostForDisplay(id)
 }
 
-// UpdateHostProbe 接收主机标识、系统和启动信息（字符串）、资源使用率（浮点数）、工具清单、状态与错误说明。
-// 返回更新后的主机或读写错误。单条更新只写本机巡检列，地址已变化时拒绝旧结果，无需跨网络持有事务。
+// UpdateHostProbe 接收 id、系统和启动信息（string）、资源读数（float64）、工具（InstalledTools）与状态说明（string）。
+// 返回本机直接登记的结果或读写错误。远端巡检使用 RecordHostProbe 传入拨号时的原始快照。
 func (s *Store) UpdateHostProbe(id string, osInfo, arch, bootTime, uptimeText string, cpu, mem, disk float64, tools InstalledTools, status, lastErr string) (*Host, error) {
-	existing, err := s.GetHost(id)
+	before, err := s.GetHost(id)
 	if err != nil {
 		return nil, err
 	}
-	prevBoot := existing.PreviousBootTime
-	rebooted := existing.RebootedRecently
-	if bootTime != "" {
-		if existing.LastBootTime != "" && existing.LastBootTime != bootTime {
-			prevBoot = existing.LastBootTime
-			rebooted = true
-		} else if existing.LastBootTime == "" {
-			prevBoot = bootTime
-		}
-	}
+	return s.RecordHostProbe(*before, records.HostProbe{Started: time.Now().UTC(), OSInfo: osInfo, Arch: arch, BootTime: bootTime,
+		Uptime: uptimeText, CPU: cpu, Memory: mem, Disk: disk, Tools: tools, Status: status, Message: lastErr})
+}
 
-	toolsJSON, _ := json.Marshal(tools)
-	now := time.Now().UTC()
-	// 先撤销旧证据。即使主机行并发变更或数据库写入失败，也不能把离线前的健康结论留给自动恢复。
-	if status != "online" || bootTime != "" && existing.LastBootTime != "" && existing.LastBootTime != bootTime {
-		s.inspections.interruptHost(id, now)
-	}
-	result, err := s.db.Exec(`
-		UPDATE hosts SET
-			os_info=?, arch=?, last_boot_time=?, previous_boot_time=?, rebooted_recently=?, uptime_text=?,
-			cpu_usage=?, mem_usage=?, disk_usage=?, installed_tools_json=?, status=?, last_error=?,
-			last_checked_at=?, updated_at=?
-		WHERE id=? AND host=? AND updated_at=?
-	`, osInfo, arch, bootTime, prevBoot, boolToInt(rebooted), uptimeText,
-		cpu, mem, disk, string(toolsJSON), status, lastErr, now, now, id, existing.Host, existing.UpdatedAt)
+// 组件参数固定为 ?1，完整标记为 ?2。外部能力不可用时只覆盖通用字段，保留并发写入的穿透状态。
+// 空参数表示离线或仅更新资源，不用旧档案中的组件覆盖最新记录。
+const probeComponentsSQL = `CASE WHEN ?1 IS NULL THEN components_json WHEN ?2 THEN ?1 ELSE json_set(
+ CASE WHEN json_valid(components_json) THEN CASE WHEN json_type(components_json)='object' THEN components_json ELSE '{}' END ELSE '{}' END,
+ '$.headscale',json_extract(?1,'$.headscale'),
+ '$.tailscale',json_extract(?1,'$.tailscale'),
+ '$.proxynode',json_extract(?1,'$.proxynode')) END`
+
+// RecordHostProbe 接收 before（Host，拨号前档案）和 result（records.HostProbe，本次机器证据）。
+// 返回当前主机或读取、编码、过期和条件写入错误。网络期间不持有事务，SQLite 单次更新原子写入整轮结果。
+func (s *Store) RecordHostProbe(before Host, result records.HostProbe) (*Host, error) {
+	existing, err := s.GetHost(before.ID)
 	if err != nil {
 		return nil, err
 	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
+	// 首次连接会登记主机指纹并改变 updated_at。先比对实际目标，再使用最新行版本约束写入。
+	// 采样以发起顺序为准。不得将拨号前的旧地址、旧端口或旧跳板的成功和失败归给新档案。
+	now := time.Now().UTC()
+	if existing.Host != before.Host || existing.InspectionRoute() != before.InspectionRoute() ||
+		before.HostKeyFP != "" && before.HostKeyFP != existing.HostKeyFP ||
+		!delivery.RecentInspection(now, result.Started) || existing.LastCheckedAt != nil && !result.Started.After(*existing.LastCheckedAt) {
 		return nil, ErrDeploymentChanged
 	}
-	return s.GetHost(id)
+	// 连接或脚本失败没有带来新读数。保留数据库中较新的原始读数，界面仅在在线且未过期时展示。
+	if result.Status != "online" {
+		result.OSInfo, result.Arch, result.Uptime = existing.OSInfo, existing.Arch, existing.UptimeText
+		result.CPU, result.Memory, result.Disk = existing.CPUUsage, existing.MemUsage, existing.DiskUsage
+		result.Tools, result.Family, result.Components = existing.InstalledTools, "", nil
+	}
+	// 未取得启动时间时保留基线，避免断线或系统字段缺失使下一轮无法识别重启。
+	if result.BootTime == "" {
+		result.BootTime = existing.LastBootTime
+	}
+	restarted := existing.LastBootTime != "" && result.BootTime != existing.LastBootTime
+	prevBoot := existing.PreviousBootTime
+	if restarted {
+		prevBoot = existing.LastBootTime
+	} else if existing.LastBootTime == "" {
+		prevBoot = result.BootTime
+	}
+	tools, err := json.Marshal(result.Tools)
+	if err != nil {
+		return nil, err
+	}
+	var components, ips any
+	if result.Components != nil {
+		raw, err := json.Marshal(result.Components)
+		if err != nil {
+			return nil, err
+		}
+		components, ips = string(raw), strings.Join(result.IPs, " ")
+	}
+	// 写入前先撤销断线或重启前的实例证明。存储失败时宁可等待新巡检，也不能用已失效的证明启动恢复。
+	if result.Status != "online" || restarted {
+		s.inspections.interruptHost(before.ID, now)
+	}
+	res, err := s.db.Exec(`UPDATE hosts SET components_json=`+probeComponentsSQL+`,
+		tailscale_ips=COALESCE(?,tailscale_ips), os_family=COALESCE(NULLIF(?,''),os_family),
+		os_info=?, arch=?, last_boot_time=?, previous_boot_time=?, rebooted_recently=?, uptime_text=?,
+		cpu_usage=?, mem_usage=?, disk_usage=?, installed_tools_json=?, status=?, last_error=?,
+		last_checked_at=?, updated_at=?
+		WHERE id=? AND host=? AND updated_at=?`, components, boolToInt(result.Complete), ips, result.Family,
+		result.OSInfo, result.Arch, result.BootTime, prevBoot, boolToInt(existing.RebootedRecently || restarted), result.Uptime,
+		result.CPU, result.Memory, result.Disk, string(tools), result.Status, result.Message,
+		result.Started.UTC(), now, before.ID, before.Host, existing.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return nil, ErrDeploymentChanged
+	}
+	return s.GetHost(before.ID)
 }
 
 // SetHostOSFamily records the OS family detected by the last successful probe (see Host.OSFamily).
@@ -275,17 +327,9 @@ func (s *Store) SaveHostProbeComponents(id string, c HostComponents, complete bo
 	}
 	// 失败时只替换通用组件，避免以巡检开始时的快照覆盖并发成功的穿透巡检。
 	// 单条更新在 SQLite 写锁内合并并返回最终值，不需额外读事务。旧库空串按空对象处理。
-	query := `UPDATE hosts SET components_json=?1 WHERE id=?2 RETURNING components_json`
-	if !complete {
-		query = `UPDATE hosts SET components_json=json_set(
- CASE WHEN json_valid(components_json) THEN CASE WHEN json_type(components_json)='object' THEN components_json ELSE '{}' END ELSE '{}' END,
- '$.headscale',json_extract(?1,'$.headscale'),
- '$.tailscale',json_extract(?1,'$.tailscale'),
- '$.proxynode',json_extract(?1,'$.proxynode'))
- WHERE id=?2 RETURNING components_json`
-	}
+	query := `UPDATE hosts SET components_json=` + probeComponentsSQL + ` WHERE id=?3 RETURNING components_json`
 	var saved []byte
-	if err := s.db.QueryRow(query, string(raw), id).Scan(&saved); err != nil {
+	if err := s.db.QueryRow(query, string(raw), boolToInt(complete), id).Scan(&saved); err != nil {
 		return HostComponents{}, err
 	}
 	var result HostComponents
@@ -295,12 +339,14 @@ func (s *Store) SaveHostProbeComponents(id string, c HostComponents, complete bo
 	return result, nil
 }
 
-// SetHostAddress changes only the SSH address of a host (e.g. switching it to its Tailscale IP).
+// SetHostAddress 接收 id 和 addr（string，机器标识和新地址），返回本机限制或更新错误。
+// 地址切换与撤销原巡检在同一条 SQL 中完成，无需额外事务。静态地址仍按原策略登记同步。
 func (s *Store) SetHostAddress(id, addr string) error {
 	if IsLocalHostID(id) {
 		return errors.New("本机为内置部署目标，不可修改")
 	}
-	_, err := s.db.Exec(`UPDATE hosts SET host=?, updated_at=? WHERE id=?`, strings.TrimSpace(addr), time.Now().UTC(), id)
+	_, err := s.db.Exec(`UPDATE hosts SET host=?, updated_at=?,status='unknown',last_checked_at=NULL,
+		last_boot_time='',rebooted_recently=0 WHERE id=?`, strings.TrimSpace(addr), time.Now().UTC(), id)
 	if err == nil {
 		s.recordSyncChange(SyncModHosts, "host", id, false)
 	}
@@ -405,6 +451,9 @@ func (s *Store) upsertHost(dst syncRecordWriter, r HostSyncRow, includeSecrets b
 	if r.AuthType == "" {
 		r.AuthType = "password"
 	}
+	// 远端合入与模块恢复也可能切换巡检路径。用冲突行的旧值做同一条语句内的判断，不跨恢复事务读库。
+	const changed = `hosts.host<>excluded.host OR hosts.port<>excluded.port OR hosts.username<>excluded.username
+		OR hosts.jump_host_id<>excluded.jump_host_id OR hosts.via_proxy<>excluded.via_proxy`
 	_, err = dst.Exec(`
 		INSERT INTO hosts (
 			id, name, group_name, host, port, username, auth_type,
@@ -412,6 +461,10 @@ func (s *Store) upsertHost(dst syncRecordWriter, r HostSyncRow, includeSecrets b
 			jump_host_id, via_proxy, host_key_fp, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
+			status=CASE WHEN `+changed+` THEN 'unknown' ELSE hosts.status END,
+			last_checked_at=CASE WHEN `+changed+` THEN NULL ELSE hosts.last_checked_at END,
+			last_boot_time=CASE WHEN `+changed+` THEN '' ELSE hosts.last_boot_time END,
+			rebooted_recently=CASE WHEN `+changed+` THEN 0 ELSE hosts.rebooted_recently END,
 			name=excluded.name, group_name=excluded.group_name, host=excluded.host, port=excluded.port,
 			username=excluded.username, auth_type=excluded.auth_type,
 			password_enc=CASE WHEN ? THEN excluded.password_enc ELSE hosts.password_enc END,

@@ -38,6 +38,18 @@ type HostComponents struct {
 	ProxyNode ComponentStatus `json:"proxynode"`
 }
 
+// InspectionRoute 保存地址以外的连接范围，不含密码、私钥或本机路径。仅用于核对运行证据归属。
+type InspectionRoute struct {
+	Port                 int
+	Username, JumpHostID string
+	ViaProxy             bool
+}
+
+// InspectionRoute 无参数，返回本机巡检路径的可比较副本，无错误。运行指标和显示名称变化不影响路径。
+func (h *Host) InspectionRoute() InspectionRoute {
+	return InspectionRoute{Port: h.Port, Username: h.Username, JumpHostID: h.JumpHostID, ViaProxy: h.ViaProxy}
+}
+
 // Host 是部署主机档案。静态配置由 hosts 适配器导出，连接凭据、路径覆盖及巡检结果各自遵循同步策略。
 type Host struct {
 	ID                string `json:"id"`

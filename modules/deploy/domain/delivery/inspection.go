@@ -86,3 +86,20 @@ func (i Inspection) Signal(now time.Time) RuntimeSignal {
 	}
 	return signal
 }
+
+// CurrentStatus 接收 now（time.Time，概览时刻）与 offlineAt（*time.Time，主机最近一次检查为离线时的采样时间）。
+// 返回本次可确认的进程状态，无错误。与浏览器按同一毫秒比较，离线优先。入口探活失败不代表进程已经停止。
+func (s RuntimeSignal) CurrentStatus(now time.Time, offlineAt *time.Time) string {
+	if s.CheckedAt == nil || !s.Reachable || !RecentInspection(now, *s.CheckedAt) {
+		return "unknown"
+	}
+	if offlineAt != nil && RecentInspection(now, *offlineAt) && offlineAt.UnixMilli() >= s.CheckedAt.UnixMilli() {
+		return "unknown"
+	}
+	switch s.Status {
+	case "running", "stopped", "failed":
+		return s.Status
+	default:
+		return "unknown"
+	}
+}

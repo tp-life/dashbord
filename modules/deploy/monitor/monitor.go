@@ -103,42 +103,47 @@ func ProbeHost(ctx context.Context, st records.Records, hostID string, probe Com
 	return res, err
 }
 
-// probeAndKeepClient 接收 ctx（上下文）、st（仓储）、host（档案）及 probe（组件巡检），返回巡检结果、可复用连接和存储错误。
-// 拨号失败保留离线快照，成功后由调用方关闭连接，避免同轮逐个实例重复握手。
+// recordProbeFailure 接收 ctx（context.Context）、st（records.Records）、host（拨号档案）、started（采样起点）、
+// connected（是否完成握手）和 cause（失败原因）。返回已登记的失败或取消、存储错误。取消不构成离线证据。
+func recordProbeFailure(ctx context.Context, st records.Records, host *deploymodel.Host, started time.Time, connected bool, cause error) (*ProbeResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// 连接成功但远端脚本失败只说明本轮没有资源读数，不能以此断言机器离线。
+	status := "offline"
+	if connected {
+		status = "unknown"
+	}
+	updated, err := st.RecordHostProbe(*host, records.HostProbe{Started: started, Status: status, Message: cause.Error()})
+	if err != nil {
+		return nil, err
+	}
+	return &ProbeResult{Host: updated, SSHOK: connected, Error: cause.Error()}, nil
+}
+
+// probeAndKeepClient 接收 ctx（上下文）、st（仓储）、host（拨号前档案）及 probe（组件巡检），返回巡检结果、可复用连接和存储错误。
+// 从建立连接前计时。保存被拒绝时关闭连接，防止旧目标上的后续命令继续产生实例证据。
 func probeAndKeepClient(ctx context.Context, st records.Records, host *deploymodel.Host, probe ComponentProbe) (*ProbeResult, *sshkit.Client, error) {
+	started := time.Now().UTC()
 	client, err := sshkit.DialContext(ctx, host.Connection(), 10*time.Second)
 	if err != nil {
-		updated, _ := st.UpdateHostProbe(host.ID, host.OSInfo, host.Arch, host.LastBootTime, host.UptimeText,
-			host.CPUUsage, host.MemUsage, host.DiskUsage, host.InstalledTools, "offline", err.Error())
-		if updated == nil {
-			updated = host
-		}
-		return &ProbeResult{
-			Host:  updated,
-			SSHOK: false,
-			Error: err.Error(),
-		}, nil, nil
+		res, saveErr := recordProbeFailure(ctx, st, host, started, false, err)
+		return res, nil, saveErr
 	}
-	res, err := probeWithClient(ctx, st, host, client, probe)
-	if err != nil {
+	res, err := probeWithClient(ctx, st, host, client, probe, started)
+	if err != nil || res == nil || res.Error != "" {
 		_ = client.Close()
-		return nil, nil, err
+		return res, nil, err
 	}
 	return res, client, nil
 }
 
-// probeWithClient 以 ctx（上下文）、st（仓储）、host（档案）、client（连接）和 probe（可选组件端口）刷新状态。
+// probeWithClient 以 ctx（上下文）、st（仓储）、host（档案）、client（连接）、probe（可选组件端口）和 started（time.Time，拨号前时刻）刷新状态。
 // 返回本轮快照及保存错误。网络探测不占用数据库事务，组件不可用不影响通用巡检。
-func probeWithClient(ctx context.Context, st records.Records, host *deploymodel.Host, client *sshkit.Client, probe ComponentProbe) (*ProbeResult, error) {
-	probeScript := hostProbeScript
-	out, runErr := client.RunPOSIXScript(probeScript)
+func probeWithClient(ctx context.Context, st records.Records, host *deploymodel.Host, client *sshkit.Client, probe ComponentProbe, started time.Time) (*ProbeResult, error) {
+	out, runErr := client.RunPOSIXScript(hostProbeScript)
 	if runErr != nil {
-		updated, _ := st.UpdateHostProbe(host.ID, host.OSInfo, host.Arch, host.LastBootTime, host.UptimeText,
-			host.CPUUsage, host.MemUsage, host.DiskUsage, host.InstalledTools, "offline", runErr.Error())
-		if updated == nil {
-			updated = host
-		}
-		return &ProbeResult{Host: updated, SSHOK: true, Error: runErr.Error()}, nil
+		return recordProbeFailure(ctx, st, host, started, true, runErr)
 	}
 
 	kv := parseKV(out)
@@ -160,23 +165,17 @@ func probeWithClient(ctx context.Context, st records.Records, host *deploymodel.
 		}
 	}
 
-	if fam := normalizeFamily(kv["OS_FAMILY"]); fam != "" && fam != host.OSFamily {
-		if err := st.SetHostOSFamily(host.ID, fam); err != nil {
-			return nil, err
-		}
-	}
-	updated, err := st.UpdateHostProbe(host.ID, kv["OS_INFO"], arch, kv["BOOT_TIME"], kv["UPTIME_TXT"],
-		cpu, mem, disk, tools, "online", sudoNotice)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if ips := ParseIPs(kv["TS_IPS"]); strings.Join(ips, " ") != strings.Join(updated.TailscaleIPs, " ") {
-		if err := st.SetHostTailscaleIPs(host.ID, ips); err == nil {
-			updated.TailscaleIPs = ips
-		}
-	}
-	if saved, err := st.SaveHostProbeComponents(host.ID, comps, complete); err == nil {
-		updated.Components = saved
+	// 提交时一次性核对拨号目标和采样顺序，系统、组网与组件信息不能绕过主机版本校验独立落库。
+	updated, err := st.RecordHostProbe(*host, records.HostProbe{
+		Started: started, OSInfo: kv["OS_INFO"], Family: normalizeFamily(kv["OS_FAMILY"]), Arch: arch,
+		BootTime: kv["BOOT_TIME"], Uptime: kv["UPTIME_TXT"], CPU: cpu, Memory: mem, Disk: disk, Tools: tools,
+		Status: "online", Message: sudoNotice, Components: &comps, Complete: complete, IPs: ParseIPs(kv["TS_IPS"]),
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return &ProbeResult{
@@ -571,7 +570,11 @@ func InspectAllWithProbes(ctx context.Context, st records.Records, ctrl LocalPro
 			if client != nil {
 				defer client.Close()
 			}
-			if err != nil || res == nil || !res.SSHOK || client == nil {
+			// 目标漂移、取消、保存冲突和已握手后的脚本错误都不能推断每个实例离线。
+			if err != nil || res == nil {
+				return
+			}
+			if !res.SSHOK {
 				for _, d := range depsByHost[h.ID] {
 					if ctx.Err() != nil {
 						return
@@ -580,10 +583,17 @@ func InspectAllWithProbes(ctx context.Context, st records.Records, ctrl LocalPro
 				}
 				return
 			}
+			if client == nil {
+				return
+			}
 			hostDeps := depsByHost[h.ID]
 			for i := range hostDeps {
 				if ctx.Err() != nil {
 					return
+				}
+				// 主机和实例清单分开读取。禁止把原实例的存量检查命令带到刚换过的连接路径。
+				if !hostDeps[i].MatchesInspectionHost(host) {
+					continue
 				}
 				at := time.Now().UTC()
 				if _, err := sampleInstance(ctx, st, client, nil, &hostDeps[i], at, nil); err == nil {

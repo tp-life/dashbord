@@ -66,7 +66,7 @@
 | Q48 | 集中版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、配置冲突、权限撤销、动作替换、预览过期和重启失效 | [巡检和跳板变化](../../modules/deploy/deployer/confirmation_test.go)、真实目标更换及配置漂移 |
 | Q49 | 集中版 | [release_identity](../../modules/deploy/deployer/release_identity_test.go) · 注入激活、代理与健康故障，核对[共享文件恢复与目录备份](../../modules/deploy/deployer/shared_replacement_test.go) | [代理部分恢复](../../modules/deploy/caddy/recovery_test.go)、回滚期间指向变化及远端故障注入 |
 | Q50 | 集中版 | [历史存储](../../modules/deploy/store/configuration_history_test.go)与[复制确认](../../modules/deploy/configuration_history_test.go) · 差异脱敏、同时间戳冲突与多窗口重放 | 切换窗口、过期刷新和真实凭据轮换 |
-| Q51 | 集中版 | [巡检记录](../../modules/deploy/store/inspections_test.go)与[运行概览](../../modules/deploy/web/tests/inspection.test.mjs) | 离线重连、重启、从项目页定位真实异常实例 |
+| Q51 | 集中版 | [巡检记录](../../modules/deploy/store/inspections_test.go)、[状态汇总](../../modules/deploy/overview_load_test.go)与[运行概览](../../modules/deploy/web/tests/inspection.test.mjs) | 离线重连、改绑、常驻过期、从项目页定位真实异常实例 |
 | Q52 | 集中版 | [recovery](../../modules/deploy/domain/delivery/recovery_test.go) · 维护、主动停止和恢复预算限制 | 中断后重新计数、跳板变更与实际启动条件 |
 | Q53 | 集中版 | [portable_delivery](../../modules/deploy/store/portable_delivery_test.go) · 新设备无包、无执行回执、无接收回环 | 同号异目标、换目录、真机并发重复提交 |
 | Q54 | 集中版 | [ai_answer](../../modules/projects/ai_answer_test.go) · 来源编号与回答校验，身份变更拒绝迟到结果 | 未勾选任务时的版本变化、真实模型与多窗口切换 |
@@ -3031,3 +3031,10 @@ git diff --check
 
 - **同步与备份**　复制沿用第 1 类 projects 兼容分区既有实例写入和出站登记，本机实例仍排除。历史密文为第 3 类本机执行记录，确认号与摘要只保留在本机内存，均不进入同步或模块备份。无新增表或持久化设置。
 - **待验证**　[配置历史与复制用例](./projects-v2-implementation.md#配置历史与运行恢复)已补充，编译、回归与竞态检查留到 Phase 9 整体编码完成后。另需浏览器验证切换窗口、断网与确认到期。
+
+### Phase 9 · Q51 项目与部署运行概览
+
+2026-12-31，运行概览和部署列表共用按采样时间计算的状态。运行、入口异常和待核实分别统计，常驻页面按最早到期的证据刷新。主机采样以拨号前时间为准，保存时核对连接路径，实例巡检拒绝换址或换端口前的旧结果。
+
+- **同步与备份**　静态主机和实例配置沿用第 1 类 hosts 与 projects 兼容分区。路径变更在本地编辑与远端合入时撤销旧在线证据。巡检指标、中断时间和实例连接路径投影属于第 3 类本机运行信息，不同步、不备份。无新增表、设置或巡检出站登记。
+- **待验证**　[主机、实例与页面用例](./projects-v2-implementation.md#配置历史与运行恢复)已补充。编译、回归与竞态检查留到 Phase 9 编码完成后。真实主机断线重连、跳板切换及浏览器定位仍待联验。

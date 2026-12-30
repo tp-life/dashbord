@@ -43,7 +43,7 @@ import { useEscape } from '../runtime'
 import { useFormGuard } from '../runtime'
 import { CAP, useCapability, useHostLabel } from '../runtime'
 import { openLink } from '../runtime'
-import { StatusBadge } from './OverviewPage'
+import { InspectionBadges, StatusBadge } from './OverviewPage'
 import { isLocalHost, LOCAL_HOST_ID, type CaddyConfig, type CloudflareConfig, type CloudflareUpsertResult, type Deployment, type Host, type Project, type Release } from '../runtime'
 import { Card, EmptyState, PageHeader, Pill, RowMenu, SearchField, Segmented, StatusDot, Tag, Toolbar } from '../runtime'
 import { ModalShell } from '../runtime'
@@ -722,7 +722,7 @@ export function DeploymentsPage({
       <tr key={d.id} id={`dep-${d.id}`} tabIndex={-1} ref={highlight === d.id ? focusedRow : undefined}
         className={highlight === d.id ? '!bg-tone-info-soft transition-colors' : 'transition-colors'}>
         <td className="w-28">
-          <StatusBadge status={runtimeStatus(d)} />
+          {inspections ? <InspectionBadges view={inspections.get(d.id)} /> : <StatusBadge status={runtimeStatus(d)} />}
         </td>
         <td>
           {(showProject || byHost) && <div>{d.project_slug ? projectLink(d.project_id, d.project_name) : d.project_name}</div>}

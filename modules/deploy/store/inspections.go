@@ -7,18 +7,20 @@ import (
 	"time"
 
 	"dashbord/modules/deploy/domain/delivery"
+	"dashbord/modules/deploy/model"
 )
 
 // inspectionEntry 记录采样时的目标与配置版本，同步恢复按当前设备重新生成配置版本，即使快照内容相同也不复用旧结果。
 type inspectionEntry struct {
 	project, host, address, version string
+	route                           deploymodel.InspectionRoute
 	revision                        time.Time
 	sample                          delivery.Inspection
 }
 
 // matches 接收 d（当前实例），返回缓存是否仍对应同一目标及配置，无错误。
 func (e inspectionEntry) matches(d Deployment) bool {
-	return e.project == d.ProjectID && e.host == d.HostID && e.address == d.HostAddress && e.version == d.CurrentRelease && e.revision.Equal(d.UpdatedAt)
+	return e.project == d.ProjectID && e.host == d.HostID && e.address == d.HostAddress && e.route == d.ProbeRoute && e.version == d.CurrentRelease && e.revision.Equal(d.UpdatedAt)
 }
 
 // inspectionCache 由仓储实例独占。锁只覆盖短条件写入和内存访问，不跨 SSH、HTTP 或其他模块调用。
@@ -71,8 +73,10 @@ func (s *Store) RecordInspection(d Deployment, sample delivery.Inspection, messa
 	// SQLite 单条更新原子校验目标。并发写入仅在此语句内占用数据库，不在持锁时重读外部项目。
 	result, err := s.db.Exec(`UPDATE deployments SET runtime_status=?,last_status_msg=?
  WHERE id=? AND project_id=? AND host_id=? AND updated_at=? AND current_release=?
- AND (host_id=? OR EXISTS(SELECT 1 FROM hosts WHERE id=deployments.host_id AND host=?))`,
-		next.Status, message, d.ID, d.ProjectID, d.HostID, d.UpdatedAt, d.CurrentRelease, LocalHostID, d.HostAddress)
+ AND (host_id=? OR EXISTS(SELECT 1 FROM hosts WHERE id=deployments.host_id AND host=?
+ AND port=? AND username=? AND jump_host_id=? AND via_proxy=?))`,
+		next.Status, message, d.ID, d.ProjectID, d.HostID, d.UpdatedAt, d.CurrentRelease, LocalHostID, d.HostAddress,
+		d.ProbeRoute.Port, d.ProbeRoute.Username, d.ProbeRoute.JumpHostID, boolToInt(d.ProbeRoute.ViaProxy))
 	if err != nil {
 		return err
 	}
@@ -82,7 +86,7 @@ func (s *Store) RecordInspection(d Deployment, sample delivery.Inspection, messa
 	if cache.entries == nil {
 		cache.entries = make(map[string]inspectionEntry)
 	}
-	cache.entries[d.ID] = inspectionEntry{project: d.ProjectID, host: d.HostID, address: d.HostAddress, revision: d.UpdatedAt, version: d.CurrentRelease, sample: next}
+	cache.entries[d.ID] = inspectionEntry{project: d.ProjectID, host: d.HostID, address: d.HostAddress, route: d.ProbeRoute, revision: d.UpdatedAt, version: d.CurrentRelease, sample: next}
 	return nil
 }
 

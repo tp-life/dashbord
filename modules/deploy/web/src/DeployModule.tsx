@@ -178,15 +178,21 @@ export function useDeployController(
     const version = ++refreshVersion.current
     try {
       // 主机和部署流水独立于项目配置。提供方不可用时清空旧的配置快照，禁止继续编辑失效的引用。
-      const [ov, configs] = await Promise.allSettled([api<OverviewData>('/api/overview'), listProjectConfigs()])
+      // 记录概览到达时刻。项目配置可能单独超时，等待它的时间也要从巡检有效期中扣除。
+      const snapshot = api<OverviewData>('/api/overview').then(data => ({ data, at: Date.now() }))
+      const [ov, configs] = await Promise.allSettled([snapshot, listProjectConfigs()])
       // 跨设备合入可能与本机操作重叠。旧请求即使最后返回，也不能恢复已撤销的配置或覆盖更新的实例。
       if (version !== refreshVersion.current) return
       setProjects(configs.status === 'fulfilled' ? configs.value : [])
       // 只有最新完整结果能对外声明统计就绪。配置加载独立失败不影响实例计数。
-      setInstanceStatsReady(ov.status === 'fulfilled' && Array.isArray(ov.value.deployments) && !!ov.value.signals)
-      if (ov.status === 'rejected') throw ov.reason
-      setReceivedAt(Date.now())
-      setOverview(ov.value)
+      setInstanceStatsReady(ov.status === 'fulfilled' && Array.isArray(ov.value.data.deployments) && !!ov.value.data.signals)
+      if (ov.status === 'rejected') {
+        // 整个概览请求失败才撤销主机和实例的全部证据。仅回执统计失败时仍可展示本轮主机读数。
+        setReceivedAt(0)
+        throw ov.reason
+      }
+      setReceivedAt(ov.value.at)
+      setOverview(ov.value.data)
       if (configs.status === 'rejected') throw configs.reason
     } catch (e: any) {
       if (String(e.message).includes('口令')) {
@@ -557,12 +563,29 @@ export function useDeployController(
   }, [deployments, hosts, inspectAll, openDeploy, openDeployTerminal, projects, setTab])
   useRegisterCommands('deploy', commands)
 
+  // 每次只安排最近一项证据失效时的本地重算。没有轮询，切回休眠标签页时立即核对过期时间。
+  const inspection = useMemo(() => {
+    const elapsed = Date.now() - receivedAt
+    const now = Date.parse(overview?.sampled_at || '') + (elapsed < 0 ? Infinity : elapsed)
+    return inspectionViews(receivedAt ? overview : null, now, LOCAL_HOST_ID)
+  }, [overview, receivedAt, expiry])
+  useEffect(() => {
+    if (!Number.isFinite(inspection.wait)) return
+    /** 无参数，无返回值或错误。只使本机展示失效，不发起任何远端操作。 */
+    const expire = () => setExpiry(n => n + 1)
+    const timer = window.setTimeout(expire, inspection.wait + 1)
+    document.addEventListener('visibilitychange', expire)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', expire)
+    }
+  }, [inspection])
   const navItems: NavItem<DeployTab>[] = [
     {
       id: 'overview',
       label: '部署概览',
       icon: LayoutDashboard,
-      badge: overview?.stopped_deps || 0,
+      badge: inspection.counts.problems,
       alert: true,
     },
     {
@@ -617,23 +640,6 @@ export function useDeployController(
     return () => window.removeEventListener(openRefEvent(), on)
   }, [jumpTo, showProject, openHost])
 
-  // 每次只安排最近一项证据失效时的本地重算。没有轮询，切回休眠标签页时立即核对过期时间。
-  const inspection = useMemo(() => {
-    const elapsed = Date.now() - receivedAt
-    const now = Date.parse(overview?.sampled_at || '') + (elapsed < 0 ? Infinity : elapsed)
-    return inspectionViews(instanceStatsReady ? overview : null, now, LOCAL_HOST_ID)
-  }, [overview, instanceStatsReady, receivedAt, expiry])
-  useEffect(() => {
-    if (!Number.isFinite(inspection.wait)) return
-    /** 无参数，无返回值或错误。只使本机展示失效，不发起任何远端操作。 */
-    const expire = () => setExpiry(n => n + 1)
-    const timer = window.setTimeout(expire, inspection.wait + 1)
-    document.addEventListener('visibilitychange', expire)
-    return () => {
-      window.clearTimeout(timer)
-      document.removeEventListener('visibilitychange', expire)
-    }
-  }, [inspection])
   const instanceStats = useMemo(() => {
     const m = new Map<string, { total: number; running: number; bad: number; stopped: number; unknown: number }>()
     for (const d of overview?.deployments || []) {
@@ -693,6 +699,7 @@ export function useDeployController(
       {tab === 'overview' && (
         <OverviewPage
           data={overview}
+          inspection={inspection}
           onRefresh={refreshAll}
           onOpenQuickDeploy={() => setQuickDeployOpen(true)}
           onOpenTerminal={(h) => openTerminalRef.current(h)}

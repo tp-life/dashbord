@@ -13,6 +13,19 @@ import (
 	"dashbord/modules/hostkit/model"
 )
 
+// HostProbe 是一次远端机器巡检的采样结果。Started 在拨号前确定，组件为空时保留已有组件与组网地址。
+// 临时证据只写入本机的运行列，禁止随主机档案同步、备份或作为新连接凭据。
+type HostProbe struct {
+	Started                                time.Time
+	OSInfo, Family, Arch, BootTime, Uptime string
+	CPU, Memory, Disk                      float64
+	Tools                                  deploymodel.InstalledTools
+	Status, Message                        string
+	Components                             *deploymodel.HostComponents
+	Complete                               bool
+	IPs                                    []string
+}
+
 // DeploymentReference 仅包含可公开的部署名称和稳定引用，不读取连接、脚本或主机路径。
 type DeploymentReference struct {
 	ID        string `json:"id"`
@@ -112,7 +125,8 @@ type Records interface {
 	UpdateDeployment(id string, d deploymodel.Deployment) (*deploymodel.Deployment, error)
 	UpdateDeploymentRuntime(id, currentRelease, status, statusMsg string, deployedNow bool) error
 	UpdateHost(id string, in deploymodel.HostInput) (*deploymodel.Host, error)
-	UpdateHostProbe(id string, osInfo, arch, bootTime, uptimeText string, cpu, mem, disk float64, tools deploymodel.InstalledTools, status, lastErr string) (*deploymodel.Host, error)
+	// RecordHostProbe 接收拨号前的主机快照和本次采样，返回已更新档案或目标漂移、迟到、存储错误。
+	RecordHostProbe(before deploymodel.Host, result HostProbe) (*deploymodel.Host, error)
 	UpdateInitScriptQuickMeta(id string, pinned bool, execMode string, sortOrder *int) (*deploymodel.InitScript, error)
 
 	UpdateSSHKey(id string, in model.SSHKeyInput) (*model.SSHKey, error)

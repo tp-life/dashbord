@@ -23,6 +23,9 @@ func InspectInstance(ctx context.Context, st records.Records, ctrl LocalProcessC
 	if err != nil {
 		return nil, err
 	}
+	if host == nil || !dep.MatchesInspectionHost(host) {
+		return nil, delivery.ErrTargetChanged
+	}
 	started := time.Now().UTC()
 	client, err := sshkit.ConnectTarget(ctx, host.Connection(), 10*time.Second)
 	if err != nil {

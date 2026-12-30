@@ -10,6 +10,7 @@ import (
 	"github.com/tp-life/workbench/syncer"
 
 	"dashbord/modules/deploy/domain/delivery"
+	"dashbord/modules/deploy/records"
 )
 
 // TestLocalProcessInspection 接收 t（*testing.T，独立数据库），无返回值。验证刚修改自启的进程能被巡检，
@@ -194,5 +195,67 @@ func TestInstanceInspection(t *testing.T) {
 	views, err = f.st.RuntimeSignals(context.Background(), []Deployment{*restored}, sample.Started)
 	if err != nil || views[d.ID].CheckedAt != nil {
 		t.Fatal("不能在快照恢复后沿用旧的健康证明", err)
+	}
+}
+
+// TestHostProbeScope 接收 t（*testing.T，独立数据库），无返回值。模拟旧请求晚到及同地址更换端口，
+// 旧结果改写资源、重置在线状态、继续显示运行或触发同步时失败。按固定采样顺序串行写入，不依赖睡眠。
+func TestHostProbeScope(t *testing.T) {
+	f := openFixture(t)
+	f.projects["p"] = Project{ID: "p", Name: "服务", Slug: "site", ServiceType: "frontend"}
+	input := HostInput{Name: "server", Host: "192.0.2.2", Port: 22, Username: "operator", AuthType: "password"}
+	h, err := f.st.CreateHost(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.st.CreateDeployment(Deployment{ProjectID: "p", HostID: h.ID, ProcessMode: "static"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := f.wb.ListSyncOutbox(SyncModHosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Add(-time.Minute)
+	latest := records.HostProbe{Started: at, Status: "online", CPU: 42, Family: "debian", BootTime: "boot", IPs: []string{"192.0.2.10"}, Components: &HostComponents{}}
+	saved, err := f.st.RecordHostProbe(*h, latest)
+	if err != nil || saved.LastCheckedAt == nil || !saved.LastCheckedAt.Equal(at) || saved.OSFamily != "debian" || len(saved.TailscaleIPs) != 1 {
+		t.Fatal("未原子保存本轮机器采样", err)
+	}
+	sample := delivery.Inspection{Started: at, Reachable: true, Status: "running", Health: "passed", HealthAt: at}
+	if err = f.st.RecordInspection(*d, sample, "运行中"); err != nil {
+		t.Fatal(err)
+	}
+	older := records.HostProbe{Started: at.Add(-time.Second), Status: "offline"}
+	if _, err = f.st.RecordHostProbe(*h, older); !errors.Is(err, ErrDeploymentChanged) {
+		t.Fatal("迟到的离线样本覆盖了新检查", err)
+	}
+	current, err := f.st.GetHost(h.ID)
+	if err != nil || current.Status != "online" || current.CPUUsage != 42 {
+		t.Fatal("迟到结果更改机器读数", err)
+	}
+	if after, err := f.wb.ListSyncOutbox(SyncModHosts); err != nil || len(after) != len(before) {
+		t.Fatal("巡检写入了主机同步队列", err)
+	}
+	input.Port = 2222
+	changed, err := f.st.UpdateHost(h.ID, input)
+	if err != nil || changed.Status != "unknown" || changed.LastCheckedAt != nil {
+		t.Fatal("换端口后保留旧机器的在线证据", err)
+	}
+	latest.Started = at.Add(time.Second)
+	if _, err = f.st.RecordHostProbe(*h, latest); !errors.Is(err, ErrDeploymentChanged) {
+		t.Fatal("旧端口的机器采样写入新档案", err)
+	}
+	sample.Started = latest.Started
+	if err = f.st.RecordInspection(*d, sample, "旧端口"); !errors.Is(err, ErrDeploymentChanged) {
+		t.Fatal("旧端口的实例采样写入新档案", err)
+	}
+	fresh, err := f.st.GetDeployment(d.ID)
+	if err != nil || fresh.MatchesInspectionHost(h) || !fresh.MatchesInspectionHost(changed) {
+		t.Fatal("实例没有使用新端口核对目标", err)
+	}
+	views, err := f.st.RuntimeSignals(t.Context(), []Deployment{*fresh}, time.Now().UTC())
+	if err != nil || views[d.ID].CheckedAt != nil {
+		t.Fatal("换端口后仍把原目标视为运行中", err)
 	}
 }

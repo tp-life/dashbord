@@ -1,6 +1,7 @@
 /** 部署页面的手工实例动作统一通过本次目标确认后提交。 */
 import { useInstanceControl } from '../components/InstanceControl'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
+import type { InspectionView, inspectionViews } from '../inspection'
 import { Clock, FolderGit2, Plus } from 'lucide-react'
 import { useShell } from '../runtime'
 import { openDeployHost, useLive } from '../runtime'
@@ -29,6 +30,7 @@ import { EmptyState, MeterStat, Notice, Page, PageHeader, Pill, RowMenu, SearchF
 
 interface Props {
   data: OverviewData | null
+  inspection: ReturnType<typeof inspectionViews>
   onRefresh: () => void
   onOpenQuickDeploy: () => void
   onOpenTerminal: (h: Host) => void
@@ -40,7 +42,7 @@ interface Props {
   onOpenHost: (hostId: string) => void
   onOpenHostInstances: (h: Host) => void
   onOpenProject: (projectId: string) => void
-  /** Opens 全部项目 (optionally with a filter). */
+  /** 无参数和返回值，由宿主打开全部项目，导航异常交给宿主处理。 */
   onOpenProjects: () => void
   onOpenPage: (tab: 'deployments' | 'hosts') => void
 }
@@ -55,6 +57,7 @@ type ModuleSummaries = {
  */
 export function OverviewPage({
   data,
+  inspection,
   onRefresh,
   onOpenTerminal,
   onOpenInit,
@@ -119,42 +122,33 @@ export function OverviewPage({
     depsByHost.set(d.host_id, [...(depsByHost.get(d.host_id) || []), d])
   }
 
-  const filteredHosts = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return hosts.filter((h) => {
-      const hDeps = depsByHost.get(h.id) || []
-      if (onlyAbnormal) {
-        const hasIssue =
-          h.status === 'offline' ||
-          h.rebooted_recently ||
-          hDeps.some((d) => d.runtime_status === 'stopped' || d.runtime_status === 'failed')
-        if (!hasIssue) return false
-      }
-      if (!q) return true
-      if (
-        h.name.toLowerCase().includes(q) ||
-        h.host.toLowerCase().includes(q) ||
-        h.group_name.toLowerCase().includes(q)
-      ) {
-        return true
-      }
-      return hDeps.some(
-        (d) =>
-          (d.project_name || '').toLowerCase().includes(q) ||
-          (d.instance_name || '').toLowerCase().includes(q) ||
-          (d.caddy_config?.listen_addr || '').toLowerCase().includes(q),
-      )
-    })
-  }, [hosts, deployments, search, onlyAbnormal])
-
-  const stopped = data?.stopped_deps || 0
+  // 顶部计数、列表筛选和实例行都使用项目页同一轮的有效证据。没有返回摘要时不回退到上次保存的运行状态。
+  const { counts, views, hostStatus } = inspection
+  const pending = counts.unknown + Math.max(0, deployments.length - views.size)
   const rebooted = data?.rebooted_hosts || 0
-  const abnormalCount = hosts.filter(
-    (h) =>
-      h.status === 'offline' ||
-      h.rebooted_recently ||
-      (depsByHost.get(h.id) || []).some((d) => d.runtime_status === 'stopped' || d.runtime_status === 'failed'),
-  ).length
+  const abnormal = new Set(hosts.filter(h =>
+    hostStatus.get(h.id) === 'offline' || h.rebooted_recently || h.jump_unavailable ||
+    depsByHost.get(h.id)?.some(d => views.get(d.id)?.problem),
+  ).map(h => h.id))
+  const q = search.trim().toLowerCase()
+  const filteredHosts = hosts.filter((h) => {
+    const hDeps = depsByHost.get(h.id) || []
+    if (onlyAbnormal && !abnormal.has(h.id)) return false
+    if (!q) return true
+    if (
+      h.name.toLowerCase().includes(q) ||
+      h.host.toLowerCase().includes(q) ||
+      h.group_name.toLowerCase().includes(q)
+    ) {
+      return true
+    }
+    return hDeps.some(
+      (d) =>
+        (d.project_name || '').toLowerCase().includes(q) ||
+        (d.instance_name || '').toLowerCase().includes(q) ||
+        (d.caddy_config?.listen_addr || '').toLowerCase().includes(q),
+    )
+  })
 
   return (
     <Page>
@@ -204,26 +198,26 @@ export function OverviewPage({
           onClick={() => onOpenPage('hosts')}
           label="在线机器"
           icon={Server}
-          value={data?.online_hosts ?? 0}
+          value={counts.online}
           unit={`/ ${data?.hosts_count ?? 0}`}
           hint={
             (data?.hosts_count ?? 0) === 0
               ? '尚未添加机器'
               : rebooted > 0
               ? `${rebooted} 台近期重启`
-              : (data?.online_hosts ?? 0) === (data?.hosts_count ?? 0)
+              : counts.online === (data?.hosts_count ?? 0)
               ? '全部在线'
-              : `${(data?.hosts_count ?? 0) - (data?.online_hosts ?? 0)} 台离线或未检测`
+              : `${(data?.hosts_count ?? 0) - counts.online} 台离线或未检测`
           }
-          meter={data?.hosts_count ? ((data.online_hosts || 0) / data.hosts_count) * 100 : 0}
+          meter={data?.hosts_count ? (counts.online / data.hosts_count) * 100 : 0}
         />
-        <StatTile onClick={() => onOpenPage('deployments')} label="运行中实例" icon={Activity} value={data?.running_deps ?? 0} unit={`/ ${deployments.length}`} hint={`共 ${deployments.length} 个部署实例`} />
+        <StatTile onClick={() => onOpenPage('deployments')} label="运行中实例" icon={Activity} value={counts.running} unit={`/ ${deployments.length}`} hint={`共 ${deployments.length} 个部署实例`} />
         <StatTile
           label="停止或异常"
           icon={AlertTriangle}
-          value={stopped}
-          tone={stopped > 0 ? 'error' : 'neutral'}
-          hint={stopped > 0 ? '请逐个核实运行意图' : '全部健康运行'}
+          value={counts.problems}
+          tone={counts.problems > 0 ? 'error' : 'neutral'}
+          hint={pending ? `${pending} 个实例待核实` : counts.problems ? '请核对异常实例' : deployments.length ? '当前巡检未发现异常' : '尚无部署实例'}
         />
       </StatGrid>
 
@@ -258,12 +252,13 @@ export function OverviewPage({
             <div className="border-t border-hairline-soft">
               <ul className="divide-y divide-hairline-soft">
                 {localDeps.map((d) => {
+                  const view = views.get(d.id)
                   const liveUrl = getCaddyLiveUrl(d)
                   return (
                     <li key={d.id} className="group flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-surface/70">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <StatusBadge status={d.runtime_status} />
+                          <InspectionBadges view={view} />
                           <button
                             type="button"
                             className="truncate text-[13px] font-medium text-ink hover:text-primary hover:underline"
@@ -275,7 +270,7 @@ export function OverviewPage({
                           </button>
                           {d.instance_name && <Tag mono>{d.instance_name}</Tag>}
                           <Tag mono={d.process_mode !== 'process'}>{d.process_mode === 'process' ? '本机进程' : d.process_mode}</Tag>
-                          {d.current_release && <span className="font-mono text-[11px] text-muted-soft">{d.current_release}</span>}
+                          {d.current_release && <span className="font-mono text-[11px] text-muted-soft">{view?.pointer === 'matched' ? '当前指向' : '记录版本'} {d.current_release}</span>}
                           {liveUrl && (
                             <a
                               href={liveUrl}
@@ -289,7 +284,7 @@ export function OverviewPage({
                             </a>
                           )}
                         </div>
-                        {d.last_status_msg && (
+                        {view && view.status !== 'unknown' && d.last_status_msg && (
                           <div className="mt-1 truncate text-[12px] text-muted" title={d.last_status_msg}>
                             {d.last_status_msg}
                           </div>
@@ -300,7 +295,7 @@ export function OverviewPage({
                           <Tag>仅查看 · 请核实项目关联</Tag>
                         ) : (
                           <>
-                            {d.runtime_status !== 'running' && d.process_mode !== 'static' && (
+                            {(view?.status === 'stopped' || view?.status === 'failed') && d.process_mode !== 'static' && (
                               <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn min-h-11 sm:min-h-7 px-2.5 text-[12px]">
                                 <Play className="h-3 w-3" /> 拉起
                               </button>
@@ -347,7 +342,7 @@ export function OverviewPage({
                 onChange={(v) => setOnlyAbnormal(v === 'abnormal')}
                 options={[
                   { value: 'all', label: '全部', count: hosts.length },
-                  { value: 'abnormal', label: '需关注', count: abnormalCount },
+                  { value: 'abnormal', label: '需关注', count: abnormal.size },
                 ]}
               />
             }
@@ -370,8 +365,9 @@ export function OverviewPage({
             <div className="grid grid-cols-1 gap-4 2xl:grid-cols-2">
               {filteredHosts.map((h) => {
                 const hostDeps = depsByHost.get(h.id) || []
-                const isOnline = h.status === 'online'
-                const tone = isOnline ? 'ok' : h.status === 'offline' ? 'error' : 'neutral'
+                const state = hostStatus.get(h.id)
+                const isOnline = state === 'online'
+                const tone = isOnline ? 'ok' : state === 'offline' ? 'error' : 'neutral'
                 return (
                   <section key={h.id} className="ui-card flex flex-col overflow-hidden">
                     <div className="p-5">
@@ -383,6 +379,7 @@ export function OverviewPage({
                               {h.name}
                             </button>
                             <Tag>{h.group_name}</Tag>
+                            {h.jump_unavailable ? <Pill tone="warn">跳板不可用</Pill> : !isOnline && <Tag>{state === 'offline' ? '离线' : '状态未知'}</Tag>}
                             <Tag mono>{h.arch || 'amd64'}</Tag>
                             {h.jump_host_id && <Tag>经跳板 {h.jump_host_name || ''}</Tag>}
                             {h.rebooted_recently && (
@@ -398,7 +395,7 @@ export function OverviewPage({
                               {h.username}@{h.host}:{h.port}
                             </span>
                             {h.os_info && <span className="font-sans text-muted-soft">· {h.os_info}</span>}
-                            {h.uptime_text && <span className="font-sans text-muted-soft">· {h.uptime_text}</span>}
+                            {isOnline && h.uptime_text && <span className="font-sans text-muted-soft">· {h.uptime_text}</span>}
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
@@ -443,12 +440,13 @@ export function OverviewPage({
                       ) : (
                         <ul className="divide-y divide-hairline-soft">
                           {hostDeps.map((d) => {
+                            const view = views.get(d.id)
                             const liveUrl = getCaddyLiveUrl(d)
                             return (
                               <li key={d.id} className="group flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-surface/70">
                                 <div className="min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <StatusBadge status={d.runtime_status} />
+                                    <InspectionBadges view={view} />
                                     <button
                                       type="button"
                                       className="truncate text-[13px] font-medium text-ink hover:text-primary hover:underline"
@@ -460,7 +458,7 @@ export function OverviewPage({
                                     </button>
                                     {d.instance_name && <Tag mono>{d.instance_name}</Tag>}
                                     <Tag mono>{d.process_mode}</Tag>
-                                    {d.current_release && <span className="font-mono text-[11px] text-muted-soft">{d.current_release}</span>}
+                                    {d.current_release && <span className="font-mono text-[11px] text-muted-soft">{view?.pointer === 'matched' ? '当前指向' : '记录版本'} {d.current_release}</span>}
                                     {liveUrl && (
                                       <a
                                         href={liveUrl}
@@ -474,7 +472,7 @@ export function OverviewPage({
                                       </a>
                                     )}
                                   </div>
-                                  {d.last_status_msg && (
+                                  {view && view.status !== 'unknown' && d.last_status_msg && (
                                     <div className="mt-1 truncate text-[12px] text-muted" title={d.last_status_msg}>
                                       {d.last_status_msg}
                                     </div>
@@ -485,7 +483,7 @@ export function OverviewPage({
                                     <Tag>仅查看 · 请核实项目关联</Tag>
                                   ) : (
                                     <>
-                                      {d.runtime_status !== 'running' && d.process_mode !== 'static' && (
+                                      {(view?.status === 'stopped' || view?.status === 'failed') && d.process_mode !== 'static' && (
                                         <button disabled={busyDepId === d.id} onClick={() => controlDep(d, 'start')} className="ui-btn min-h-11 sm:min-h-7 px-2.5 text-[12px]">
                                           <Play className="h-3 w-3" /> 拉起
                                         </button>
@@ -537,9 +535,22 @@ export function OverviewPage({
   )
 }
 
+/** 接收 view（可选实例巡检摘要），返回进程与入口的独立标签。证据缺失只提示待核实，无异常。 */
+export function InspectionBadges({ view }: { view?: InspectionView }) {
+  return <>
+    <StatusBadge status={view?.status || 'unknown'} />
+    {view?.pointer === 'drift' && <Pill tone="warn">版本指向不符</Pill>}
+    {view?.check === '未通过' && <Pill tone="warn">探活未通过</Pill>}
+    {view?.check === '配置无效' && <Pill tone="warn">探活配置无效</Pill>}
+    {view?.check === '未知' && <Tag>探活未知</Tag>}
+    {view?.problem && view.reach !== '可达' && view.reach !== '可达性未知' && <Pill tone="warn">{view.reach}</Pill>}
+  </>
+}
+
+/** 接收 status（实例运行状态字符串），返回对应标签。缺失或无法识别的状态均显示未知，无异常。 */
 export function StatusBadge({ status }: { status: string }) {
   if (status === 'running') return <Pill tone="ok" dot>运行中</Pill>
   if (status === 'stopped') return <Pill tone="error" dot>已停止</Pill>
   if (status === 'failed') return <Pill tone="error" dot>异常</Pill>
-  return <Pill dot>未检测</Pill>
+  return <Pill dot>运行未知</Pill>
 }

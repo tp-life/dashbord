@@ -484,6 +484,10 @@ export interface OverviewData {
   rebooted_hosts: number
   running_deps: number
   stopped_deps: number
+  /** 旧版停止数包含运行失败，新字段区分已停止、运行失败与未知。页面按实时证据计算。 */
+  confirmed_stopped_deps?: number
+  failed_deps?: number
+  unknown_deps?: number
 }
 
 export interface Project {

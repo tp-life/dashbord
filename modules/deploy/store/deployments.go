@@ -448,6 +448,7 @@ func (s *Store) DeleteDeploymentIfUnchanged(dep Deployment, rollback bool) error
 const deploymentSelectSQL = `
 	SELECT d.id, d.project_id, d.host_id, d.instance_name,
 		COALESCE(h.name, ''), COALESCE(h.host, ''), COALESCE(h.status, ''), COALESCE(h.rebooted_recently, 0), h.id IS NULL,
+		COALESCE(h.port,0), COALESCE(h.username,''), COALESCE(h.jump_host_id,''), COALESCE(h.via_proxy,0),
 		d.remote_dir, d.process_mode, d.service_name, d.exec_start, d.run_user, d.auto_start,
 		d.env_vars_json, d.config_files_json, d.shared_dirs_json, d.shared_paths_json, d.docker_config_json,
 		d.legacy_check_cmd, d.legacy_start_cmd, d.legacy_stop_cmd, d.legacy_log_path,
@@ -573,6 +574,7 @@ func (s *Store) scanDeployment(sc scanner) (*Deployment, error) {
 	err := sc.Scan(
 		&d.ID, &d.ProjectID, &d.HostID, &d.InstanceName,
 		&d.HostName, &d.HostAddress, &d.HostStatus, &hostRebooted, &d.HostMissing,
+		&d.ProbeRoute.Port, &d.ProbeRoute.Username, &d.ProbeRoute.JumpHostID, &d.ProbeRoute.ViaProxy,
 		&d.RemoteDir, &d.ProcessMode, &d.ServiceName, &d.ExecStart, &d.RunUser, &autoStart,
 		&envJSON, &cfgJSON, &sharedDirsJSON, &sharedPathsJSON, &dockerJSON,
 		&d.LegacyCheckCmd, &d.LegacyStartCmd, &d.LegacyStopCmd, &d.LegacyLogPath,

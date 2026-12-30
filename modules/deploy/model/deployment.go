@@ -141,9 +141,11 @@ type Deployment struct {
 	ProjectSlug        string `json:"project_slug,omitempty"`
 	ProjectServiceType string `json:"project_service_type,omitempty"`
 	// HostMissing 只描述当前主机目录中的解析结果，不能随项目同步或覆盖历史发布状态。
-	HostMissing        bool             `json:"host_missing,omitempty"`
-	HostName           string           `json:"host_name,omitempty"`
-	HostAddress        string           `json:"host_address,omitempty"`
+	HostMissing bool   `json:"host_missing,omitempty"`
+	HostName    string `json:"host_name,omitempty"`
+	HostAddress string `json:"host_address,omitempty"`
+	// 巡检路由仅由本机读取，用来识别同地址换端口、账号或跳板。不能由页面传入，也不属于便携实例配置。
+	ProbeRoute         InspectionRoute  `json:"-"`
 	HostStatus         string           `json:"host_status,omitempty"`
 	HostRebooted       bool             `json:"host_rebooted,omitempty"`
 	RemoteDir          string           `json:"remote_dir"`
@@ -175,6 +177,18 @@ type Deployment struct {
 	LastDeployedAt        *time.Time `json:"last_deployed_at"`
 	CreatedAt             time.Time  `json:"created_at"`
 	UpdatedAt             time.Time  `json:"updated_at"`
+}
+
+// MatchesInspectionHost 接收 h（*Host，本轮主机档案），返回是否仍可将巡检归给当前实例，无错误。
+// 本机没有远端档案。远端在读取实例和拨号之间可能换址，不能拿旧实例的检查命令访问新的目标。
+func (d *Deployment) MatchesInspectionHost(h *Host) bool {
+	if d == nil || d.HostMissing {
+		return false
+	}
+	if model.IsLocalHostID(d.HostID) {
+		return true
+	}
+	return h != nil && h.ID == d.HostID && !h.JumpUnavailable && h.Host == d.HostAddress && h.InspectionRoute() == d.ProbeRoute
 }
 
 // cleanRelativeSharedPath 将 raw（路径字符串）清理成共享相对路径，返回结果和是否可用。拒绝目录穿越及部署保留文件。

@@ -129,9 +129,17 @@ func readOverviewSample(server *Server, src *overviewSource, kinds map[string]in
 		Signals     map[string]delivery.RuntimeSignal
 		Recovery    map[string]delivery.Recovery
 		Count       int `json:"projects_count"`
+		Running     int `json:"running_deps"`
+		Stopped     int `json:"stopped_deps"`
+		Failed      int `json:"failed_deps"`
+		Unknown     int `json:"unknown_deps"`
 	}
 	if w.Code != http.StatusOK || src.calls-before != 1 || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.Count != len(kinds) || len(view.Deployments) != len(kinds) || len(view.Signals) != len(kinds) || len(view.Recovery) != len(kinds)/4 {
 		return elapsed, fmt.Errorf("概览异常 HTTP=%d 摘要调用=%d 实例=%d 证据=%d 维护=%d", w.Code, src.calls-before, len(view.Deployments), len(view.Signals), len(view.Recovery))
+	}
+	// 仅最后一类有可达且运行的证据。离线、维护和交付待核实均不足以证明停止。
+	if view.Running != len(kinds)/4 || view.Unknown != len(kinds)-view.Running || view.Failed != 0 || view.Stopped != 0 {
+		return elapsed, errors.New("概览误把缺失的进程证据计入运行、失败或停止")
 	}
 	seen := make(map[string]bool, len(kinds))
 	for _, d := range view.Deployments {

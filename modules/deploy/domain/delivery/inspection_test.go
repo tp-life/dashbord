@@ -27,6 +27,14 @@ func TestInspectionEvidence(t *testing.T) {
 	if view := newer.Signal(newer.Started.Add(InspectionLifetime)); view.CheckedAt == nil || view.Status != "" || view.Pointer != "" || view.Reachable {
 		t.Fatal("到期后只能保留观察时间")
 	}
+	// 同一毫秒内的离线证据优先。更早的离线检查不能抹去后续实例检查取得的运行状态。
+	tie := newer.Started.Add(time.Microsecond)
+	earlier := newer.Started.Add(-time.Millisecond)
+	view := newer.Signal(tie)
+	if view.CurrentStatus(tie, &tie) != "unknown" || view.CurrentStatus(tie, &earlier) != "running" ||
+		view.CurrentStatus(newer.Started.Add(InspectionLifetime), nil) != "unknown" {
+		t.Fatal("概览计数使用了失效或顺序不明的实例状态")
+	}
 	offline, _ := MergeInspection(newer, Inspection{Started: base.Add(2 * time.Minute)})
 	online, _ := MergeInspection(offline, Inspection{Started: base.Add(3 * time.Minute), Reachable: true, Status: "running", Pointer: "matched"})
 	if offline.Status != "unknown" || online.Health != "" {

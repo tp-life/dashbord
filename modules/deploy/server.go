@@ -21,6 +21,7 @@ import (
 
 	"dashbord/modules/deploy/caddy"
 	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/deploy/domain/delivery"
 	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
 	"dashbord/modules/deploy/records"
@@ -415,30 +416,46 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	onlineHosts := 0
-	rebootedHosts := 0
-	for _, h := range hosts {
-		if h.Status == "online" {
+	now := time.Now().UTC()
+	signals, signalErr := s.Store.RuntimeSignals(r.Context(), deps, now)
+	if signalErr != nil {
+		signals = nil
+	}
+	// 档案中的状态会跨进程保留。只按同一概览时刻的巡检证据统计，重启或证据过期后不能继续宣称运行中。
+	byHost := make(map[string]*deploymodel.Host, len(hosts))
+	onlineHosts, rebootedHosts := 0, 0
+	for i := range hosts {
+		h := &hosts[i]
+		byHost[h.ID] = h
+		if !h.JumpUnavailable && h.Status == "online" && h.LastCheckedAt != nil && delivery.RecentInspection(now, *h.LastCheckedAt) {
 			onlineHosts++
 		}
 		if h.RebootedRecently {
 			rebootedHosts++
 		}
 	}
-	runningDeps := 0
-	stoppedDeps := 0
+	runningDeps, stoppedDeps, failedDeps := 0, 0, 0
 	for _, d := range deps {
-		if d.RuntimeStatus == "running" {
-			runningDeps++
-		} else if d.RuntimeStatus == "stopped" || d.RuntimeStatus == "failed" {
-			stoppedDeps++
+		h := byHost[d.HostID]
+		if !d.MatchesInspectionHost(h) {
+			// 主机与实例分开读取，改绑时可能落在两个版本。保留本机回执计数，撤下无法确认归属的实时证据。
+			if signal, ok := signals[d.ID]; ok {
+				signals[d.ID] = delivery.RuntimeSignal{Failed: signal.Failed, Unverified: signal.Unverified}
+			}
+			continue
 		}
-	}
-
-	now := time.Now().UTC()
-	signals, signalErr := s.Store.RuntimeSignals(r.Context(), deps, now)
-	if signalErr != nil {
-		signals = nil
+		var offlineAt *time.Time
+		if h != nil && h.Status == "offline" {
+			offlineAt = h.LastCheckedAt
+		}
+		switch signals[d.ID].CurrentStatus(now, offlineAt) {
+		case "running":
+			runningDeps++
+		case "stopped":
+			stoppedDeps++
+		case "failed":
+			failedDeps++
+		}
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -451,7 +468,11 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"online_hosts":   onlineHosts,
 		"rebooted_hosts": rebootedHosts,
 		"running_deps":   runningDeps,
-		"stopped_deps":   stoppedDeps,
+		// 旧客户端使用 stopped_deps 展示“停止或异常”。保留合计，同时提供可区分的进程状态数量。
+		"stopped_deps":           stoppedDeps + failedDeps,
+		"confirmed_stopped_deps": stoppedDeps,
+		"failed_deps":            failedDeps,
+		"unknown_deps":           len(deps) - runningDeps - stoppedDeps - failedDeps,
 	})
 }
 
