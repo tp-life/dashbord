@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"dashbord/modules/projects/domain/recovery"
 	"github.com/tp-life/workbench/syncer"
 )
 
@@ -93,8 +94,12 @@ func (a *ProjectsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 		if session.beforeReset != nil || session.checkpoint == "" || len(seen) != len(records) || len(seen) != len(session.selection.Write) {
 			return res, errRestorePending
 		}
-		for key := range session.selection.Write {
-			if !seen[[2]string{key.Kind, key.ID}] {
+		// 上方已拒绝重复身份。按键复核每份实际正文，既允许交付顺序变化，也拒绝替换正文或连同摘要一起替换。
+		// 此时尚未开启写事务，失败无需补偿，也不会推进同步基线或留下恢复标记。
+		for _, rec := range records {
+			key := recovery.Key{Kind: rec.EntityType, ID: rec.EntityID}
+			hash, err := syncer.CanonicalHash(rec.Payload)
+			if err != nil || !session.selection.Write[key] || hash != rec.Hash || hash != session.selectedHashes[key] {
 				return res, errRestorePending
 			}
 		}

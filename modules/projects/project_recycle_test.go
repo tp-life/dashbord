@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +21,12 @@ import (
 func TestProjectRecycleBatch(t *testing.T) {
 	ctx := t.Context()
 	wb, st := openTestProjectsStore(t)
-	p, err := st.CreateProject(Project{Name: "批次", LocalDir: "/private/local"})
+	dir := t.TempDir()
+	file := filepath.Join(dir, "local.txt")
+	if err := os.WriteFile(file, []byte("本机资料"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.CreateProject(Project{Name: "批次", LocalDir: dir, DefaultRemoteDir: "/srv/example"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +55,7 @@ func TestProjectRecycleBatch(t *testing.T) {
 		t.Helper()
 		var out projectImpact
 		w := taskRequest(t, st, http.MethodGet, p.ID+"/recycle/preview", nil)
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Token == "" || strings.Contains(w.Body.String(), "/private/local") {
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Token == "" || strings.Contains(w.Body.String(), dir) || strings.Contains(w.Body.String(), "/srv/example") {
 			t.Fatal("预览失败或包含本机信息", w.Code, w.Body.String())
 		}
 		return out
@@ -59,6 +66,10 @@ func TestProjectRecycleBatch(t *testing.T) {
 		w := taskRequest(t, st, http.MethodPost, p.ID+"/recycle/project", map[string]string{"action": action, "batch": value.Batch, "token": value.Token})
 		if w.Code != want {
 			t.Fatal(action, w.Code, w.Body.String())
+		}
+		// 在回收、恢复与冲突返回时各自检查，防止恢复步骤掩盖回收时误删文件的问题。
+		if data, err := os.ReadFile(file); err != nil || string(data) != "本机资料" {
+			t.Fatal("回收操作改动了本机文件", action, err)
 		}
 	}
 	submit(projectImpact{}, "recycle", 428)
@@ -134,6 +145,9 @@ func TestProjectRecycleBatch(t *testing.T) {
 	stale.Batch = "旧批次"
 	submit(stale, "restore", 409)
 	submit(restore, "restore", 200)
+	if restored, err := st.GetProject(p.ID); err != nil || restored.LocalDir != dir || restored.DefaultRemoteDir != "/srv/example" {
+		t.Fatal("项目恢复后原路径配置丢失", err)
+	}
 	if check = taskRequest(t, st, http.MethodGet, path, nil); check.Code != 409 {
 		t.Fatal("恢复后仍能检查旧批次", check.Code)
 	}

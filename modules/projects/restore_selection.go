@@ -180,7 +180,7 @@ func keepLocalHistory(row, old syncer.ChangeRecord) (syncer.ChangeRecord, error)
 // 返回局部写入记录、确认提示及依赖或权限错误。保护和并发复核仍覆盖全模块，实际写入和登记只处理选中范围。
 func (a *ProjectsAdapter) SelectRestoreV1(ctx context.Context, rows, local []syncer.ChangeRecord, ref string) ([]syncer.ChangeRecord, []string, error) {
 	session, _ := ctx.Value(projectRestorePolicy{a}).(*restoreSession)
-	if session == nil || ref == "" {
+	if session == nil || session.selection != nil || session.checkpoint != "" || ref == "" {
 		return nil, nil, errRestorePending
 	}
 	src, err := a.restoreItems(ctx, rows)
@@ -209,6 +209,7 @@ func (a *ProjectsAdapter) SelectRestoreV1(ctx context.Context, rows, local []syn
 		current[it.Key] = local[i]
 	}
 	var selected []syncer.ChangeRecord
+	hashes := make(map[recovery.Key]string, len(plan.Write))
 	var parents []string
 	for i, it := range src {
 		// 只展示单项需要沿用或补齐的项目、里程碑和父任务。沿用本机父项时显示当前名称，避免同名任务或项目改名导致误认。
@@ -226,6 +227,8 @@ func (a *ProjectsAdapter) SelectRestoreV1(ctx context.Context, rows, local []syn
 		if err != nil {
 			return nil, nil, err
 		}
+		// 保留本机回收历史会改变正文，必须绑定合成结果，不能沿用备份中原行的摘要。
+		hashes[it.Key] = row.Hash
 		selected = append(selected, row)
 	}
 	// 只读核对上一次恢复范围。不能用一次无关的局部恢复顺带确认之前未登记的其他记录。
@@ -234,6 +237,7 @@ func (a *ProjectsAdapter) SelectRestoreV1(ctx context.Context, rows, local []syn
 		return nil, nil, err
 	}
 	session.selection = &plan
+	session.selectedHashes = hashes
 	notices := []string{"已选择" + title + "。保留已有记录的回收状态，回收中的内容仍可在回收站查看。"}
 	if root.Kind == "group" {
 		notices = append(notices, "仅恢复组资料，不会改写任何项目的当前分组。")

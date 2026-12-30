@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2, RotateCcw, Trash2 } from 'lucide-react'
 import { RecycleRow } from './RecycleRow'
+import { recycleWarning } from './recycleReceipt'
 import { Dialog, Notice, useLiveEvent, useShell } from './runtime'
 import { planApi, type RecycledPlanItem } from './api'
 
@@ -74,7 +75,8 @@ function RecycleDialog({ projectId, onChanged, onClose }: { projectId: string; o
         ? await planApi.cleanupPlan(projectId, item, confirmation)
         : await planApi.restore(projectId, item)
       if (!mounted.current) return
-      notify(receipt.warning || (cleanup ? '已永久清理「' : '已恢复「') + item.title + '」', !!receipt.warning)
+      const warning = recycleWarning(receipt)
+      notify(warning || (cleanup ? '已永久清理「' : '已恢复「') + item.title + '」', !!warning)
       onChanged()
       await load()
     } catch (e) {

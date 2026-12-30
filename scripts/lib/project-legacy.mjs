@@ -39,11 +39,11 @@ async function reviewLegacy(api, conflicts) {
   for (const row of review.rows) fields.set(row.key, row)
   const names = fields.get('title')
   const state = fields.get('workflow')
-  assert.ok(review.token && review.rows.length === 2 && names?.local?.title === title && names.remote?.title === other &&
+  assert.ok(review.id === list[0].id && review.token && review.rows.length === 2 && names?.local?.title === title && names.remote?.title === other &&
     state?.local?.status === 'todo' && state.remote?.status === 'done', '旧端争议字段或候选值不符')
   const body = { token: review.token, choices: { title: { source: 'remote' }, workflow: { source: 'local' } } }
   const receipt = await request(api, 'POST', path, body)
-  assert.ok(receipt.ok && !receipt.warning, '旧端冲突决议未登记')
+  assert.ok(receipt.id === review.id && receipt.ok === true && !receipt.warning, '旧端冲突决议未登记')
   assert.equal((await api('POST', path, body)).status, 409)
   assert.equal((await conflicts(api)).length, 0)
   return fields.size

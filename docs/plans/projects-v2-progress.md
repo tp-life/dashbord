@@ -9,6 +9,7 @@
 - **集中版**　`7777f18c` 的项目和部署 Go 包、前端用例及 Chromium 演练。浏览器程序摘要为 `9bf310b8`。首次宿主与同步适配器失败及后续修复见[集中检查](#phase-9--集中检查与复测)。
 - **修复版**　以 `7777f18c` 加入后续提交 `211a9fa8` 中的相应修复。交付与恢复程序摘要为 `e417a64b`，旧库来自 `a6a89d1`。边界和独立装配另以源码检查。双端均在同一台机器上使用独立工作台。
 - **兼容版**　旧端 `a6a89d1` 与 `211a9fa8` 加 `be9b9982` 所含的同步修复，见[新旧程序交错写入](#phase-9--q72q73-新旧程序交错写入)。
+- **本轮**　以 `7eb226f5` 加本批修改复核回收、恢复、显示偏好及跨模块入口，见[本轮集中检查](#本轮集中检查)。
 - **对照**　目录和看板比较 `a6a89d1` 与 `7777f18c`。单条同步另测 v38，详见本文末尾的 Q69 数据。**方案** 指 `9da6c86d` 建立的文档，在本次更新时核对索引和阶段结构。
 
 | 决策 | 依据 | 已核对范围 | 待验或后续核对 |
@@ -83,13 +84,13 @@
 | Q68 | 集中版 | [e2e-projects-input](../../scripts/e2e-projects-input.mjs) · 360 和 768 像素宽模拟触控编辑及移动 | 手机和平板实机评审和异常确认 |
 | Q69 | 对照 | [e2e-projects-board](../../scripts/e2e-projects-board.mjs) · 千项目目录及万卡看板分开对照，单条同步另见 A18 | [长距离与筛选跨列](./projects-v2-implementation.md#万任务看板拖动采样)及[宿主空闲对照](./projects-v2-implementation.md#千项目宿主空闲对照)待运行 |
 | Q70 | 集中版 | [e2e-projects-drafts](../../scripts/e2e-projects-drafts.mjs) · 草稿断网保留、重连、撤权和工作区隔离，[会话注销后重连](../../scripts/e2e-projects-access.mjs) | 整站冷启动和真实网络切换 |
-| Q71 | 集中版 | [e2e-projects-light](../../scripts/e2e-projects-light.mjs) · 30 天保留、过期确认与重复恢复拒绝 | 真实资源和本地文件保留 |
+| Q71 | 本轮 | [e2e-projects-light](../../scripts/e2e-projects-light.mjs) · 30 天保留、过期确认与重复恢复拒绝，[本地文件保留](../../modules/projects/project_recycle_test.go) | 真实远端资源保留 |
 | Q72 | 兼容版 | [project-legacy](../../scripts/lib/project-legacy.mjs) · 交错写入后三端人工决议收敛，空轮零上传 | 物理设备乱序和删改并发 |
 | Q73 | 修复版 | [project-recovery](../../scripts/lib/project-recovery.mjs) · 时间点、本机、任务、项目及整机选项恢复 | 真实旧库和真实对象存储的故障演练 |
 | Q74 | 修复版 | [test-projects-isolation](../../scripts/test-projects-isolation.mjs) · 独立装配和移除模块后的消费方检查 | 最终发行版重跑边界、宿主与全仓检查 |
-| Q75 | 集中版 | [预设及快照恢复](../../modules/projects/display_options_test.go)，[可见性与授权分离](../../modules/projects/web/tests/projectDisplay.test.mjs)，[隐藏后定位及缺席时旧书签降级](./projects-v2-implementation.md#项目详情与运维扩展缺席)，[会话和模块撤权](./projects-v2-implementation.md#项目访问撤回与恢复) | 服务器受限入口修复复测及完整裁剪版 |
+| Q75 | 本轮 | [预设及快照恢复](../../modules/projects/display_options_test.go)，[可见性与授权分离](../../modules/projects/web/tests/projectDisplay.test.mjs)，[隐藏后定位及缺席时旧书签降级](./projects-v2-implementation.md#项目详情与运维扩展缺席)，[会话和模块撤权](./projects-v2-implementation.md#项目访问撤回与恢复)，[服务器受限入口复测](../../scripts/e2e-projects-access.mjs) | 完整裁剪版 |
 | Q76 | 方案 | [projects-v2-implementation](./projects-v2-implementation.md) · 十个阶段均有退出条件和回退说明 | 各阶段是否退出见实施清单 |
-| Q77 | 方案 | [projects-v2-overview](./projects-v2-overview.md) · 决策编号、专题索引与术语入口 | 随文档变更持续核对链接 |
+| Q77 | 方案 | [projects-v2-overview](./projects-v2-overview.md) · 决策编号、专题索引与术语入口 | 随文档变更运行[方案检查](../../scripts/check-projects-plan.mjs) |
 
 ## 2026-12-29 首批改动
 
@@ -2833,3 +2834,23 @@ git diff --check
 - **看板采样**　[完整列核对](../../scripts/lib/project-board-route.mjs)扩展到同列移动及冲突复位。[分组报告](../../scripts/lib/project-board-samples.mjs)补充请求字节分布。此前的性能数据无法证明新脚本通过。
 - **断线恢复**　[任务读快照](../../modules/projects/web/src/useTaskSnapshot.ts)只在连接失败后响应重连。[回执核对](../../modules/projects/web/src/taskDraftVault.ts)覆盖任务、里程碑、需求及迭代。第 1 类用户数据沿用 projects 和 preferences。第 3 类本机密文、待确认预览与临时测量不进入同步或备份。
 - **待验**　[交互与断线恢复](./projects-v2-implementation.md#交互与断线恢复)和[万卡采样](./projects-v2-implementation.md#万任务看板拖动采样)待阶段末集中执行。手机、平板、实际平台权限、整站冷启动及真实网络切换尚未验证。
+
+### Phase 9 · Q71–Q77 回收、恢复与显示设置
+
+- **回收与冲突**　[项目回收](../../modules/projects/project_recycle_test.go)在回收、恢复和旧批次被拒绝时核对临时目录中的文件，恢复后核对本机及远端路径配置。未连接远端主机。[回收回执](../../modules/projects/web/src/recycleReceipt.ts)区分结果未知和本机已保存待补登。[冲突预览及决议](../../modules/projects/field_review_http.go)返回原冲突标识，页面拒绝错配、缺项和重复字段组。
+- **恢复**　[局部选择](../../modules/projects/restore_selection.go)绑定保留本机回收历史后的正文摘要。[写入前检查](../../modules/projects/sync_restore.go)拒绝同一标识换用其他正文。[回归用例](../../modules/projects/restore_selection_test.go)覆盖重选、替换正文及同时替换摘要，拒绝后不应生成持久暂停记录。
+- **边界与预设**　[独立装配](../../scripts/test-projects-isolation.mjs)复核符号链接的真实路径。[显示快照](../../modules/projects/web/src/projectDisplay.ts)校验入口目录、预设和覆盖项，允许新用户空版本表。未确认的回执保留草稿，读取失败沿用同工作区上次有效结果。
+- **同步与备份**　第 1 类项目内容与显示偏好分别沿用 projects 和 preferences。第 3 类请求内摘要、页面草稿及测试文件仅在本机使用，不进入同步与备份。本批没有新增持久字段或迁移。
+- **方案**　[方案检查](../../scripts/check-projects-plan.mjs)覆盖决策编号、十个阶段的验收项、退出条件和回退说明，以及专题、术语表和进度中的本地链接。该检查不判断发布条件是否满足。
+
+#### 本轮集中检查
+
+2026-12-30，在 macOS 的共享工作区以 `7eb226f5` 加本批修改构建，包含工作区已有的 Workbench v0.6.4 升级。使用临时源码副本执行 TypeScript、Vite 生产构建和 Go 编译。程序指纹为 `bd96b14e`，旧程序为 `87605a58`。本机脱敏报告位于 `.omx/audits/projects-v2/bd96b14e/`。工作区的依赖升级不在本次提交范围内。
+
+- **自动检查**　176 项前端与脚本用例通过。20 个模块的边界扫描通过。项目、部署独立装配和移除两者后五个消费方的检查通过。Vite 提示部分产物超过 520 kB。
+- **Go 回归**　全仓首次运行有三项失败。议题换绑的拒绝提示已明确要求刷新议题列表。日程测试按本分支新增的第四版迁移核对。部署同步用例先验证本机探活生效，再验证新配置合入后状态重置为未知并等待巡检，本机凭据仍须保留。修复后三项和项目回收、局部恢复用例定向复测通过。浏览器所用程序构建于议题提示调整前。
+- **同步与恢复**　轻量项目、双端恢复、跨版本交错写入、旧库升级交付、四端清理五组通过。双端 15 轮交换最后两端上传均为 0 字节。时间点、本机副本、单任务、单项目和整机选择分别恢复 4、4、1、4、4 条。旧版升级端、新版和空白重放端最后一轮均无上传。
+- **浏览器**　十组专项演练通过，覆盖列表返回、三种视口输入、迭代、源码、控制台、草稿、资料、访问撤回、功能预设及旧书签导航。首轮资料场景未考虑轻量项目默认打开计划，已补概览导航。工作流编辑检查限定到当前弹窗，避免误认页面其他编辑按钮。抽屉滚动期间先跨帧核对控件位置再点击。
+- **项目扩展**　完整注册表两次在笔记编辑器场景遇到 `Runtime.evaluate` 超时。使用[项目专项入口](../../scripts/e2e-registry.mjs)的 `--projects-only` 复用同一程序，22 项检查通过。场景使用独立浏览器上下文，按区域及子页面导航，滚动到计划末尾后在贡献区核对待办。完整注册表仍待复测。
+- **竞态检查**　部署包通过。项目包首次运行在议题换绑提示处失败。已停止使用修复前代码的同步适配器全包检查。修复后对议题换绑、部署同步、局部恢复和项目回收四项执行定向竞态复测，均通过。没有重跑全仓或全量竞态检查。
+- **待验**　本轮未覆盖第二台物理设备、真实托管平台和远端部署，亦未重跑大规模数据与空闲资源基准。保留 Phase 9 的发布前待验状态。

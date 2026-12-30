@@ -1,7 +1,7 @@
 /** 验证预设和界面投影，测试只消费项目本地的展示协议，不访问宿主能力或其他模块。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { displayChanged, hiddenFeatures } from '../src/projectDisplay.ts'
+import { checkedDisplaySettings, displayChanged, hiddenFeatures } from '../src/projectDisplay.ts'
 import { availableTabs, detailAreas, referenceTab } from '../src/projectVisits.ts'
 import { defaultView, filterCount } from '../src/projectList.ts'
 
@@ -43,6 +43,24 @@ test('同步后的编辑版本不能替换原稿授权', () => {
     assert.equal(displayChanged(old, { ...old, revisions }), true)
   }
   assert.equal(displayChanged(old, { ...old, features: features.slice(1) }), true)
+})
+
+/** 无参数或返回值。新用户的空版本表应可用，目录错位、缺项和并发覆盖被接受时断言失败。 */
+test('仅以完整读取和确认过的保存回执更新预设', () => {
+  const entry = { ...features[0], label: '改动' }
+  const values = { preset: 'light', changes: 'inherit' }
+  const base = { features: [entry], values, revisions: {}, pending: false }
+  assert.equal(checkedDisplaySettings(base), base)
+  const saved = { ...base, revisions: { preset: '1' } }
+  assert.equal(checkedDisplaySettings(saved, base), saved)
+  for (const patch of [
+    { features: [] }, { features: [entry, entry] }, { features: [{ ...entry, since: 'other' }] },
+    { values: { preset: 'light' } }, { values: { ...values, changes: 'other' } }, { pending: 'false' },
+    { revisions: [] }, { revisions: { preset: '' } }, { revisions: { other: '1' } },
+  ]) assert.throws(() => checkedDisplaySettings({ ...base, ...patch }))
+  for (const patch of [{ pending: true }, { values: { ...values, changes: 'hide' } }, { features: [{ ...entry, label: '新入口' }] }]) {
+    assert.throws(() => checkedDisplaySettings({ ...saved, ...patch }, base))
+  }
 })
 
 /** 无参数和返回值。收起筛选后仍需告知用户生效条件，未分组和每个标签独立计数，搜索与布局不计数。 */

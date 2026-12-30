@@ -227,8 +227,9 @@ func (m *Module) handleCollabImportIssue(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	id := repository.IssueTaskID(p.ID, rr.Provider, rr.BaseURL, repo, item.ID)
+	// 网络等待期间可能已经换绑。必须从议题列表重新取得当前来源，直接重试旧请求无法刷新导入身份。
 	if id != in.ImportID || !m.collabConnectionCurrent(r.Context(), p, rr) {
-		writeErr(w, http.StatusConflict, errors.New("议题或仓库已变化，请刷新列表后重新确认"))
+		writeErr(w, http.StatusConflict, errors.New("议题或仓库已变化，请刷新议题列表后重新确认"))
 		return
 	}
 	desc := fmt.Sprintf("来源 Issue #%d：%s", num, item.WebURL)

@@ -70,6 +70,9 @@ async function exercise(tab, api, path, checks) {
     await act('p.input("检索词").form.requestSubmit()')
     await check(name, 'p.matches() >= 2 && p.noteResult()')
   }
+  // 无仓库项目默认打开计划。先通过区域导航进入概览，再验证概览卡片能进入资料页。
+  await check('navigation', 'p.button("概览")?.closest("nav")')
+  await act('p.button("概览").click()')
   await check('overview', 'p.button("查看资料")')
   await act('p.button("查看资料").click()')
   await check('unlinked', 'p.button("新建项目文档")')

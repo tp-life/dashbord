@@ -1,7 +1,7 @@
 /** 工作区共享项目显示偏好。选项由项目模块拥有，仅在显式保存后改变导航，切换设备不携带焦点、尺寸或打开的弹窗。 */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { api, Dialog, useLiveEvent } from './runtime'
-import { displayChanged, featureVisible, hiddenFeatures, presets, type DisplaySettings } from './projectDisplay'
+import { checkedDisplaySettings, displayChanged, featureVisible, hiddenFeatures, presets, type DisplaySettings } from './projectDisplay'
 
 const path = '/api/projects-hub/display-options'
 export const ProjectDisplay = createContext<ReadonlySet<string>>(new Set<string>())
@@ -39,7 +39,7 @@ export function useDisplaySettings(scope: string) {
     const control = new AbortController()
     request.current = control
     void api<DisplaySettings>(path, { signal: control.signal, timeoutMs: 5000, cache: 'no-store' }).then(data => {
-      if (!control.signal.aborted) setState({ scope, data, failed: false })
+      if (!control.signal.aborted) setState({ scope, data: checkedDisplaySettings(data), failed: false })
     }).catch(() => {
       if (!control.signal.aborted) setState(old => ({ scope, data: old?.scope === scope ? old.data : undefined, failed: true }))
     })
@@ -94,7 +94,7 @@ function DisplayDialog({ data, failed, reload, saved, close }: {
   }
   /** 接收 retry（只补登记），返回提交 Promise。阻止快速连续点击，写入未确认时重读核对且不自动重试。 */
   async function save(retry: boolean) {
-    if (sending.current || !data || !shown || (!retry && (locked || !draft))) return
+    if (sending.current || !data || !shown || (retry ? !data.pending : locked || !draft)) return
     sending.current = true
     setBusy(true)
     setError('')
@@ -102,6 +102,7 @@ function DisplayDialog({ data, failed, reload, saved, close }: {
       const body = retry ? { retry: true } : { expected: shown.revisions, values: shown.values }
       const next = await api<DisplaySettings>(path, { method: 'POST', body: JSON.stringify(body) })
       if (!mounted.current) return
+      checkedDisplaySettings(next, retry ? data : shown)
       // 补登只确认已经落库的选项，不放弃用户在其他设备更新期间尚未提交的草稿。
       if (retry && draft) reload()
       else saved(next)

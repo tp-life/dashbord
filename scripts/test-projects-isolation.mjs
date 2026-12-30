@@ -3,13 +3,13 @@
  * 使 Go 包、测试、前端类型和异步导入无法借用缺席模块。每轮独立清理，不改动开发工作区。
  */
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from '../web/node_modules/vite/dist/node/index.js'
 
-const root = fileURLToPath(new URL('../', import.meta.url))
+const root = realpathSync(fileURLToPath(new URL('../', import.meta.url)))
 const web = join(root, 'web')
 const config = JSON.parse(readFileSync(join(web, 'tsconfig.json'), 'utf8'))
 const consumers = ['assets', 'codelab', 'localsvc', 'frp', 'github']
@@ -21,8 +21,11 @@ function sourceOnly(file) {
 
 /** 检查 file（string，类型或打包依赖路径）是否逃逸到原工作区，无返回值，发现借用业务源码时中止。 */
 function checkDependency(file) {
-  const normalized = file.split(sep).join('/')
-  if (normalized.includes(join(root, 'modules').split(sep).join('/') + '/') || normalized.includes('/node_modules/@workbench-modules/')) {
+  // 类型清单和打包器都可能保留符号链接。解析真实路径，避免借助依赖目录回到工作区里的业务实现。
+  // 打包器的虚拟模块没有磁盘路径，只检查原始标识；组件查询参数不参与文件寻址。
+  const source = file.split('?')[0]
+  const resolved = source.startsWith(sep) ? realpathSync(source) : source
+  if (resolved.startsWith(join(root, 'modules') + sep) || file.split(sep).join('/').includes('/node_modules/@workbench-modules/')) {
     throw new Error('隔离构建意外读取工作区业务模块 ' + file)
   }
 }

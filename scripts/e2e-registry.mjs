@@ -8,7 +8,7 @@
 //    and they disappear when 阅读 is switched off;
 //  - 阅读's "引用到笔记" opens 笔记's own picker (frontend capability notes.pick_and_append.v1).
 //
-//   node scripts/e2e-registry.mjs [--bin bin/dashbord] [--chrome google-chrome-stable]
+//   node scripts/e2e-registry.mjs [--bin bin/dashbord] [--chrome google-chrome-stable] [--projects-only]
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -64,6 +64,14 @@ async function main() {
   const chrome = await startChrome(CHROME, work, children)
   try {
     for (const f of (await A.api('GET', '/api/features')).json) if (!f.enabled && !f.locked) await A.api('PUT', `/api/features/${f.id}`, { enabled: true })
+
+    // 单独运行项目场景仍使用相同的功能开关和浏览器错误检查，便于整阶段编译后复用程序。
+    if (process.argv.includes('--projects-only')) {
+      await checkProjectPanels()
+      await checkProjectSections()
+      check('no console errors or uncaught exceptions', chrome.errors.length === 0, chrome.errors)
+      return
+    }
 
     // ---------------------------------------------------------------- backend: tokens + notes.create.v1
     const feed = await A.api('POST', '/api/rss/feeds', { kind: 'push', url: 'e2e-registry', title: 'E2E 推送' })
@@ -239,15 +247,32 @@ async function main() {
       await b.eval(clickText('编辑日程'))
       check('编辑日程 opens 日程\'s event editor', (await b.until(`[...document.querySelectorAll('textarea, input')].some(i=>i.value==='契约评审')`, 8000)) === true)
       await b.close()
+    }
 
+    await checkProjectPanels()
+    await checkProjectSections()
+
+    /** 接收 page（浏览器标签）、nav（导航栏名）与 label（按钮名），返回切换完成信号，目标不可用时抛错。
+     * 限定到当前项目，避免误点侧栏、快捷操作或同名的另一层导航。 */
+    async function openSection(page, nav, label) {
+      const target = `[...document.querySelectorAll('nav[aria-label="${nav}"] button')].find(e=>e.textContent.trim()===${JSON.stringify(label)})`
+      if (await page.until(`!!(${target})`) !== true) throw new Error('未找到项目导航 ' + label)
+      await page.eval(target + '.click()')
+    }
+
+    /** 无参数，异步核对日程在概览和计划中的贡献及停用行为。断言失败计入总数，网络或导航错误向外抛出。 */
+    async function checkProjectPanels() {
       const imp = (await A.api('POST', '/api/projects-hub/remote/import', {
         mode: 'reference',
         items: [{ name: 'e2e-contract', repo_url: 'https://example.com/e2e/contract.git', github_repo: '', default_branch: 'main', description: '' }],
       })).json
       const proj = imp?.results?.[0]?.project
       check('a reference project for the panel checks', !!proj?.id, imp)
+      /** 无参数，返回日程卡片是否在项目概览出现。禁用日程时也须确认概览已加载，防止空白页面误过。导航失败直接抛错。 */
       const panelShown = async () => {
-        const p = await chrome.tab(`${A.base}/#projects/${proj.id}`, { wait: 4500 })
+        const p = await chrome.tab(`${A.base}/#projects/${proj.id}`, { wait: 1500, isolated: true })
+        await openSection(p, '项目区域', '概览')
+        check('项目概览已加载', await p.until(`document.body.innerText.includes('项目资料')`) === true)
         const ok = await p.until(`[...document.querySelectorAll('h2,h3,div')].some(e=>e.textContent.trim()==='近期安排')`, 5000)
         await p.close()
         return ok === true
@@ -256,10 +281,14 @@ async function main() {
       const todo = (await A.api('POST', '/api/schedule/todos', { title: 'e2e 关联待办', project_id: proj.id })).json
       check('a personal todo linked to the project', !!todo?.id, todo)
       {
-        const p = await chrome.tab(`${A.base}/#projects/${proj.id}`, { wait: 4500 })
-        await p.until(`[...document.querySelectorAll('button')].some(e=>e.textContent.trim()==='计划')`, 5000)
-        await p.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='计划').click()`)
-        const shown = await p.until(`document.body.innerText.includes('关联的个人待办') && document.body.innerText.includes('e2e 关联待办')`, 6000)
+        const p = await chrome.tab(`${A.base}/#projects/${proj.id}`, { wait: 1500, isolated: true })
+        await openSection(p, '项目区域', '计划')
+        // 贡献区在看板之后惰性装配。布局变化可能把占位推回视口外，直到当前计划确实显示这条待办才算成功。
+        const shown = await p.until(`(() => {
+          const section = document.querySelector('[data-task-board]')?.nextElementSibling
+          section?.scrollIntoView({ block: 'center' })
+          return section?.innerText.includes('关联的个人待办') && section.innerText.includes('e2e 关联待办')
+        })()`, 6000)
         check('日程 adds the linked todos under the plan (projects.plan.sections)', shown === true)
         await p.close()
       }
@@ -268,15 +297,15 @@ async function main() {
       await A.api('PUT', '/api/features/schedule', { enabled: true })
     }
 
-    // ---------------------------------------------------------------- 项目 sections: 部署 / 本机服务 / 素材 (Phase 3D)
-    {
+    /** 无参数，异步检查运维、素材和日程公开入口。失败计入总数，文件、网络或导航异常中止演练。 */
+    async function checkProjectSections() {
       const texts = `[...document.querySelectorAll('nav button, aside button')].map(b=>b.textContent.trim())`
-      const p = await chrome.tab(`${A.base}/#projects`, { wait: 4500 })
+      const p = await chrome.tab(`${A.base}/#projects`, { wait: 1500, isolated: true })
       await p.until(`${texts}.some(t=>t.startsWith('本机'))`, 8000)
       const nav = (await p.eval(texts)) || []
       const at = (label) => nav.findIndex((t) => t.startsWith(label))
       check('研发概览默认打开，部署概览保留在运维分区', at('研发概览') >= 0 && at('研发概览') < at('全部项目') && at('部署概览') > at('全部项目') && (await p.eval("location.hash.includes('development')")) && at('机器') > at('全部项目') && at('部署实例') >= 0, nav)
-      check('本机服务 adds 本机 right after 机器', at('本机') === at('机器') + 1, nav)
+      check('本机服务 adds 本机 right after 机器', nav.indexOf('机器') >= 0 && nav.indexOf('本机') === nav.indexOf('机器') + 1, nav)
       check('the 快速部署 action is contributed', nav.includes('快速部署'), nav)
       await p.eval(`location.hash='#projects/local-services'`)
       check('the 本机 · 服务列表 page renders', (await p.until(`document.body.innerText.includes('服务列表')`, 8000)) === true)
@@ -293,7 +322,7 @@ async function main() {
       await A.api('POST', `/api/projects-hub/${lp.id}/milestones`, { title: 'e2e 里程碑', description: '', done: false, remind_minutes: -1, due_at: due })
       {
         // 从研发入口定位真实里程碑，再验证旧部署书签仍由运维分区处理。
-        const o = await chrome.tab(`${A.base}/#projects/development`, { wait: 2500 })
+        const o = await chrome.tab(`${A.base}/#projects/development`, { wait: 1500, isolated: true })
         check('研发概览显示项目里程碑', (await o.until(`document.body.innerText.includes('继续工作') && document.body.innerText.includes('e2e 里程碑')`, 8000)) === true)
         await o.eval(clickText('e2e 里程碑'))
         check('里程碑定位到对应项目的编辑窗口', (await o.until(`[...document.querySelectorAll('input')].some(i=>i.value==='e2e 里程碑')`, 8000)) === true)
@@ -301,22 +330,23 @@ async function main() {
         check('旧部署书签打开部署巡检', (await o.until(`document.body.innerText.includes('巡检机器和服务状态')`, 8000)) === true)
         await o.close()
       }
-      const d = await chrome.tab(`${A.base}/#projects/${lp.id}`, { wait: 4500 })
-      // 部署分区可能晚于项目详情加载，用户的当前选项不能被迟到的贡献抢占。
-      await d.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='部署' && !e.closest('nav,aside'))?.click()`)
+      const d = await chrome.tab(`${A.base}/#projects/${lp.id}`, { wait: 1500, isolated: true })
+      await openSection(d, '项目区域', '发布')
+      await openSection(d, '发布子页面', '部署')
       check('部署 renders the project\'s 部署 tab', (await d.until(`document.body.innerText.includes('部署配置')`, 8000)) === true)
-      // The project's own 概览 tab (not the sidebar's 概览 page).
-      await d.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='概览' && !e.closest('nav,aside'))?.click()`)
-      check('本机服务 adds the 本机运行 card', (await d.until(`[...document.querySelectorAll('h2,h3,div')].some(e=>e.textContent.trim()==='本机运行')`, 8000)) === true)
+      await openSection(d, '项目区域', '概览')
       check('素材 adds its panel (projects.detail.panels)', (await d.until(`document.body.innerText.includes('关联素材包')`, 8000)) === true)
-      // The run dialog lists the project's scripts through projects.list_scripts.v1.
-      await d.eval(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='本机运行' && !e.closest('nav,aside'))?.click()`)
+      // 本机运行卡片已移到运行区，弹窗通过公开能力读取当前项目脚本，不启动进程。
+      await openSection(d, '项目区域', '运行')
+      await openSection(d, '运行子页面', '本机服务')
+      check('本机服务展示本机运行卡片', (await d.until(`[...document.querySelectorAll('h2,h3,div')].some(e=>e.textContent.trim()==='本机运行')`, 8000)) === true)
+      await d.eval(clickText('配置本机运行'))
       const scripts = await d.until(`[...document.querySelectorAll('option')].some(o=>o.textContent.includes('dev'))`, 8000)
       check('本机服务 lists the project scripts via projects.list_scripts.v1', scripts === true, await d.eval(`[...document.querySelectorAll('option')].map(o=>o.textContent)`))
       await d.close()
 
       // 日程 edits a project task in 项目's own editor (projects.open_task_editor.v1, from projects' setup).
-      const t = await chrome.tab(`${A.base}/#schedule/todos`, { wait: 4500 })
+      const t = await chrome.tab(`${A.base}/#schedule/todos`, { wait: 1500, isolated: true })
       // Created with the page open: 日程 picks it up from the live event.
       const task = (await A.api('POST', `/api/projects-hub/${lp.id}/tasks`, { title: 'e2e 项目任务', description: '', status: 'todo', priority: 0, milestone_id: '', due_at: new Date().toISOString(), all_day: true, remind_minutes: -1 })).json
       check('a project task for the editor check', !!task?.id, task)

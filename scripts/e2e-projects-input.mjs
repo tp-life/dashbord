@@ -164,7 +164,16 @@ async function sample(app, browser, root, size) {
   /** 接收 name（检查名称）、selector（目标选择器）和可选 label（文字），返回输入完成信号。
    * 不可达时中止当前样本，不改用代码点击。 */
   async function press(name, selector, label = '') {
-    const point = await tab.until('probe.point(' + JSON.stringify(selector) + ',' + JSON.stringify(label) + ')', 3000)
+    // 抽屉打开时仍会定位焦点并滚动。跨两帧复核中心坐标，避免在布局移动时误点相邻控件。
+    const locate = 'probe.point(' + JSON.stringify(selector) + ',' + JSON.stringify(label) + ')'
+    const point = await tab.until(`(async () => {
+      const first = ${locate}
+      if (!first) return null
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      const last = ${locate}
+      return last && last.x === first.x && last.y === first.y ? last : null
+    })()`, 3000)
     report.checks[name] = Number.isFinite(point?.x) && Number.isFinite(point?.y)
     if (!report.checks[name]) throw new Error(name)
     if (size.touch) await tab.tap(point.x, point.y)

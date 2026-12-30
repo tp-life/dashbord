@@ -1,3 +1,4 @@
+// 日程模块迁移和重复日程回归，使用独立数据库验证升级后的查询及编辑。
 package schedule
 
 import (
@@ -65,17 +66,19 @@ func doJSON(t *testing.T, h http.Handler, method, path string, body any) *httpte
 	return rec
 }
 
+// TestScheduleMigrationAndEventSeriesSplit 接收 t（*testing.T），无返回值。迁移未完成或拆分后日期范围错误时失败。
 func TestScheduleMigrationAndEventSeriesSplit(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	baseNow := time.Date(2026, 5, 4, 9, 0, 0, 0, loc)
 	m, h, _ := newTestModule(t, baseNow)
 
+	// 测试库已完成模块装配并且没有并发迁移，单次只读即可核对外部引用索引所在的第四版。
 	ver, err := m.wb.ModuleSchemaVersion("schedule")
-	if err != nil || ver != 3 {
+	if err != nil || ver != 4 {
 		t.Fatalf("schema version = %d, err = %v", ver, err)
 	}
 
-	// Create daily repeating event starting May 4
+	// 自五月四日开始每日重复，后续分别编辑单次与整个后续序列。
 	start := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
 	end := start.Add(time.Hour)
 	rec := doJSON(t, h, http.MethodPost, "/schedule/events", map[string]any{
@@ -91,7 +94,7 @@ func TestScheduleMigrationAndEventSeriesSplit(t *testing.T) {
 	var created ScheduleEvent
 	_ = json.Unmarshal(rec.Body.Bytes(), &created)
 
-	// Edit single occurrence on 2026-05-06
+	// 修改单次时间不应改变之后的系列规则。
 	occNewStart := time.Date(2026, 5, 6, 14, 0, 0, 0, loc)
 	recOne := doJSON(t, h, http.MethodPut, "/schedule/events/"+created.ID+"?scope=one&date=2026-05-06", map[string]any{
 		"title":    "周三特别评审",
@@ -102,7 +105,7 @@ func TestScheduleMigrationAndEventSeriesSplit(t *testing.T) {
 		t.Fatalf("scope=one status=%d body=%s", recOne.Code, recOne.Body.String())
 	}
 
-	// Split following from 2026-05-08
+	// 八日起拆分，跨越分界查询时每个日期仍只出现一次。
 	splitStart := time.Date(2026, 5, 8, 11, 0, 0, 0, loc)
 	recSplit := doJSON(t, h, http.MethodPut, "/schedule/events/"+created.ID+"?scope=following&date=2026-05-08", map[string]any{
 		"title":    "新时段晨会",

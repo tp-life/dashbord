@@ -71,11 +71,12 @@ func (m *Module) handleFieldReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	review, err := m.st.reviewConflict(r.Context(), chi.URLParam(r, "conflict"), input)
+	id := chi.URLParam(r, "conflict")
+	review, err := m.st.reviewConflict(r.Context(), id, input)
 	switch {
 	case errors.Is(err, errReviewPending):
 		m.planChanged("项目冲突内容已保存，等待登记")
-		writeJSON(w, http.StatusAccepted, map[string]any{"ok": false, "warning": errReviewPending.Error()})
+		writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "ok": false, "warning": errReviewPending.Error()})
 	case errors.Is(err, errRecyclePending):
 		writeErr(w, http.StatusConflict, errPreviousReceipt)
 	case errors.Is(err, organization.ErrTarget):
@@ -87,9 +88,10 @@ func (m *Module) handleFieldReview(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeErr(w, http.StatusBadRequest, errors.New("无法处理冲突，请检查选择、标题和里程碑归属，重新读取后再试"))
 	case input == nil:
-		writeJSON(w, 200, review)
+		// 标识只用于界面核对打开的记录，确认令牌仍由服务端按账本和当前正文重新计算。
+		writeJSON(w, 200, map[string]any{"id": id, "token": review.Token, "rows": review.Rows})
 	default:
 		m.planChanged("已处理项目字段冲突")
-		writeJSON(w, 200, map[string]bool{"ok": true})
+		writeJSON(w, 200, map[string]any{"id": id, "ok": true})
 	}
 }

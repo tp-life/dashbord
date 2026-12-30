@@ -4,6 +4,7 @@ import { RecycledGroups, useProjectGroups, type GroupController } from './Projec
 import { ReferenceImpact, type ReferenceImpactData } from './ReferenceImpact'
 import { Loader2, RotateCcw, Trash2 } from 'lucide-react'
 import { RecycleRow } from './RecycleRow'
+import { recycleWarning } from './recycleReceipt'
 import { api, Dialog, Notice, Page, PageHeader, useLiveEvent, useShell } from './runtime'
 
 /** 被回收项目的分页摘要。批次只用于辨别目标，不能代替服务端预检。 */
@@ -79,15 +80,17 @@ export function ProjectBatchDialog({ id, batch, onClose, onDone }: {
   const blocked = !batch && !!(value?.active || deploy?.jobs)
   /** 无参数，提交已确认的预览，返回 Promise。写入不跟随页面卸载取消，部分登记成功只提示，不自动重放。 */
   const submit = async () => {
-    if (!value || blocked || writing.current) return
+    if (!value || value.id !== id || value.batch !== batch || blocked || writing.current) return
     writing.current = true
     setBusy(true)
     try {
       const receipt = await api<{ ok: boolean; warning?: string }>(path + 'project', {
         method: 'POST', body: JSON.stringify({ action: batch ? 'restore' : 'recycle', token: value.token, batch }),
       })
-      notify(receipt.warning || (batch ? '已恢复「' + value.name + '」' : '「' + value.name + '」已移入回收站'), !!receipt.warning)
-      if (mounted.current) onDone()
+      if (!mounted.current) return
+      const warning = recycleWarning(receipt)
+      notify(warning || (batch ? '已恢复「' + value.name + '」' : '「' + value.name + '」已移入回收站'), !!warning)
+      onDone()
     } catch (e) {
       if (!mounted.current) return
       setValue(undefined)
@@ -188,8 +191,9 @@ export function ProjectRecycle({ onReload, groups, inline = false }: { onReload:
       const result = await api<{ ok: boolean; warning?: string }>('/api/projects-hub/' + encodeURIComponent(row.id) + '/recycle/cleanup', {
         method: 'POST', body: JSON.stringify({ kind: 'project', id: row.id, batch: row.batch, confirmation }),
       })
+      const warning = recycleWarning(result)
       setRows(previous => previous.filter(item => item.id !== row.id || item.batch !== row.batch))
-      notify(result.warning || '已永久清理「' + row.name + '」及关联计划', !!result.warning)
+      notify(warning || '已永久清理「' + row.name + '」及关联计划', !!warning)
     } catch (e) {
       notify(e instanceof Error ? e.message : '清理结果未确认，请重新核对项目和同步状态', true)
     } finally {
@@ -217,7 +221,7 @@ export function ProjectRecycle({ onReload, groups, inline = false }: { onReload:
     </div>
   )
   // 独立页面与原有弹窗使用同一套分页和批次预检。恢复后留在页面重读，不能直接复用上次的确认令牌。
-  const preview = target && <ProjectBatchDialog id={target.id} batch={target.batch} onClose={() => setTarget(undefined)}
+  const preview = target && <ProjectBatchDialog key={JSON.stringify([target.id, target.batch])} id={target.id} batch={target.batch} onClose={() => setTarget(undefined)}
     onDone={() => { setTarget(undefined); setOpen(inline); void onReload() }} />
   if (inline) return <>{content}{preview}</>
   return <>

@@ -897,7 +897,7 @@ func TestProjectsSyncDeployments(t *testing.T) {
 		t.Fatalf("routine probe (deployedNow=false) must upload 0 bytes, got %d", be.UploadedBytes)
 	}
 
-	// B sets its own local secrets and runtime state; A updates AutoStart -> B's secrets & runtime stay intact!
+	// 关闭凭据同步时保留乙端密钥。甲端修改配置后，乙端旧版本的探活不能证明新配置已生效。
 	// 设备 B 只更名，设备 A 独立修改实例自启。两条记录分别合入后再复用下方零上传和备份断言。
 	renamed := env
 	renamed.Name = "区域灰度"
@@ -914,6 +914,10 @@ func TestProjectsSyncDeployments(t *testing.T) {
 	}
 	if err := devB.st.DeployStore().UpdateDeploymentRuntime(dep.ID, gotB.CurrentRelease, "running", "本地探活正常", false); err != nil {
 		t.Fatal(err)
+	}
+	// 先确认乙端单独写入的探活确实可见，避免把从未采样的初始状态当成配置变更后失效。
+	if observed, err := devB.st.DeployStore().GetDeployment(dep.ID); err != nil || observed.RuntimeStatus != "running" || observed.LastStatusMsg != "本地探活正常" {
+		t.Fatal("乙端本机探活未生效", err)
 	}
 	if _, err := devB.eng.RunSync(ctx, nil); err != nil {
 		t.Fatal(err)
@@ -937,8 +941,8 @@ func TestProjectsSyncDeployments(t *testing.T) {
 		t.Fatalf("expected B local secrets preserved when sync_credentials=false, got env=%+v cfg=%+v pass=%q",
 			gotB.EnvVars, gotB.ConfigFiles, gotB.CaddyConfig.BasicAuthPass)
 	}
-	if gotB.RuntimeStatus != "running" || gotB.LastStatusMsg != "本地探活正常" {
-		t.Fatalf("expected B local runtime state preserved, got status=%q msg=%q", gotB.RuntimeStatus, gotB.LastStatusMsg)
+	if gotB.RuntimeStatus != "unknown" || gotB.LastStatusMsg != "" {
+		t.Fatalf("接收新配置后应等待本机重新巡检，实际状态 %q，说明 %q", gotB.RuntimeStatus, gotB.LastStatusMsg)
 	}
 
 	// Second sync convergence must upload 0 bytes.

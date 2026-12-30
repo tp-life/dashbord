@@ -22,7 +22,7 @@ type GroupOption = {
   selectable: boolean
 }
 type Row = { key: string; label: string; protected: boolean; editable: boolean; membership?: Record<Version, GroupOption> } & Partial<Record<Version, Record<string, unknown>>>
-type Review = { token: string; rows: Row[] }
+type Review = { id: string; token: string; rows: Row[] }
 
 /** 将 key（协议字段名）和 value（只读值）转换成中文对照文本，返回字符串。未知值按文本展示，不执行链接或命令。 */
 function displayValue(key: string, value: unknown): string {
@@ -145,12 +145,20 @@ function ReviewDialog({ item, back, done }: { item: Summary; back: () => void; d
     setReview(undefined)
     setChoices({})
     void api<Review>(url, { signal: controller.signal }).then(result => {
-      if (!controller.signal.aborted) setReview(result)
+      if (controller.signal.aborted) return
+      // 空组会让 every 直接通过，重名组会共用一个选择。两者都不能代表已逐组核对。
+      if (result?.id !== item.id || typeof result.token !== 'string' || !result.token.trim() ||
+          !Array.isArray(result.rows) || !result.rows.length ||
+          result.rows.some(row => typeof row?.key !== 'string' || !row.key.trim()) ||
+          new Set(result.rows.map(row => row.key)).size !== result.rows.length) {
+        throw new Error('冲突预览不完整，请重新读取')
+      }
+      setReview(result)
     }).catch(e => {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : '冲突读取失败')
     })
     return () => { mounted.current = false; controller.abort() }
-  }, [revision, url])
+  }, [revision, url, item.id])
 
   const ready = review?.rows.every(row => {
     const choice = choices[row.key]
@@ -162,12 +170,12 @@ function ReviewDialog({ item, back, done }: { item: Summary; back: () => void; d
     writing.current = true
     setSaving(true)
     try {
-      const result = await api<{ ok: boolean; warning?: string }>(url, {
+      const result = await api<{ id: string; ok: boolean; warning?: string }>(url, {
         method: 'POST', body: JSON.stringify({ token: review.token, choices }),
       })
       if (!mounted.current) return
-      if (result.ok) done()
-      else setError(result.warning || '结果未确认，请重新核对')
+      if (result?.id === review.id && result.ok === true && !result.warning) done()
+      else setError(result?.id === review.id && typeof result.warning === 'string' && result.warning || '结果未确认，请重新核对')
     } catch (e) {
       if (mounted.current) setError(e instanceof Error ? e.message : '保存未确认，请重新核对')
     } finally {

@@ -2,7 +2,9 @@
 package projects
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -63,5 +65,31 @@ func TestSelectiveRestoreHistory(t *testing.T) {
 	var partial recovery.Report
 	if err != nil || json.Unmarshal(data, &partial) != nil || len(partial.Blockers) != 0 {
 		t.Fatal("缺席的外部所有者不应阻塞独立任务", err)
+	}
+	// 同一恢复会话不能重选，也不能用备份中未经合成的同一任务撤销本机回收。
+	if _, _, err := a.SelectRestoreV1(ctx, source, current, options.Items[0].Ref); !errors.Is(err, errRestorePending) {
+		t.Fatal("已绑定的恢复范围被替换", err)
+	}
+	if err := a.BindRestoreGuardV1(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	// 接收 context.Context，返回本次本机保护副本，无读取错误。验证拒绝发生在写事务之前。
+	read := func(context.Context) ([]syncer.ChangeRecord, error) { return current, nil }
+	if err := a.ArmRestoreV1(ctx, "guard", true, read, nil); err != nil {
+		t.Fatal(err)
+	}
+	payload.Title = "未经确认的内容"
+	other, err := encodeProjectRecord("task", task.ID, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hash := range []string{other.Hash, selected[0].Hash} {
+		other.Hash = hash
+		if _, err := a.RestoreSnapshot(ctx, []syncer.ChangeRecord{other}, syncer.ApplyOpts{}); !errors.Is(err, errRestorePending) {
+			t.Fatal("同一身份的其他正文通过局部恢复", err)
+		}
+	}
+	if id, checkpoint, err := a.PendingRestoreV1(ctx); err != nil || id != "" || checkpoint != "" {
+		t.Fatal("拒绝恢复后不应暂停同步", err)
 	}
 }

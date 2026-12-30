@@ -13,10 +13,12 @@ import (
 // restoreSession 在宿主读取来源时初始化，在同一调用链依次执行保护、项目事务和部署事务。
 // nil 表示尚未保护，空映射表示已确认本机为空。两者不能混用，否则可能覆盖刚刚新建的数据。
 type restoreSession struct {
-	allowed            bool
-	checkpoint         string
-	reviewed           bool
-	selection          *recovery.Selection
+	allowed    bool
+	checkpoint string
+	reviewed   bool
+	selection  *recovery.Selection
+	// 仅绑定本次局部恢复实际生成的正文摘要，不能用相同身份的另一版内容替换已核对的选择。
+	selectedHashes     map[recovery.Key]string
 	beforeReset        func(context.Context) error
 	readGuard          func(context.Context) ([]syncer.ChangeRecord, error)
 	committed          map[recovery.Key]string

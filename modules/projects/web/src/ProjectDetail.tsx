@@ -615,7 +615,7 @@ export function ProjectDetail({
 
       {pushReview && gitReady && scripts.available && <PushReview key={project.id} project={project} close={() => setPushReview(false)}
         push={check => void runOp('push', check)} />}
-      {recycling && <ProjectBatchDialog id={project.id} onClose={() => setRecycling(false)} onDone={onRecycled} />}
+      {recycling && <ProjectBatchDialog key={project.id} id={project.id} onClose={() => setRecycling(false)} onDone={onRecycled} />}
       {opOutput && (
         <Notice tone={opOutput.ok ? 'ok' : 'error'} action={<button type="button" className="ui-btn ui-btn-ghost h-7 px-2 text-[12px]" onClick={() => setOpOutput(null)}>关闭</button>}>
           <div className="font-medium">{OP_LABEL[opOutput.op]} {opOutput.ok ? '完成' : '失败'}</div>

@@ -114,8 +114,9 @@ async function inspectRepository(tab, writable, checks) {
   // 用同一个工作流核对两个环境的阅读能力，仅观察编辑入口。命令页要先看到可编辑定义和真实目标，避免空白页误过。
   await visit('CI', 'p.open("tab:ci")', 'p.button("Access sample") && document.body.innerText.includes("access.yml")')
   await compare('Template', ['p.button("添加 CI 脚本")'])
-  await visit('Workflow', 'p.button("Access sample").click()', 'p.button("复制") && document.body.innerText.includes("access-demo")')
-  await compare('EditWorkflow', ['p.button("编辑")'])
+  // 项目页本身也有“编辑”。复制和编辑必须来自当前展示样本正文的同一个弹窗。
+  await visit('Workflow', 'p.button("Access sample").click()', 'p.button("复制")?.closest("[role=dialog]")?.innerText.includes("access-demo")')
+  await compare('EditWorkflow', ['p.visible("[role=dialog] button").some(node => node.innerText.trim() === "编辑")'])
   await tab.key('Escape', 50)
   await visit('Commands', 'p.open("tab:scripts")', '!p.button("复制") && p.button("自定义") && p.button("新建配置") && document.querySelector(\'button[title="make verify"]\')')
   // 区域导航也叫“运行”，只有与样本命令同一行的按钮才代表执行能力。

@@ -322,11 +322,14 @@ node scripts/e2e-projects-idle.mjs "$old" "$new" > projects-idle.json
 
 | 命令 | 覆盖 |
 |---|---|
+| `node scripts/check-projects-plan.mjs` | 核对两份决策索引、各阶段验收与回退说明、专题及术语表入口和本地链接 |
+| `node scripts/test-projects-isolation.mjs` | 在临时目录单独装配项目和部署，再移除两者检查消费方 |
 | `make check-kernel-boundary` | 既有边界扫描，补充 Q74 的传递依赖和私表检查后再判断合规 |
 | `go test ./modules/projects/... ./modules/deploy/... ./internal/syncer/adapters` | 领域、交付、同步与恢复回归 |
 | `go test ./cmd/dashbord` | 迁移一致性、新库保护、同步目录与首页登记 |
 | `make test`、`make test-race` | 全量 Go 测试和竞态检查 |
 | `pnpm --dir web run build` | 前端类型检查与生产构建 |
+| `node scripts/e2e-registry.mjs --projects-only --bin "$new"` | 复用本阶段程序，只核对项目和日程、部署、本机服务、素材之间的公开入口与插槽 |
 | `make e2e-registry` | 扩展现有浏览器场景，核对导航、项目概览、计划与贡献插槽 |
 
 宿主专项回归可使用下列命令，分别核对模块迁移、新库拒绝降级、同步目录与首页登记。

@@ -118,12 +118,12 @@ async function resolveTitle(api) {
   const path = hub + 'field-conflicts/' + encodeURIComponent(list[0].id)
   const review = await request(api, 'GET', path)
   const row = review.rows[0]
-  assert.ok(review.token && review.rows.length === 1 && row.key === 'title' && row.editable &&
+  assert.ok(review.id === list[0].id && review.token && review.rows.length === 1 && row.key === 'title' && row.editable &&
     row.local?.title === '乙稿' && row.remote?.title === '甲稿', '争议字段或两端标题不匹配')
   const title = '核对后定稿'
   const body = { token: review.token, choices: { title: { source: 'edit', text: title } } }
   const receipt = await request(api, 'POST', path, body)
-  assert.ok(receipt.ok && !receipt.warning, '决议未登记')
+  assert.ok(receipt.id === review.id && receipt.ok === true && !receipt.warning, '决议未登记')
   assert.equal((await api('POST', path, body)).status, 409)
   assert.equal((await conflicts(api)).length, 0)
   return title
