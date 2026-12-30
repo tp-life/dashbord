@@ -154,6 +154,8 @@ func (m *DeployManager) inspectReview(ctx context.Context, req DeployTaskRequest
 	permit.targets = make(map[string]deployer.TargetBinding, len(ids))
 	projectID := req.ProjectID
 	platforms := make(map[string]string)
+	// 批量操作共用同一选择，每个实例都必须支持，避免首批启动后才发现后续目标无法执行。
+	shared := deployer.SharedSyncOptions{OverrideConfigs: req.OverrideConfigs, FillMissingPaths: req.FillMissingPaths, ReinitPaths: req.ReinitPaths}
 	var localDir string
 	for _, id := range ids {
 		d, err := m.store.GetDeployment(id)
@@ -178,12 +180,16 @@ func (m *DeployManager) inspectReview(ctx context.Context, req DeployTaskRequest
 		if err != nil {
 			return view, permit, err
 		}
+		ruleCount, err := m.deployer.ReviewTarget(ctx, p, d, view.Action, shared)
+		if err != nil {
+			return view, permit, err
+		}
 		if view.Waves != nil && view.Waves.ObserveSeconds > 0 && !deployer.CanObserve(d) {
 			return view, permit, errors.New("观察窗要求每个实例都已配置 HTTP 或 TCP 健康检查")
 		}
 		permit.targets[id] = binding
 		view.Project = p.Name
-		target, err := m.inspectTarget(d, p, h, view.Action, req.TargetVersion, findings)
+		target, err := m.inspectTarget(d, p, h, view.Action, req.TargetVersion, findings, ruleCount)
 		if err != nil {
 			return view, permit, err
 		}
@@ -223,6 +229,10 @@ func (m *DeployManager) inspectReview(ctx context.Context, req DeployTaskRequest
 		}
 		view.Source = "使用实例现有服务或镜像配置"
 	case build:
+		// 直接打包同样要读取本机文件。与实际打包保持相同的授权条件，执行时还会再次校验。
+		if m.deployer != nil && m.deployer.BuildGuard != nil && m.deployer.BuildGuard() != nil {
+			return view, permit, errors.New("当前设备没有本机构建或打包权限")
+		}
 		permit.source, err = deployer.ReviewBuildSource(ctx, localDir, req.OverridePath)
 		if err != nil {
 			return view, permit, err

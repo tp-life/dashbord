@@ -23,11 +23,13 @@ func (e Evidence) Findings() ([]Finding, error) {
 		return nil, errors.New("最近主机巡检显示磁盘已满，请核实空间后重新预览")
 	}
 	var items []Finding
-	if e.Risk == "" {
-		items = append(items, Finding{"warning", "环境风险未知，请核对实际用途"})
-	}
-	if e.Risk == "production" || e.Risk == "staging" {
+	// 新版或外部数据中的未知风险不能按低风险处理，只有明确标记的开发和测试环境免除此项警告。
+	switch e.Risk {
+	case "development", "test":
+	case "production", "staging":
 		items = append(items, Finding{"warning", "预发或生产环境，请确认发布窗口和影响范围"})
+	default:
+		items = append(items, Finding{"warning", "环境风险未知，请核对实际用途"})
 	}
 	if !e.HasVersion {
 		items = append(items, Finding{"warning", "没有前一版本记录，需准备人工恢复方案"})
@@ -40,10 +42,13 @@ func (e Evidence) Findings() ([]Finding, error) {
 	if !e.Fresh || !e.Online {
 		items = append(items, Finding{"warning", "没有近期在线证据，请核实可达性、磁盘和服务依赖"})
 	} else {
-		if e.DiskPercent <= 0 || e.DiskPercent > 100 {
+		// 正向判断有效区间，非数值也按未知处理。只绑定占用等级，同级巡检波动不使确认失效。
+		if !(e.DiskPercent > 0 && e.DiskPercent <= 100) {
 			items = append(items, Finding{"warning", "未取得有效的磁盘占用数据"})
 		} else if e.DiskPercent >= 90 {
 			items = append(items, Finding{"warning", "最近巡检磁盘占用达到 90%，请核实解包空间"})
+		} else {
+			items = append(items, Finding{"info", "最近巡检的磁盘占用低于 90%，仍需核实目标目录空间"})
 		}
 		if e.NeedsDocker && !e.Docker {
 			items = append(items, Finding{"warning", "最近巡检未确认 Docker 可用"})

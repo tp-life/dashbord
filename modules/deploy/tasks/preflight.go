@@ -13,9 +13,10 @@ import (
 	"dashbord/modules/deploy/records"
 )
 
-// inspectTarget 接收 d（实例）、p（项目投影）、h（主机）、action 与 version（操作和回退目录）及 findings（已绑定的分级结论），返回脱敏目标或读取错误。
+// inspectTarget 接收 d（*deploymodel.Deployment，实例）、p（*records.Project，项目投影）、h（*deploymodel.Host，主机）、
+// action 与 version（string，操作和回退目录）、findings（[]delivery.Finding，预检结论）与 ruleCount（int，生效规则数），返回脱敏目标或读取错误。
 // 全程只读，不持有多个查询间的事务。确认和真正交付时再次核对目标摘要，避免以预览时的状态授权后续变更。
-func (m *DeployManager) inspectTarget(d *deploymodel.Deployment, p *records.Project, h *deploymodel.Host, action, version string, findings []delivery.Finding) (ReviewTarget, error) {
+func (m *DeployManager) inspectTarget(d *deploymodel.Deployment, p *records.Project, h *deploymodel.Host, action, version string, findings []delivery.Finding, ruleCount int) (ReviewTarget, error) {
 	target := ReviewTarget{ID: d.ID, Instance: d.InstanceName, HostID: h.ID, Host: h.Name, Account: h.Username, Platform: h.TargetPlatform(), Environment: d.EnvironmentName, Risk: d.EnvironmentRisk, Current: d.CurrentRelease, Directory: d.EffectiveRemoteDir()}
 	if d.EnvironmentID == "" {
 		target.Environment = "未分配"
@@ -51,7 +52,7 @@ func (m *DeployManager) inspectTarget(d *deploymodel.Deployment, p *records.Proj
 			changed++
 		}
 	}
-	target.Configuration = fmt.Sprintf("相对项目默认变量新增 %d 项，覆盖变更 %d 项，配置文件 %d 份，共享路径规则 %d 条", added, changed, len(d.ConfigFiles), len(d.SharedPaths)+len(p.SharedPaths))
+	target.Configuration = fmt.Sprintf("相对项目默认变量新增 %d 项，覆盖变更 %d 项，配置文件 %d 份，共享路径规则 %d 条", added, changed, len(d.ConfigFiles), ruleCount)
 	// 回滚只切换代码。发布与配置同步才会应用草稿，历史缺失时保留未知状态，不能把空列表解释为没有变化。
 	if action != "rollback" {
 		summary := "无可对照的本机成功配置"

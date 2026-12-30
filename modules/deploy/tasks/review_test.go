@@ -3,9 +3,11 @@ package tasks
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"dashbord/modules/deploy/deployer"
 	"dashbord/modules/deploy/deploytest"
 	"dashbord/modules/deploy/domain/delivery"
 	"dashbord/modules/deploy/model"
@@ -146,5 +148,48 @@ func TestDeliveryReviewScope(t *testing.T) {
 	}
 	if receipt, err := st.DeliveryReceipt(req.RequestID); err != nil || receipt != nil || len(m.List(false)) != 0 {
 		t.Fatal("预览或拒绝不应留下执行记录")
+	}
+}
+
+// TestReviewBeforeAdmission 接收 t（*testing.T，本机任务夹具），无返回值。
+// 单线程依次写入独立测试库，不持有跨预览事务。配置冲突须阻止签发，预览后撤销执行权限须阻止受理。
+func TestReviewBeforeAdmission(t *testing.T) {
+	st := deploytest.Open(t)
+	p, err := st.CreateProject(records.Project{Name: "配置预检", Slug: "review-config", ServiceType: "static"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.CreateDeployment(deploymodel.Deployment{
+		ProjectID: p.ID, HostID: model.LocalHostID, ProcessMode: "static", RemoteDir: t.TempDir(),
+		SharedDirs: []string{"data"}, ConfigFiles: []deploymodel.ConfigFile{{Path: ".env", Content: "private-value"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := &deployer.Engine{Store: st}
+	m := NewDeployManager(st, eng)
+	req := DeployTaskRequest{RequestID: uuid.NewString(), Kind: "single", DeploymentID: d.ID, ExpectedVersions: delivery.TargetVersions{d.ID: d.UpdatedAt}, Action: "config_sync"}
+	if _, err = m.PrepareReview(t.Context(), req); err == nil || strings.Contains(err.Error(), "private-value") || len(m.reviews) != 0 {
+		t.Fatal("冲突配置未在签发前脱敏拦截")
+	}
+	d.ConfigFiles = nil
+	d, err = st.UpdateDeployment(d.ID, *d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ExpectedVersions[d.ID] = d.UpdatedAt
+	view, err := m.PrepareReview(t.Context(), req)
+	if err != nil || len(view.Targets) != 1 || !strings.Contains(view.Targets[0].Configuration, "共享路径规则 1 条") {
+		t.Fatalf("旧共享目录没有计入预览 %v", err)
+	}
+	req.Confirmation, req.AcknowledgeWarnings = view.Confirmation, true
+	req.digest, err = req.inputDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 此回调无参数，返回带敏感细节的拒绝错误，验证能力层的原始信息不会进入确认响应。
+	eng.LocalGuard = func() error { return errors.New("private-denial") }
+	if _, err = m.confirmReview(t.Context(), req); err == nil || strings.Contains(err.Error(), "private-denial") {
+		t.Fatal("撤销本机授权后仍确认成功或泄露底层信息")
 	}
 }

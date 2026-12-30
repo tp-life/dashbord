@@ -208,6 +208,7 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 1. 阶段末执行[批次调度](../../modules/deploy/tasks/waves_test.go)与[确认绑定](../../modules/deploy/deployer/confirmation_test.go)。让首批第二台在构建期间失去跳板密钥，确认全批未开始。再核对同级巡检刷新、磁盘告警、巡检过期和后续批次 CI 变更。执行[按批暂存](../../modules/deploy/deployer/package_transfer_test.go)与[批次回执](../../modules/deploy/tasks/batch_receipt_test.go)，检查通用包跨平台只暂存一次、观察期间替换原包后整批停止、首批丢失部分成功回执时拒绝后批启动。
 2. 执行[观察窗口](../../modules/deploy/deployer/inspection_test.go)、[发布身份](../../modules/deploy/deployer/release_identity_test.go)和[回执事务](../../modules/deploy/store/release_result_test.go)。分别模拟单次 503、响应期间移除链接、发布前人工切换、回滚探活失败及并发编辑。确认无重复切换、无旧指向误报、无新草稿覆盖。
 3. 执行[代理恢复](../../modules/deploy/caddy/recovery_test.go)与[恢复历史](../../modules/deploy/web/tests/releaseRecovery.test.mjs)。代理旧文件恢复后让重载失败，核对原失败原因、现场保留和界面提示。模拟目标只记录命令顺序，真实多主机滚动、Caddy 文件权限与重载仍需在隔离环境联验。
+4. 执行[预检分级](../../modules/deploy/domain/delivery/preflight_test.go)、[共享路径与配置归属](../../modules/deploy/deployer/configuration_checkpoint_test.go)和[发布确认](../../modules/deploy/tasks/review_test.go)。核对未知环境与失真磁盘读数、同路径重复选择、受保护目录与内联配置冲突，以及预览后撤销本机权限。另验仅末台配置冲突时整批无法受理。
 
 ### 部署环境与归档授权
 

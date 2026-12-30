@@ -1,3 +1,4 @@
+// 发布期间按实例共享规则保留运行数据，显式覆盖与首次初始化分别处理。
 package deployer
 
 import (
@@ -622,9 +623,11 @@ func parseSHALine(line string) (hash, filePath string) {
 	return strings.ToLower(hash), filePath
 }
 
+// SharedSyncOptions 只包含本次确认的共享路径。补缺决定打包时是否保留种子文件，不授予覆盖已有文件的权限。
 type SharedSyncOptions struct {
-	OverrideConfigs []string
-	ReinitPaths     []string
+	OverrideConfigs  []string
+	FillMissingPaths []string
+	ReinitPaths      []string
 }
 
 // syncSharedDirs preserves compatibility with callers testing dep.SharedDirs directly.

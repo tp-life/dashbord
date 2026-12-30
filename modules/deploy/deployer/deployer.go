@@ -634,6 +634,13 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 		return nil, errors.New("未知的部署操作")
 	}
 
+	// 在锁内按预览时的规则重新核对，避免探测、构建或目标写入先于路径冲突检查。
+	sharedOptions := SharedSyncOptions{OverrideConfigs: opts.OverrideConfigs, FillMissingPaths: opts.FillMissingPaths, ReinitPaths: opts.ReinitPaths}
+	effectiveRules, err := reviewConfiguration(proj, dep, action, sharedOptions)
+	if err != nil {
+		return nil, err
+	}
+
 	var logBuf strings.Builder
 	var logMu sync.Mutex
 	// emit 接受阶段、格式字符串和可变参数，无返回值。构建的标准输出与错误流可能并发，写日志时串行。
@@ -699,12 +706,6 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 
 	// 纯配置、存量服务和直接使用镜像时不选用本机产物。
 	var artifact *deploymodel.Artifact
-	effectiveRules := deploystore.EffectiveSharedPaths(proj, dep)
-	// 在探测、构建与任何目标写入前拒绝重复归属，避免共享规则先覆盖待备份的文件。
-	sharedOptions := SharedSyncOptions{OverrideConfigs: opts.OverrideConfigs, ReinitPaths: opts.ReinitPaths}
-	if err := validateConfigTargets(dep.ConfigFiles, effectiveRules, sharedOptions); err != nil {
-		return finishFail(err)
-	}
 	isDockerImageOnly := dep.ProcessMode == "docker" && (dep.DockerConfig.DeployMode == "image" || (dep.DockerConfig.DeployMode == "" && strings.TrimSpace(dep.DockerConfig.Image) != "" && strings.TrimSpace(proj.LocalDir) == ""))
 	if UsesPackage(proj, dep, action) {
 		if opts.ArtifactID != "" && !opts.BuildNow {

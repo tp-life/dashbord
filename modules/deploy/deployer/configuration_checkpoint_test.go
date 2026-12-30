@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"dashbord/modules/deploy/model"
+	"dashbord/modules/deploy/records"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
 )
@@ -92,5 +93,46 @@ func TestConfigTargetOwnership(t *testing.T) {
 	}
 	if err := validateConfigTargets([]deploymodel.ConfigFile{{Path: "./.env"}}, nil, SharedSyncOptions{}); err == nil {
 		t.Fatal("环境文件不能重复写入")
+	}
+}
+
+// TestReviewConfigurationScope 接收 t（*testing.T，配置预检上下文），无返回值。
+// 使用同名规则、旧目录和嵌套路径验证实际生效范围。模式错配、重复授权或未使用新包时接受覆盖均报错。
+func TestReviewConfigurationScope(t *testing.T) {
+	p := &records.Project{ID: "app", SharedPaths: []deploymodel.SharedPathRule{{Path: "site.conf"}, {Path: "data/uploads"}}}
+	d := &deploymodel.Deployment{ProjectID: p.ID, ProcessMode: "static", SharedDirs: []string{"data"},
+		SharedPaths: []deploymodel.SharedPathRule{{Path: "site.conf", Mode: deploymodel.SharedModeProtectedConfig}}}
+	valid := SharedSyncOptions{OverrideConfigs: []string{"site.conf"}, FillMissingPaths: []string{"data"}}
+	if rules, err := reviewConfiguration(p, d, "deploy", valid); err != nil || len(rules) != 2 {
+		t.Fatalf("规则合并不符 %v %v", rules, err)
+	}
+	for _, opts := range []SharedSyncOptions{
+		{OverrideConfigs: []string{"data"}},
+		{OverrideConfigs: []string{"site.conf", "site.conf"}},
+		{ReinitPaths: []string{"site.conf"}},
+		{FillMissingPaths: []string{"data/uploads"}},
+		{FillMissingPaths: []string{"data"}, ReinitPaths: []string{"data"}},
+	} {
+		if _, err := reviewConfiguration(p, d, "deploy", opts); err == nil {
+			t.Fatalf("接受无效共享操作 %v", opts)
+		}
+	}
+	for _, action := range []string{"config_sync", "rollback"} {
+		if _, err := reviewConfiguration(p, d, action, valid); err == nil {
+			t.Fatalf("%s 不应接受归档覆盖", action)
+		}
+	}
+	for _, name := range []string{"", "../secret", "/site", ".manifest.json", "a\b", "site.conf"} {
+		d.ConfigFiles = []deploymodel.ConfigFile{{Path: name}}
+		if _, err := reviewConfiguration(p, d, "deploy", SharedSyncOptions{}); err == nil {
+			t.Fatalf("放行非法或冲突配置 %q", name)
+		}
+	}
+	if _, err := reviewConfiguration(p, d, "rollback", SharedSyncOptions{}); err != nil {
+		t.Fatalf("未应用的草稿妨碍回滚 %v", err)
+	}
+	d.ProcessMode = "process"
+	if _, err := (&Engine{}).ReviewTarget(t.Context(), p, d, "rollback", SharedSyncOptions{}); err == nil {
+		t.Fatal("未启用托管能力仍允许切换进程")
 	}
 }

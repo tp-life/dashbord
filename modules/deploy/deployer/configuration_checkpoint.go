@@ -2,25 +2,103 @@
 package deployer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path"
 	"strings"
 
 	"dashbord/modules/deploy/model"
+	"dashbord/modules/deploy/records"
+	"dashbord/modules/deploy/store"
 	"dashbord/modules/hostkit/sshkit"
 	"github.com/google/uuid"
 )
 
+// ReviewTarget 接收 ctx（context.Context，预检生命周期）、p（*records.Project，项目投影）、
+// d（*deploymodel.Deployment，实例）、action（string，交付动作）及 opts（SharedSyncOptions，共享文件选择）。
+// 返回生效规则数或脱敏的配置、授权及服务关联错误。只调用只读能力，预览期间不切换服务、不创建发布流水。
+func (e *Engine) ReviewTarget(ctx context.Context, p *records.Project, d *deploymodel.Deployment, action string, opts SharedSyncOptions) (int, error) {
+	rules, err := reviewConfiguration(p, d, action, opts)
+	if err != nil {
+		return 0, err
+	}
+	// 只读宿主可核对静态实例。受托进程必须能实际解析服务关联，不能在能力缺失时签发许可。
+	if e == nil {
+		if d.ProcessMode == "process" {
+			return 0, errors.New("本机服务管理组件未启用")
+		}
+	} else if err := e.checkActivation(ctx, d); err != nil {
+		return 0, errors.New("无法确认执行权限或本机服务关联，请核对后重新预览")
+	}
+	return len(rules), nil
+}
+
+// reviewConfiguration 接收 p（*records.Project，项目投影）、d（*deploymodel.Deployment，实例）、
+// action（string，发布、同步或回滚）和 opts（SharedSyncOptions，本次共享文件选择）。
+// 返回去重且按实例覆盖后的有效规则，或不可执行的路径冲突错误。纯内存运算，不读取任何文件正文。
+func reviewConfiguration(p *records.Project, d *deploymodel.Deployment, action string, opts SharedSyncOptions) ([]deploymodel.SharedPathRule, error) {
+	if p == nil || d == nil || d.ProjectID != p.ID {
+		return nil, errors.New("无法确认实例所属项目")
+	}
+	rules := deploystore.EffectiveSharedPaths(p, d)
+	// 只有实际解包时才能从新版本覆盖、补缺或重置。不能误把当前版本当作用户选中的新来源。
+	selected := len(opts.OverrideConfigs) + len(opts.FillMissingPaths) + len(opts.ReinitPaths)
+	if selected > 0 && (action == "rollback" || !UsesPackage(p, d, action)) {
+		return nil, errors.New("当前操作不支持共享路径变更，请重新核对")
+	}
+	// 回滚不应用草稿，允许在当前草稿有问题时切回原版本。
+	if action == "rollback" {
+		return rules, nil
+	}
+	if err := validateConfigTargets(d.ConfigFiles, rules, opts); err != nil {
+		return nil, err
+	}
+	return rules, nil
+}
+
+// validateSharedSelection 接收 rules（[]deploymodel.SharedPathRule，生效规则）与 opts（SharedSyncOptions，显式操作）。
+// 返回未知路径、模式错配或重复选择错误。禁止把预览中的路径清洗成另一个目标，或让后一个操作覆盖前一个。
+func validateSharedSelection(rules []deploymodel.SharedPathRule, opts SharedSyncOptions) error {
+	modes := make(map[string]string, len(rules))
+	for _, rule := range rules {
+		modes[rule.Path] = rule.Mode
+	}
+	// 覆盖仅针对受保护文件，补缺只适用于首次初始化规则。重置也限首次初始化规则，不能绕过受保护文件的覆盖授权。
+	for _, group := range []struct {
+		paths []string
+		mode  string
+	}{
+		{opts.OverrideConfigs, deploymodel.SharedModeProtectedConfig},
+		{opts.FillMissingPaths, deploymodel.SharedModeSeedOnce},
+		{opts.ReinitPaths, deploymodel.SharedModeSeedOnce},
+	} {
+		for _, name := range group.paths {
+			if modes[name] != group.mode {
+				return errors.New("共享路径已失效、重复或与所选操作不符，请刷新后重新选择")
+			}
+			delete(modes, name)
+		}
+	}
+	return nil
+}
+
 // validateConfigTargets 接收 files（内联文件）、rules（生效的共享规则）及 opts（显式覆盖和初始化选择）。
 // 返回重复写入或保护冲突错误。普通共享目录允许内联子文件，受保护内容和主动重置的目录只能由一种方式负责。
 func validateConfigTargets(files []deploymodel.ConfigFile, rules []deploymodel.SharedPathRule, opts SharedSyncOptions) error {
+	if err := validateSharedSelection(rules, opts); err != nil {
+		return err
+	}
 	reinit := toCleanPathSet(opts.ReinitPaths)
 	seen := map[string]bool{".env": true}
 	for _, file := range files {
-		name := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(file.Path)), "/")
-		if name == "" {
-			continue
+		// 兼容原有的相对路径前缀，同时拒绝会被根目录清洗重定向的路径。归档清单不能作为内联配置覆盖。
+		raw := strings.TrimSpace(file.Path)
+		name := path.Clean(raw)
+		if raw == "" || name == "." || name == ".." || strings.HasPrefix(name, "../") ||
+			path.IsAbs(raw) || strings.ContainsAny(raw, "\\\x00\r\n") ||
+			name == ".manifest.json" || strings.HasPrefix(name, ".manifest.json/") {
+			return errors.New("内联配置必须指定有效的相对文件路径，不能使用归档清单")
 		}
 		if seen[name] {
 			return errors.New("内联配置路径重复或与托管环境文件冲突")

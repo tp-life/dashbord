@@ -63,7 +63,7 @@
 | Q45 | 集中版 | [归档保留](../../modules/deploy/store/artifact_retention_test.go)、[来源核对](../../modules/deploy/deployer/gc_test.go)与[传输副本](../../modules/deploy/deployer/package_transfer_test.go) · 回滚保护、同名替换与清单漂移 | 真实多目标制品来源追溯 |
 | Q46 | 集中版 | [授权等级](../../modules/deploy/domain/delivery/authorization_test.go)与[预览](../../modules/deploy/tasks/review_test.go) · 默认 L2、拒绝与停用失效、同号确认隔离。前端确认范围 8 项通过 | 生产及预发实际确认流程 |
 | Q47 | 集中版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消、按批暂存与缺失回执拦截 | [整批复核与单次采样](./projects-v2-implementation.md#分批发布与故障恢复)、多主机滚动和并行 |
-| Q48 | 集中版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、动作替换、预览过期和重启失效 | [巡检和跳板变化](../../modules/deploy/deployer/confirmation_test.go)、真实目标更换及配置漂移 |
+| Q48 | 集中版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、配置冲突、权限撤销、动作替换、预览过期和重启失效 | [巡检和跳板变化](../../modules/deploy/deployer/confirmation_test.go)、真实目标更换及配置漂移 |
 | Q49 | 集中版 | [release_identity](../../modules/deploy/deployer/release_identity_test.go) · 注入激活、代理与健康故障，核对恢复证据 | [代理部分恢复](../../modules/deploy/caddy/recovery_test.go)、回滚期间指向变化及远端故障注入 |
 | Q50 | 集中版 | [configuration_history](../../modules/deploy/store/configuration_history_test.go) · 历史加密、差异脱敏、草稿恢复和旧确认 | 历史替换、切换窗口和真实凭据轮换 |
 | Q51 | 集中版 | [巡检记录](../../modules/deploy/store/inspections_test.go)与[运行概览](../../modules/deploy/web/tests/inspection.test.mjs) | 离线重连、重启、从项目页定位真实异常实例 |
@@ -3009,3 +3009,10 @@ git diff --check
 - **同步与备份**　批次副本和回执均为第 3 类本机数据，不同步、不备份。既有回执条件更新未新增字段或修改迁移。远端实例版本仍按原项目分区处理。
 - **已验证**　用 SQLite 3.55.0 在内存库执行模块迁移中的回执表定义和修改前后的启动 SQL。首批两台成功后删除第二条位置，旧语句仍启动后批一台，新语句影响零行。还原完整记录后两者均正常放行，首批未全部成功时均拒绝。
 - **待验证**　SQL 实验未覆盖 Go 调度器。阶段末集中执行分批、归档、回执及竞态检查。真实多主机滚动、磁盘空间不足、取消及观察期间切换仍待联验。
+
+### Phase 9 · Q48 预检分级与变更复核
+
+2026-12-31，预览和确认按每台实例的生效共享规则检查配置归属，执行时在创建发布流水前再次核对。回滚跳过未应用的草稿。新增本机构建与托管能力预检，未知风险或无效磁盘读数需人工核实，同级磁盘读数波动不影响确认。
+
+- **同步与备份**　项目默认规则及部署实例配置沿用第 1 类 projects 兼容分区，仍由各自模块管理。预检结论、即时权限和确认号属于第 3 类本机内存状态，不同步、不备份。无新增表、持久化设置或出站变更。
+- **待验证**　[预检和配置归属用例](./projects-v2-implementation.md#分批发布与故障恢复)已写入，编译、Go 回归和竞态检查集中到 Phase 9 编码完成后。真实多机批次及托管服务授权变化仍待联验。
