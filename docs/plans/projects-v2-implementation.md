@@ -175,6 +175,21 @@ go test ./cmd/dashbord -run 'TestModuleMigrationsMatchFlagshipSchema|TestFlagshi
 
 每次验收记录决策编号、审计编号、提交版本、环境、前置数据、操作、预期、实测、证据链接、未覆盖条件和回退结果。只有证据齐全才勾选完成。阶段交付不能替代最终跨设备联验。
 
+### 项目详情与运维扩展缺席
+
+使用 Node.js 22 或更新版本、Git 和 `CHROME` 指定的浏览器。准备完整程序和未注册部署、本机服务前端的程序。以下命令分别运行[项目能力脚本](../../scripts/e2e-projects-capabilities.mjs)与[旧书签脚本](../../scripts/e2e-projects-navigation.mjs)。`--without-operations` 只切换预期结果，不会停用模块，不能用显示预设代替裁剪。
+
+```sh
+node scripts/e2e-projects-capabilities.mjs "$full" > capabilities.json
+node scripts/e2e-projects-capabilities.mjs "$trimmed" --without-operations > capabilities-trimmed.json
+node scripts/e2e-projects-navigation.mjs "$trimmed" --without-operations > navigation-trimmed.json
+```
+
+1. 在临时工作台为无仓库项目创建今日和逾期任务。延后风险提醒，整页重载后恢复，分别从风险和今日卡片进入详情，检查两个抽屉对应不同任务。
+2. 未克隆的远端引用应拒绝工作树深链。通过项目接口绑定地址相符的临时仓库，核对原项目展开八个区域。另一项目重复绑定相同路径应返回 409，项目版本及绑定不变。切换到纯本地仓库和空项目，核对区域随之收起。
+3. 在同一库依次使用默认完整、轻量、标准隐藏部署、标准显示部署且隐藏 CI 四种配置，分别冷启动页面。以计划标识重开发布中心，核对版本、说明、完整提交和本机状态。隐藏入口时应明确提示，未装配扩展时显式显示也不能进入。最终回读 Git 标签和发布中心，确认浏览行为没有执行发布。
+4. 将前端缺席、后端缺席、授权撤回分别记录。需要验证同一计划跨版本切换时，保留本轮临时库和本机目录，按完整、裁剪、完整的次序重新打开同一计划，每次核对后再切换。独立执行上述三条命令会分别建库。
+
 ### 旧版导入到双端恢复演练
 
 准备基线 `a6a89d1` 与待验版本在同一平台构建的独立工作台程序，记录两个提交、构建参数及程序摘要。需要 Node.js 22 或更新版本、Git、Make 和 grep。仅使用可信的本机构建。运行[交付演练](../../scripts/lib/project-delivery.mjs)时不传用户库或现有仓库路径。

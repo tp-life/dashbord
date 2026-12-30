@@ -40,14 +40,11 @@ async function git(sample, ...args) {
   }
 }
 
-/** 接收 legacy（旧程序路径）、build（新程序摘要）、root、left（临时根目录和设备目录字符串）及 children（进程数组）。
- * 返回迁移前的身份和版本样本。相同二进制、错误接口代际、非空库或不完整导入均中止，旧进程退出后才返回。 */
-export async function importDelivery(legacy, build, root, left, children) {
-  const previous = await fingerprint(legacy)
-  assert.notEqual(previous, build, '需要独立的旧版二进制')
+/** 接收 root（本轮独立临时目录字符串），返回无远端的仓库、初始提交及隔离环境。目录已存在或提交失败时中止。 */
+export async function createDeliveryRepository(root) {
   const repo = join(await realpath(root), 'sample-repo')
   await mkdir(repo)
-  const sample = { previous, repo, env: isolatedEnvironment() }
+  const sample = { repo, env: isolatedEnvironment() }
   await git(sample, 'init', '--template=', '--initial-branch=main')
   await git(sample, 'config', '--local', 'user.name', 'Delivery Sample')
   await git(sample, 'config', '--local', 'user.email', 'sample@example.invalid')
@@ -57,7 +54,16 @@ export async function importDelivery(legacy, build, root, left, children) {
   await git(sample, 'add', '--', filename, 'Makefile')
   await git(sample, 'commit', '-m', 'initial')
   sample.before = await git(sample, 'rev-parse', 'HEAD')
+  return sample
+}
 
+/** 接收 legacy（旧程序路径）、build（新程序摘要）、root、left（临时根目录和设备目录字符串）及 children（进程数组）。
+ * 返回迁移前的身份和版本样本。相同二进制、错误接口代际、非空库或不完整导入均中止，旧进程退出后才返回。 */
+export async function importDelivery(legacy, build, root, left, children) {
+  const previous = await fingerprint(legacy)
+  assert.notEqual(previous, build, '需要独立的旧版二进制')
+  const sample = { previous, ...await createDeliveryRepository(root) }
+  const { repo } = sample
   const index = children.length
   const { api } = await startDashbord(legacy, left, children, sample.env)
   try {
@@ -152,9 +158,16 @@ async function verifyVersion(api, sample, state) {
     !entry.remote && !entry.platform && Boolean(entry.verified_at) === (state === 'local'), '版本回执归属不符')
 }
 
-/** 接收 api（甲端请求函数）和 sample（已核对差异的项目样本），返回含版本计划标识的新样本。
- * 保存计划不应创建标签。执行仅限无远端的临时仓库，标签、回执或实际提交不一致时立即停止，不自动重发。 */
-async function releaseLocally(api, sample) {
+/** 接收 api（请求函数）和 sample（带计划标识的仓库样本），无返回值。
+ * 从仓库和发布中心独立回读，发现标签、执行回执或计划内容变化时抛错，防止只凭页面提示判定无副作用。 */
+export async function verifyUnreleased(api, sample) {
+  assert.ok(sample.plan && (await git(sample, 'tag', '--list')) === '', '仅保存或查看发布计划就改变了本机标签')
+  await verifyVersion(api, sample, 'planned')
+}
+
+/** 接收 api（临时工作台请求函数）和 sample（仓库及项目样本），返回计划样本及原始输入。
+ * 只允许无远端的干净仓库。保存计划若产生标签或回执即中止，导航验收至此结束，不能执行发布。 */
+export async function prepareReleasePlan(api, sample) {
   const { path, head } = sample
   const preview = await request(api, 'GET', path + 'release')
   assert.ok(preview.source_key && preview.target && preview.head_sha === head && !preview.dirty &&
@@ -164,9 +177,16 @@ async function releaseLocally(api, sample) {
     version, notes, push: false, create_release: false, draft: false, prerelease: false,
   }
   const saved = await request(api, 'POST', path + 'release/plans', input)
-  assert.ok(saved.id && (await git(sample, 'tag', '--list')) === '', '仅保存发布计划就改变了本机标签')
   const confirmed = { ...sample, plan: saved.id }
-  await verifyVersion(api, confirmed, 'planned')
+  await verifyUnreleased(api, confirmed)
+  return { confirmed, input }
+}
+
+/** 接收 api（甲端请求函数）和 sample（已核对差异的项目样本），返回含版本计划标识的新样本。
+ * 执行仅限无远端的临时仓库，标签、回执或实际提交不一致时立即停止，不自动重发。 */
+async function releaseLocally(api, sample) {
+  const { path, head } = sample
+  const { confirmed, input } = await prepareReleasePlan(api, sample)
   const result = await request(api, 'POST', path + 'release/v2', input)
   assert.ok(result.ok && result.tag === version && !result.release_url && !result.error, '本地版本未发布')
   assert.ok(await git(sample, 'rev-parse', 'refs/tags/' + version + '^{commit}') === head, '标签未指向已审查提交')

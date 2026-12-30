@@ -13,17 +13,17 @@
 
 | 决策 | 依据 | 已核对范围 | 待验或后续核对 |
 |---|---|---|---|
-| Q1 | 集中版 | [standalone](../../modules/projects/standalone_test.go) · 独立装配与部署缺席时的历史实例读取 | 按能力逐一停用、撤权 |
+| Q1 | 集中版 | [独立装配及历史实例](../../modules/projects/standalone_test.go)，[部署与本机服务前端缺席](../../scripts/e2e-projects-capabilities.mjs) | 其余能力逐一停用、撤权 |
 | Q2 | 修复版 | [project-delivery](../../scripts/lib/project-delivery.mjs) · 旧项目导入、本地差异审查、CI、标签和复盘 | 从需求开始追溯到平台发布 |
 | Q3 | 修复版 | [e2e-projects-sync](../../scripts/e2e-projects-sync.mjs) · 同机独立工作台交换后空轮零上传 | 跨物理设备接续 |
 | Q4 | 修复版 | [project-delivery](../../scripts/lib/project-delivery.mjs) · 合成旧库升级后核对任务标识和编号 | 真实历史库升级 |
 | Q5 | 方案 | [projects-v2-audit](./projects-v2-audit.md) · 风险与分阶段计划已列出 | 风险关闭情况见分项记录 |
 | Q6 | 集中版 | [groups](../../modules/projects/groups_test.go) · 解散组保留成员，恢复不覆盖后续改组 | 成员离线改组后的界面提示 |
-| Q7 | 集中版 | [bind_remote](../../modules/projects/bind_remote_test.go) · 先建计划再绑定远端，任务和里程碑不变 | 本地绑定、重复目录的界面操作 |
-| Q8 | 集中版 | [development](../../modules/projects/development_test.go) · 研发摘要、归档隐藏和旧数据迁移 | 无部署模块时的完整页面 |
+| Q7 | 集中版 | [先建计划再绑定远端](../../modules/projects/bind_remote_test.go)，[本地绑定后刷新及重复路径拒绝](../../scripts/e2e-projects-capabilities.mjs) | 目录选择器与重复占用提示 |
+| Q8 | 集中版 | [摘要、归档与迁移](../../modules/projects/development_test.go)，[移除运维前端后从今日及风险进入任务](../../scripts/e2e-projects-capabilities.mjs) | 前后端一同裁剪的发行版 |
 | Q9 | 集中版 | [有效页签和计划项](../../modules/projects/web/tests/plan.test.mjs)，[最近五项去重、置顶排除、折叠、刷新与重载](../../scripts/e2e-projects-return.mjs) | 窄屏侧栏实机核对 |
 | Q10 | 集中版及本地定位修复 | [组合筛选及千行分段](../../modules/projects/web/tests/projectList.test.mjs)，[批量操作排除隐藏项](../../modules/projects/web/tests/batch.test.mjs)，[返回定位与焦点接管](./projects-v2-implementation.md#项目目录返回与最近访问) | Phase 收尾用新构建复测返回偏移 |
-| Q11 | 集中版 | [plan](../../modules/projects/web/tests/plan.test.mjs) · 八区顺序、空项目和远端入口限制、撤销部署后保留版本入口 | 裁剪版实际展示和切换 |
+| Q11 | 集中版 | [八区规则](../../modules/projects/web/tests/plan.test.mjs)，[浏览器切换空项目、远端、绑定后项目和本地仓库](../../scripts/e2e-projects-capabilities.mjs) | 窄屏切换与权限动态撤回 |
 | Q12 | 集中版 | [opener_target](../../modules/projects/opener_target_test.go) · 打开时拒绝已改绑的本地路径 | 实际编辑器和分支上下文恢复 |
 | Q13 | 集中版 | [weekly](../../modules/projects/weekly_test.go) · 项目周统计与无效区间校验 | 日程时间块和周报联合去重 |
 | Q14 | 集中版 | [project_stage](../../modules/projects/project_stage_test.go) · 暂停、归档和恢复保留阶段 | 长期闲置和失败下的状态展示 |
@@ -52,7 +52,7 @@
 | Q37 | 集中版 | [workflow](../../modules/projects/domain/script/workflow_test.go) · 并发上限、关键步骤失败、停止与重试条件 | 仅清理本轮资源的现场演练 |
 | Q38 | 集中版 | [run_profiles](../../modules/projects/run_profiles_test.go) · 变量来源及缺少引用时阻止执行 | 同步与切换工作树后的再次授权 |
 | Q39 | 集中版 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位 | 关闭和切换控制台时任务持续运行 |
-| Q40 | 集中版 | [release_center](../../modules/projects/release_center_test.go) · 只保存版本计划不建标签，新设备不继承执行回执 | 停用部署后重开发布中心 |
+| Q40 | 集中版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署前端后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席) | 部署后端缺席时的整包复测 |
 | Q41 | 集中版 | [ci_action](../../modules/projects/ci_action_test.go) · 重试确认绑定运行尝试，日志证据限制 | 真实平台重试、制品访问与跳转 |
 | Q42 | 集中版 | [local_ci](../../modules/projects/local_ci_test.go) · 本地检查、提交和推送授权，输入漂移失效 | 实际仓库不同钩子组合 |
 | Q43 | 集中版 | [release_safety](../../modules/projects/release_safety_test.go) · 标签续办、目标漂移与回执丢失 | 平台预发布和网络中断续办 |
@@ -76,7 +76,7 @@
 | Q61 | 集中版 | [knowledge_headers](../../modules/projects/knowledge_headers_test.go) · 改绑、缺项与无效回执时隐藏旧资料 | 多来源搜索撤权后的缓存检查 |
 | Q62 | 集中版 | [activityTimeline](../../modules/projects/web/tests/activityTimeline.test.mjs) · 按来源和事件身份去重 | 多端活动范围和隐私核对 |
 | Q63 | 集中版 | [reports](../../modules/projects/reports_test.go) · 报告事实和证据范围，隔离其他项目内容 | 完整周期导出及周报实耗核对 |
-| Q64 | 集中版 | [归档排除、依赖阻塞和停滞风险](../../modules/projects/development_risks_test.go)，[延后与解除](../../modules/projects/web/tests/projectRisks.test.mjs) | 实际提醒跳转和多端差异 |
+| Q64 | 集中版 | [归档排除、依赖阻塞和停滞风险](../../modules/projects/development_risks_test.go)，[延后与解除](../../modules/projects/web/tests/projectRisks.test.mjs)，[重载后恢复及任务跳转](../../scripts/e2e-projects-capabilities.mjs) | 多端提醒差异 |
 | Q65 | 集中版 | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板与离线副本恢复，敏感输入拒绝 | 整机恢复后文档、引用、授权逐项核对 |
 | Q66 | 集中版 | [e2e-projects-input](../../scripts/e2e-projects-input.mjs) · 任务抽屉保存与焦点返回，三种视口 | 浅深色、双密度、错误重试组合 |
 | Q67 | 集中版 | [projectShortcuts](../../modules/projects/web/tests/projectShortcuts.test.mjs) · 输入法和浏览器保留键不触发命令 | 自定义键位与危险动作联验 |
@@ -87,7 +87,7 @@
 | Q72 | 兼容版 | [project-legacy](../../scripts/lib/project-legacy.mjs) · 交错写入后三端人工决议收敛，空轮零上传 | 物理设备乱序和删改并发 |
 | Q73 | 修复版 | [project-recovery](../../scripts/lib/project-recovery.mjs) · 时间点、本机、任务、项目及整机选项恢复 | 真实旧库和真实对象存储的故障演练 |
 | Q74 | 修复版 | [test-projects-isolation](../../scripts/test-projects-isolation.mjs) · 独立装配和移除模块后的消费方检查 | 最终发行版重跑边界、宿主与全仓检查 |
-| Q75 | 集中版 | [预设、自定义覆盖和快照恢复](../../modules/projects/display_options_test.go)，[可见性与授权分离](../../modules/projects/web/tests/projectDisplay.test.mjs) | 裁剪发行版旧导航与隐藏后访问授权 |
+| Q75 | 集中版 | [预设及快照恢复](../../modules/projects/display_options_test.go)，[可见性与授权分离](../../modules/projects/web/tests/projectDisplay.test.mjs)，[隐藏后定位及缺席时旧书签降级](./projects-v2-implementation.md#项目详情与运维扩展缺席) | 实际撤权后的访问拒绝及完整裁剪版 |
 | Q76 | 方案 | [projects-v2-implementation](./projects-v2-implementation.md) · 十个阶段均有退出条件和回退说明 | 各阶段是否退出见实施清单 |
 | Q77 | 方案 | [projects-v2-overview](./projects-v2-overview.md) · 决策编号、专题索引与术语入口 | 随文档变更持续核对链接 |
 
@@ -2649,3 +2649,13 @@ git diff --check
 记录和恢复位置时统一扣除祖先入场动画尚未消退的纵向平移，保留虚拟列表的静态定位。浏览器中分别检查正向、反向、无动画、动画中记录、横向平移和静态变换，六组最终偏移均为 0。再通过浏览器临时替换集中版的定位函数和调用点，禁用缓存并绕过服务工作线程，确认重载后仍使用新函数。目录返回偏移为 0，页面错误为零。[任务抽屉](../../scripts/e2e-projects-input.mjs)在 360、768 像素宽触控模拟及 1366 像素宽键盘操作下均能恢复焦点。
 
 原始结果位于本机 `.omx/audits/projects-v2/68065c9b/` 的 `return-before.json`、`return-functions.json`、`return-local-override.json` 与 `input-local-override.json`。后两项沿用旧程序摘要，仅作局部修复验证。Phase 收尾仍需在新构建上直接复测。焦点、动画坐标和临时报告仅供本机使用，按第 3 类排除同步和备份。样本通过现有项目接口写入临时库，未变更同步数据结构。
+
+### Phase 9 · Q1、Q7、Q8、Q11、Q40、Q64、Q75 项目能力切换
+
+2026-12-30，复用集中版 `7777f18c`（摘要 `9bf310b8`）、Chromium 149 和临时工作台，按[项目详情与运维扩展缺席](./projects-v2-implementation.md#项目详情与运维扩展缺席)联验。完整前端通过 35 项，临时移除运维前端通过 36 项，浏览器错误均为零。后者由浏览器调试协议在宿主组合根中排除 `deploy` 与 `local` 注册，禁用缓存、绕过服务工作线程，并核对每次冷启动实际加载的注册组合。两次使用相同程序，部署和本机服务后端仍在。
+
+- 风险延后一小时后重载，稍后提醒保留，今日任务仍可见。立即恢复后，从风险和今日卡片分别打开逾期任务和今日任务。未绑定的远端项目缺少代码区，访问改动页时提示需要工作树。通过接口绑定匹配的本机目录后八区齐全，重复占用返回 409，原项目版本和路径未改变。
+- 完整及轻量预设、标准预设下的隐藏和显式显示均按配置生效。轻量下旧计划可按标识打开并提示入口已隐藏。扩展缺席时，显式显示部署也无法打开部署页。本机服务页同样降级。另跑[旧地址演练](../../scripts/e2e-projects-navigation.mjs)，15 项通过，9 个旧书签未发起任何项目详情读取。
+- 另在同一个临时库打开同一版本计划，先启用两项注册，再移除，最后恢复。三次均核对完整提交、版本说明及本机回执，仓库始终没有标签。复用[交付脚本](../../scripts/lib/project-delivery.mjs)的建仓和计划准备步骤后，以旧版 `87605a58` 和修复版 `e417a64b` 的程序摘要复测原交付流程，本地标签校验、两端恢复及双方空轮零上传通过。
+
+报告在本机 `.omx/audits/projects-v2/ab8a274d/` 下的 `capabilities.json`、`capabilities-omitted.json`、`navigation-omitted.json`、`release-transition.json` 和 `delivery.json`。项目、任务、显示配置与版本计划沿用原公开接口和同步归属。临时路径、提醒延后状态、浏览器会话与报告属于本机数据，按第 3 类排除同步及备份。未新增持久化字段。尚需在前后端一同裁剪的发行版和实际撤权场景复测。
