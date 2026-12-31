@@ -20,10 +20,13 @@ func cachePathFor(dbPath string) string {
 
 func openCacheDB(cachePath string) (*sql.DB, error) {
 	var dsn string
-	if cachePath == ":memory:" {
-		dsn = "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
+	if isMemorySQLitePath(cachePath) {
+		dsn = "file::memory:?_pragma=busy_timeout(15000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
 	} else {
-		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)", cachePath)
+		// Do not set journal_mode(WAL) in the DSN: auto_vacuum=INCREMENTAL must run before the first
+		// header write on a fresh cache.db, and WAL is persisted once below so new pool connections
+		// do not contend on PRAGMA journal_mode(WAL) while scaling up.
+		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(15000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)&_txlock=immediate", cachePath)
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -47,8 +50,11 @@ func openCacheDB(cachePath string) (*sql.DB, error) {
 			}
 		}
 	}
-	if cachePath != ":memory:" {
-		_, _ = db.Exec(`PRAGMA journal_mode = WAL`)
+	if !isMemorySQLitePath(cachePath) {
+		if _, err := db.Exec(`PRAGMA journal_mode = WAL`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("enable cache wal mode: %w", err)
+		}
 	}
 
 	const rssDigestSchema = `
@@ -320,7 +326,8 @@ CREATE INDEX IF NOT EXISTS idx_copilot_messages_session ON copilot_messages(sess
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate cache db: %w", err)
 	}
-	if cachePath != ":memory:" {
+	if !isMemorySQLitePath(cachePath) {
+		configureSQLiteWALPool(db)
 		_ = os.Chmod(cachePath, 0o600)
 	}
 	return db, nil

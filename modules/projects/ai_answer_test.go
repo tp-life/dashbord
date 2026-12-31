@@ -211,8 +211,9 @@ func TestAssistantTaskContextVersion(t *testing.T) {
 // deliveryFixture 在两段合法的任务数据之间执行身份或项目变更，模拟忽略取消信号的提供方。
 type deliveryFixture struct {
 	captureAI
-	between func()
-	stopped bool
+	between    func()
+	afterDelta func()
+	stopped    bool
 }
 
 // Stream 接收 ctx（context.Context，本次请求）、req（ai.Request，已确认内容）和 delta（字符串增量回调）。
@@ -224,6 +225,9 @@ func (f *deliveryFixture) Stream(ctx context.Context, req ai.Request, delta func
 	f.between()
 	f.stopped = ctx.Err() != nil
 	delta(`迟到内容"}]`)
+	if f.afterDelta != nil {
+		f.afterDelta()
+	}
 	return ai.Result{Model: f.model}, nil
 }
 
@@ -285,6 +289,24 @@ func TestProjectAIDelivery(t *testing.T) {
 		}
 	}
 	checkStream(switchOwner)
+	// 无参回调在第二段文本送达后立即切回原身份，无返回值和错误。只比较生成前后身份无法发现中断。
+	client.afterDelta = func() { owner = "first" }
+	for _, action := range []string{"decompose-plan", "ask", "report-polish"} {
+		body := map[string]any{"prompt": "拆分需求", "milestone_id": ms.ID}
+		switch action {
+		case "ask":
+			body = map[string]any{"question": "项目名称是什么？", "project": true}
+		case "report-polish":
+			body = map[string]any{"field": "next", "text": "核实计划"}
+		}
+		code, response := send(action, body, switchOwner)
+		history := st.aiRuns.history(p.ID, "first", "")
+		if code != http.StatusConflict || strings.Contains(response, "前段") || strings.Contains(response, "迟到内容") ||
+			len(history) == 0 || history[0].Action != action || history[0].Success {
+			t.Fatal("恢复身份后仍交付了中断的回答或登记成功", action, code)
+		}
+	}
+	client.afterDelta = nil
 	// changeTarget 无参数和返回值。仅修改里程碑说明，确保标题相同时也检查版本，写入失败立即终止测试。
 	changeTarget := func() {
 		ms.Description = "范围变更"

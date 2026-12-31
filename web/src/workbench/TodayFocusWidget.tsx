@@ -6,36 +6,45 @@ import { planApi } from '@workbench-modules/projects/api'
 import { plannerApi, todoApi, type DailyPlan, type DailyPlanItem } from '@workbench-modules/schedule/api'
 import { openPlanItem, planItemHasTarget, resolveItemTargets } from '@workbench-modules/schedule/planItemLink'
 import { PlanTargetChips } from '@workbench-modules/schedule/PlanTargetChips'
+import { invalidateWidgetCache, isWidgetCacheFresh, readWidgetCache, writeWidgetCache } from './widgetCache'
 
 const WhatNowModal = lazy(() => import('@workbench-modules/schedule/WhatNowModal').then((m) => ({ default: m.WhatNowModal })))
 
 /** Home workbench card: today's goal-driven focus list + instant "What Now?" launcher. */
 export function TodayFocusWidget({ active }: { active: boolean }) {
   const { notify } = useShellChrome()
-  const [plan, setPlan] = useState<DailyPlan | null | undefined>(undefined)
+  const [plan, setPlan] = useState<DailyPlan | null | undefined>(() => readWidgetCache<DailyPlan | null>('today-focus'))
   const [generating, setGenerating] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [whatNowOpen, setWhatNowOpen] = useState(false)
 
-  const load = useCallback(() => {
+  const load = useCallback((force = false) => {
+    if (!force && isWidgetCacheFresh('today-focus', 3_000)) return
     plannerApi.getPlan('today').then(
-      (r) => setPlan(r.plan),
-      () => setPlan(null),
+      (r) => {
+        writeWidgetCache('today-focus', r.plan)
+        setPlan(r.plan)
+      },
+      () => setPlan((p) => (p === undefined ? null : p)),
     )
   }, [])
 
   useEffect(() => {
-    if (active) load()
+    if (active) load(false)
   }, [active, load])
 
   useLiveEvent((m) => {
-    if (m.type === 'schedule.changed' || m.type === 'todos.changed' || m.type === 'practice.changed') load()
+    if (m.type === 'schedule.changed' || m.type === 'todos.changed' || m.type === 'practice.changed' || m.type === 'reset') {
+      invalidateWidgetCache('today-focus')
+      if (active) load(true)
+    }
   })
 
   const generate = async () => {
     setGenerating(true)
     try {
       const p = await plannerApi.generate({})
+      writeWidgetCache('today-focus', p)
       setPlan(p)
       notify(p.model === 'rule-fallback' ? '已用本地规则生成今日聚焦清单' : '已为您生成今日聚焦计划')
     } catch (e: any) {
@@ -50,6 +59,7 @@ export function TodayFocusWidget({ active }: { active: boolean }) {
     setBusyId(item.id)
     try {
       const p = await plannerApi.adopt(plan.plan_date, { item_ids: [item.id] })
+      writeWidgetCache('today-focus', p)
       setPlan(p)
       notify(`已采纳「${item.title}」`)
     } catch (e: any) {
@@ -71,7 +81,7 @@ export function TodayFocusWidget({ active }: { active: boolean }) {
           await planApi.moveTasks(tk.project_id, item.done ? 'todo' : 'done', [tk.id])
         }
       }
-      load()
+      load(true)
     } catch (e: any) {
       notify(e.message || '更新失败', true)
     } finally {
@@ -216,7 +226,7 @@ export function TodayFocusWidget({ active }: { active: boolean }) {
       </Widget>
       {whatNowOpen && (
         <Suspense fallback={null}>
-          <WhatNowModal onClose={() => setWhatNowOpen(false)} onTodoAdded={load} />
+          <WhatNowModal onClose={() => setWhatNowOpen(false)} onTodoAdded={() => load(true)} />
         </Suspense>
       )}
     </>

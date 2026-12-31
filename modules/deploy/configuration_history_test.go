@@ -19,9 +19,10 @@ import (
 // configurationSource 为单线程测试提供可替换的内存历史及草稿，计数仅记录进入最终写操作的调用。
 type configurationSource struct {
 	controlSource
-	project records.Project
-	history records.ReleaseConfiguration
-	writes  int
+	project    records.Project
+	history    records.ReleaseConfiguration
+	writes     int
+	duringRead func()
 }
 
 // GetProject 接收项目标识（string），返回当前默认配置的副本，固定项目夹具不产生查询错误。
@@ -37,6 +38,10 @@ func (s *configurationSource) ConfigurationVersions(string, int, int) ([]records
 
 // ReadConfiguration 接收实例和版本标识（string），返回当前历史内容，无错误。允许在预览后模拟替换同一回执。
 func (s *configurationSource) ReadConfiguration(string, string) (records.ReleaseConfiguration, error) {
+	if run := s.duringRead; run != nil {
+		s.duringRead = nil
+		run()
+	}
 	return s.history, nil
 }
 
@@ -123,6 +128,13 @@ func TestConfigurationCopyReview(t *testing.T) {
 	if server.copies.issue(controlPermit{id: s.dep.ID, action: s.history.ReleaseID, expires: now.Add(time.Minute)}, stopped, now) != "" {
 		t.Fatal("停用期间发起的查询在重新启动后取得了许可")
 	}
+	key = preview()
+	// 无参、无返回值或错误。读取历史时模拟停用并重新启用，已领取的确认也不得写入。
+	s.duringRead = func() {
+		server.Stop()
+		server.Start()
+	}
+	submit(key, 409)
 	if s.writes != 0 {
 		t.Fatal("未核实许可时已覆盖草稿")
 	}

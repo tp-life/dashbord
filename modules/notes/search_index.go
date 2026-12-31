@@ -2,16 +2,16 @@
 package notes
 
 import (
-	"context"
-	"database/sql"
-	"encoding/json"
-	"errors"
-	"net/http"
-	"strings"
-	"unicode/utf8"
+"context"
+"database/sql"
+"encoding/json"
+"errors"
+"net/http"
+"strings"
+"unicode/utf8"
 
-	"github.com/tp-life/workbench/httpx"
-	wbmodule "github.com/tp-life/workbench/module"
+"github.com/tp-life/workbench/httpx"
+wbmodule "github.com/tp-life/workbench/module"
 )
 
 // searchMigration 返回目录索引、失效日志与缓存迁移。无参数，无错误返回。

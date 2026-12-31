@@ -212,10 +212,13 @@ func (h *hostServices) buildServer(mods *moduleBundle) *apphost.Server {
 	}
 	weeklyMod.FeatureEnabled = work.BlockEnabled
 	work.AssembleHome(homeSystemBlocks(), mods.warnings, mods.books, weeklyMod, trendingMod)
-	h.featReg.OnChange = func(_ string, _ bool) { work.Invalidate() }
+	h.featReg.OnChange = func(_ string, _ bool) {
+		work.Invalidate()
+		weeklyMod.InvalidateSectionsCache()
+	}
 	work.DynamicBlocks = func() []string { return append(h.pluginsMod.VisibleWidgets(), h.extConns.VisibleWidgets()...) }
 	work.DynamicPages = func() []string { return append(h.pluginsMod.VisiblePages(), h.extConns.VisiblePages()...) }
-	h.hub.OnChange = work.Invalidate
+	h.hub.OnChange = work.MarkStale
 	// 输入总线事件 ev，安装、停用或卸载后立即丢弃旧首页摘要。无返回值，不改写布局或同步数据。
 	h.bus.Tap(func(ev events.Event) {
 		if ev.Type == events.TypeConnectorsChanged {

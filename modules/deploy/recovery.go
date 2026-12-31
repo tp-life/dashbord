@@ -3,7 +3,6 @@ package deploy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -62,7 +61,18 @@ func (b *recoveryBook) reset(interval time.Duration) {
 // interrupt 接收 id（可为空的实例标识）和 unit（操作目标），返回操作结束时的释放函数，无错误。
 // 先同步撤权再等待已发出的自动命令收尾。等待期间拒绝同单元的预览，停服失败也绝不恢复旧许可。
 func (b *recoveryBook) interrupt(id string, unit recoveryUnit) func() {
+	return b.interruptIf(id, unit, nil)
+}
+
+// interruptIf 接收 id（string，实例）、unit（recoveryUnit，目标单元）与 valid（可选的无参内存许可检查函数）。
+// 返回用于结束占用的函数，旧许可返回 nil。核对与撤销同处名册锁内，避免停用前的请求误撤重启后新签的许可。
+// 回调只允许检查内存状态，不能等待网络、数据库或恢复任务。控制名册释放锁后才会进入恢复名册。
+func (b *recoveryBook) interruptIf(id string, unit recoveryUnit, valid func() bool) func() {
 	b.mu.Lock()
+	if valid != nil && !valid() {
+		b.mu.Unlock()
+		return nil
+	}
 	b.epoch++
 	if b.controls == nil {
 		b.controls = make(map[recoveryUnit]int)
@@ -283,6 +293,19 @@ func (s *Server) recoveryPreview(ctx context.Context, id string, in *recoveryReq
 	return v, nil
 }
 
+// discardTicket 接收 id、ticket（string，实例及请求带回的一次性确认号），无返回值和错误。
+// 只清除对应的未领取预览。迟到的无效提交既不能重放，也不能影响同实例后续签发的许可。
+func (b *recoveryBook) discardTicket(id, ticket string) {
+	if ticket == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e := b.entries[id]; e != nil && e.ticket == ticket {
+		e.ticket = ""
+	}
+}
+
 // handleRecovery 接收 w（HTTP 响应）和 r（查看、授权、维护或撤权请求），无返回值。冲突保留关闭状态，不自动重发。
 // 撤权不依赖项目、主机仍可解析，防止离线后用户失去处置入口。
 func (s *Server) handleRecovery(w http.ResponseWriter, r *http.Request) {
@@ -297,11 +320,13 @@ func (s *Server) handleRecovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in recoveryRequest
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) != nil {
+	b := &s.recovery
+	if !decodeDeliveryInput(http.MaxBytesReader(w, r.Body, 4096), &in, false) {
+		b.discardTicket(id, in.Ticket)
 		writeErr(w, 400, errors.New("无效的恢复请求"))
 		return
 	}
-	b := &s.recovery
+	defer b.discardTicket(id, in.Ticket)
 	switch in.Action {
 	case "disable":
 		release := b.interrupt(id, recoveryUnit{})

@@ -163,8 +163,9 @@ func (s *Store) reportRiskDetails(ctx context.Context, project string, q reportR
 // 非法参数、证据漂移与暂时不可用分别返回 400、409 和 503。三秒到期后由用户决定重试，不在后台重放。
 func (m *Module) handleReportRisks(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	access := m.platformWindow(r)
 	var q reportRiskSelection
-	if !decode(w, r, &q) {
+	if !decodeProjectRequest(w, r, &q) {
 		return
 	}
 	if !q.valid() {
@@ -173,13 +174,26 @@ func (m *Module) handleReportRisks(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	page, err := m.st.reportRiskDetails(ctx, chi.URLParam(r, "id"), q)
-	if errors.Is(err, errRiskChanged) {
+	if !access.current(m, r) {
+		writeErr(w, 409, errors.New("请重新核对报告访问身份"))
+		return
+	}
+	// 仓储按可见数据重建原始版本，外层才知道当前身份。只在签名核对通过后返回本页，避免跨窗口复用旧游标。
+	id := chi.URLParam(r, "id")
+	expected := q.Revision
+	q.Revision = ""
+	page, err := m.st.reportRiskDetails(ctx, id, q)
+	if errors.Is(err, errRiskChanged) || !access.current(m, r) || ctx.Err() != nil {
 		writeErr(w, 409, errors.New("期间或风险记录已变化，请重新生成报告"))
 		return
 	}
 	if err != nil {
 		writeErr(w, 503, errors.New("暂时无法读取风险变化"))
+		return
+	}
+	page.Revision = access.reportVersion(id, "risk", page.Revision)
+	if page.Revision != expected {
+		writeErr(w, 409, errors.New("报告来源或窗口已变化，请重新生成报告"))
 		return
 	}
 	writeJSON(w, 200, page)

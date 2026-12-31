@@ -2,6 +2,9 @@
 package projects
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +12,13 @@ import (
 
 	"dashbord/modules/projects/domain/repository"
 )
+
+// localCITestContext 接收 t（*testing.T），返回带本机请求身份的测试上下文，无错误。
+// 直接调用取证函数时也要带上原身份，避免因缺少请求被提前拒绝而掩盖分支漂移和回执重放。
+func localCITestContext(t *testing.T) context.Context {
+	t.Helper()
+	return context.WithValue(t.Context(), localCIReaderKey{}, httptest.NewRequest("POST", "/", nil))
+}
 
 // ciFixture 接收 t（测试上下文），返回项目、共享运行记录的模块、工作树和真实脚本标识。独占测试库，保存失败立即终止。
 func ciFixture(t *testing.T) (*Project, *Module, string, string) {
@@ -99,6 +109,41 @@ func TestLocalCILaunchOnce(t *testing.T) {
 	}
 }
 
+// TestLocalCIWindow 接收 t（*testing.T），无返回值。临时仓库和脚本保持不变，只有工作台用户和启用周期变化。
+// 跨用户启动、借用成功记录、误耗他人回执或停用后继续放行均会导致失败。
+func TestLocalCIWindow(t *testing.T) {
+	p, m, _, id := ciFixture(t)
+	owner := "first"
+	// 接收当前请求（*http.Request），返回模拟的用户标识，无错误。测试串行切换，不与后台任务共享可变状态。
+	m.DraftOwner = func(*http.Request) string { return owner }
+	in := localCIRequest{Purpose: "manual", Script: id}
+	var view localCIView
+	if repoBatchRequest(t, m, p.ID, "ci/check/preview", in, &view) != 200 || view.Token == "" {
+		t.Fatal("未取得原用户的启动批准")
+	}
+	in.Token = view.Token
+	owner = "second"
+	if repoBatchRequest(t, m, p.ID, "ci/check/launch", in, nil) != 409 {
+		t.Fatal("切换用户后仍可启动")
+	}
+	owner = "first"
+	in.Token = ""
+	in.Run = runFixtureCI(t, m, p, in)
+	owner = "second"
+	if repoBatchRequest(t, m, p.ID, "ci/check/result", in, nil) != 409 {
+		t.Fatal("向另一用户交付检查证据")
+	}
+	owner = "first"
+	if repoBatchRequest(t, m, p.ID, "ci/check/result", in, nil) != 200 {
+		t.Fatal("查询他人检查误耗原回执")
+	}
+	m.setExecutionEnabled(false)
+	m.setExecutionEnabled(true)
+	if repoBatchRequest(t, m, p.ID, "ci/check/result", in, nil) != 409 {
+		t.Fatal("恢复后沿用停用前的检查")
+	}
+}
+
 // TestLocalCIInputDrift 接收 t（临时仓库），无返回值。同路径同长度未跟踪内容改变、用途混用或运行历史重放被放行时失败。
 func TestLocalCIInputDrift(t *testing.T) {
 	p, m, dir, id := ciFixture(t)
@@ -137,7 +182,7 @@ func TestLocalCIInputDrift(t *testing.T) {
 	if repoBatchRequest(t, m, p.ID, "scripts/run", map[string]string{"replay": in.Run}, nil) != 409 {
 		t.Fatal("控制台重放复用了检查")
 	}
-	if _, err := m.verifyLocalCI(t.Context(), p, in.Run, "commit", "token", true); err == nil {
+	if _, err := m.verifyLocalCI(localCITestContext(t), p, in.Run, "commit", "token", true); err == nil {
 		t.Fatal("手动检查批准了提交")
 	}
 	if err := os.WriteFile(file, []byte("new"), 0600); err != nil {
@@ -240,11 +285,11 @@ func TestLocalCIPush(t *testing.T) {
 	head := fixtureGit(t, dir, "rev-parse", "HEAD")
 	run := runFixtureCI(t, m, p, localCIRequest{Purpose: "push", Script: id})
 	fixtureGit(t, dir, "config", "branch.main.merge", "refs/heads/other")
-	if _, err := m.verifyLocalCI(t.Context(), p, run, "push", "", false); err == nil {
+	if _, err := m.verifyLocalCI(localCITestContext(t), p, run, "push", "", false); err == nil {
 		t.Fatal("更换上游后检查仍有效")
 	}
 	fixtureGit(t, dir, "config", "branch.main.merge", "refs/heads/main")
-	if _, err := m.verifyLocalCI(t.Context(), p, run, "push", "", false); err == nil {
+	if _, err := m.verifyLocalCI(localCITestContext(t), p, run, "push", "", false); err == nil {
 		t.Fatal("还原上游后复用了失效的检查结果")
 	}
 	run = runFixtureCI(t, m, p, localCIRequest{Purpose: "push", Script: id})
@@ -261,7 +306,7 @@ func TestLocalCIPush(t *testing.T) {
 		t.Fatal("远端已变化却仍推送")
 	}
 	fixtureGit(t, remote, "update-ref", "refs/heads/main", old, other)
-	if _, err := m.verifyLocalCI(t.Context(), p, run, "push", "", false); err == nil {
+	if _, err := m.verifyLocalCI(localCITestContext(t), p, run, "push", "", false); err == nil {
 		t.Fatal("远端移回原提交后旧回执仍有效")
 	}
 	// 在仓库外创建独立的测试钩子。第一次拒绝写入，显式放行后只接受重新检查得到的新回执。
@@ -279,7 +324,7 @@ func TestLocalCIPush(t *testing.T) {
 	if err := os.WriteFile(hook+".allow", nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.verifyLocalCI(t.Context(), p, run, "push", "", false); err == nil {
+	if _, err := m.verifyLocalCI(localCITestContext(t), p, run, "push", "", false); err == nil {
 		t.Fatal("钩子拒绝推送后仍可重放旧回执")
 	}
 	run = runFixtureCI(t, m, p, localCIRequest{Purpose: "push", Script: id})

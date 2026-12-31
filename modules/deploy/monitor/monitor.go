@@ -406,6 +406,14 @@ func controlTarget(ctx context.Context, st records.Records, ctrl LocalProcessCon
 			return nil, "", delivery.ErrTargetChanged
 		}
 	}
+	// checkResult 无参数，返回采样后的实例或未能核实结果的错误。发出命令后撤权不能再借旧连接
+	// 探活，也不能返回“尚未执行”的目标变更错误。目标占用仍由上方的延迟清理释放。
+	checkResult := func() (*deploymodel.Deployment, error) {
+		if ctx.Err() != nil || valid != nil && !valid() {
+			return nil, errors.New("控制命令已发出，权限或目标变化，请重新巡检")
+		}
+		return CheckDeploymentWithController(ctx, st, client, ctrl, dep)
+	}
 	depDir := dep.EffectiveRemoteDir()
 	var out string
 	switch dep.ProcessMode {
@@ -416,7 +424,7 @@ func controlTarget(ctx context.Context, st records.Records, ctrl LocalProcessCon
 		if err := ctrl.ControlProcess(ctx, dep, action); err != nil {
 			return nil, "", err
 		}
-		updated, err := CheckDeploymentWithController(ctx, st, client, ctrl, dep)
+		updated, err := checkResult()
 		return updated, "", err
 	case "systemd":
 		out, err = svcmgr.Control(client, dep, action)
@@ -487,9 +495,14 @@ func controlTarget(ctx context.Context, st records.Records, ctrl LocalProcessCon
 		}
 	}
 
-	time.Sleep(600 * time.Millisecond)
-	updated, _ := CheckDeploymentWithController(ctx, st, client, ctrl, dep)
-	return updated, out, nil
+	// 给服务留出原有的状态传播时间，取消只终止等待，不重复发送控制命令。
+	select {
+	case <-ctx.Done():
+		return nil, out, ctx.Err()
+	case <-time.After(600 * time.Millisecond):
+	}
+	updated, err := checkResult()
+	return updated, out, err
 }
 
 // InspectSummary 的采样时刻只用于本轮内部核对，不向客户端提供能够触发恢复的凭据。

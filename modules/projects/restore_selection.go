@@ -166,11 +166,19 @@ func keepLocalHistory(row, old syncer.ChangeRecord) (syncer.ChangeRecord, error)
 	if json.Unmarshal(row.Payload, &next) != nil || json.Unmarshal(old.Payload, &current) != nil || next == nil || current == nil {
 		return row, errors.New("无法核对局部恢复记录的历史")
 	}
+	// 历史客户端可能改变字段名大小写。结构解码按大小写折叠匹配，而映射删除仅按原键匹配。
+	// 先移除来源中所有等价拼写，再按标准字段名写回本机历史，避免局部恢复暗中改变回收状态。
 	for _, field := range []string{"recycle", "lifecycle", "created_at"} {
-		if value, exists := current[field]; exists {
-			next[field] = value
-		} else {
-			delete(next, field)
+		for key := range next {
+			if strings.EqualFold(key, field) {
+				delete(next, key)
+			}
+		}
+		for key, value := range current {
+			if strings.EqualFold(key, field) {
+				next[field] = value
+				break
+			}
 		}
 	}
 	return encodeProjectRecord(row.EntityType, row.EntityID, next)

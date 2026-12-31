@@ -64,18 +64,18 @@ func (a *ProjectsAdapter) compensateProjects(ctx context.Context, s *restoreSess
 		return errRestorePending
 	}
 	byKind := map[string][]syncer.ChangeRecord{}
-	seen := map[recovery.Key]bool{}
+	seen := make(snapshotIndex, len(s.owned))
 	for _, row := range rows {
 		if row.EntityType == "deployment" || row.EntityType == "deploy_environment" {
 			continue
 		}
 		k := recovery.Key{Kind: row.EntityType, ID: row.EntityID}
-		hash, err := syncer.CanonicalHash(row.Payload)
-		if err != nil || row.Deleted || seen[k] || hash != row.Hash || hash != s.owned[k] {
+		// 与保护时相同，必须在事务外复查原始字段和摘要。重复键经规范化后可能产生同一摘要，
+		// 不能以此替代原件检查。外部所有者的记录不参与本机补偿，也不能补足缺失的项目行。
+		if ctx.Err() != nil || row.Deleted || row.EntityType == "git_account" || seen.check(row, false) != nil || row.Hash != s.owned[k] {
 			return errRestorePending
 		}
-		seen[k] = true
-		if hash != s.committed[k] {
+		if row.Hash != s.committed[k] {
 			byKind[row.EntityType] = append(byKind[row.EntityType], row)
 		}
 	}

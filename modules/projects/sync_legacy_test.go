@@ -259,3 +259,49 @@ func TestFutureLedgerWithoutRow(t *testing.T) {
 		t.Fatal("降级客户端重写了原账本", err)
 	}
 }
+
+// TestPortableFieldIdentity 接收 t（*testing.T，隔离项目库），无返回值。
+// 结构字段重名、映射重复身份或无效字符不能借同步、冲突确认或恢复写入。不同大小写的用户标识必须分别保留。
+func TestPortableFieldIdentity(t *testing.T) {
+	wb, st := openTestProjectsStore(t)
+	a := NewProjectsAdapter(st)
+	ctx := t.Context()
+	for _, raw := range []string{
+		`{"name":"fixture-private","Name":"第二份"}`,
+		`{"name":"项目","scripts":[{"name":"构建","command":"fixture-private","co\u006dmand":"make"}]}`,
+		`{"name":"项目","knowledge":{"fixture-private":1,"fixture-private":2}}`,
+		"{\"name\":\"fixture-private\xff\"}",
+	} {
+		row := syncer.ChangeRecord{EntityType: "project", EntityID: "p", Payload: json.RawMessage(raw)}
+		// 摘要规范化可能已经折叠重复键。即使收到对应摘要，也必须核对原文再作合入判断。
+		hash, err := syncer.CanonicalHash(row.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.Hash = hash
+		_, merge := a.ApplyRemote(ctx, row, nil, syncer.ApplyOpts{})
+		resolve := a.ApplyConflictPayload(ctx, row.EntityType, row.EntityID, row.Payload, false, syncer.ApplyOpts{})
+		_, preview := a.restoreItems(ctx, []syncer.ChangeRecord{row})
+		_, write := a.RestoreSnapshot(ctx, []syncer.ChangeRecord{row}, syncer.ApplyOpts{})
+		for _, failure := range []error{merge, resolve, preview, write} {
+			if failure == nil || bytes.Contains([]byte(failure.Error()), []byte("fixture-private")) {
+				t.Fatal("歧义字段被接受或错误泄露原文", failure)
+			}
+		}
+	}
+	if n, err := wb.PendingOutboxCount(SyncModProjects); err != nil || n != 0 {
+		t.Fatal("无效冲突决议登记了出站", n, err)
+	}
+	row := syncer.ChangeRecord{EntityType: "project", EntityID: "p", Payload: json.RawMessage(`{"name":"项目","knowledge":{"Doc":1,"doc":3}}`)}
+	if _, err := a.RestoreSnapshot(ctx, []syncer.ChangeRecord{row}, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetProjectForSync("p")
+	if err != nil || got == nil || got.Knowledge["Doc"] != 1 || got.Knowledge["doc"] != 3 {
+		t.Fatal("大小写不同的资料标识未能独立恢复", err)
+	}
+	if checkPortableFields("run_profile", json.RawMessage(`{"definition":{"refs":{"PATH":"A","Path":"B"}}}`)) != nil ||
+		checkPortableFields("task", json.RawMessage(`{"checklist":{"id":{"title":"a","Title":"b"}}}`)) == nil {
+		t.Fatal("映射键和内部结构字段使用了错误的比较规则")
+	}
+}

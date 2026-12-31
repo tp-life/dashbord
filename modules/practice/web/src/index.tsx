@@ -1,7 +1,7 @@
 // 学习模块的工作台入口。页面和首页块分别注册，允许宿主独立控制显隐。
 import { PracticeGoalsWidget, PracticeDailyWidget, PracticeKnowledgeWidget, PracticeHeatmapWidget, PracticeReportsWidget } from './PracticeHomeWidgets'
 export { PracticeGoalsWidget, PracticeDailyWidget, PracticeKnowledgeWidget, PracticeHeatmapWidget, PracticeReportsWidget }
-import { PracticeAdviceWidget } from './Advice'
+import { PracticeAdviceWidget } from './PracticeAdviceWidget'
 export { PracticeAdviceWidget }
 import { PracticeQuickReviewWidget } from './PracticeQuickReviewWidget'
 export { PracticeQuickReviewWidget }

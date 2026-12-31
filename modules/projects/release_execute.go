@@ -16,10 +16,35 @@ import (
 // releaseRequest 携带用户选择的完整提交和本机预览。项目归属只能来自当前路由。
 type releaseRequest struct {
 	release.Plan
+	access releaseAccess
 	// 请求号只关联一次浏览器操作，不作为执行权限或便携计划标识，旧端省略时仍可发起请求。
 	RequestID string `json:"request_id,omitempty"`
 	Source    string `json:"source_key"`
 	Head      string `json:"head_sha"`
+}
+
+// releaseAccess 只随本次调用传递。原请求用于重新解析身份，不进入发布计划、事件、平台负载或回执。
+type releaseAccess struct {
+	window      platformWindow
+	request     *http.Request
+	previewOnly bool
+}
+
+// current 接收 m（*Module，项目模块），返回当前窗口能否继续，不产生错误。
+// 只读范围选择沿用原读取权限。保存计划、核对平台和实际执行都需要本机命令权限。
+func (a releaseAccess) current(m *Module) bool {
+	return a.request != nil && (a.previewOnly || m.scriptAccessAllowed()) && a.window.current(m, a.request)
+}
+
+// guard 接收 ctx（context.Context，发布期限）、m（*Module）、p（*Project，项目快照）和 create（bool，允许创建平台版本）。
+// 返回带连接前检查的上下文，无错误。核对入口只允许读取，分页查草稿及写后回读也必须按原身份重新核实。
+func (a releaseAccess) guard(ctx context.Context, m *Module, p *Project, create bool) context.Context {
+	// 发布沿用已确认操作的总时限。核对入口和没有明确期限的请求都不授予创建权限。
+	var expires time.Time
+	if create {
+		expires, _ = ctx.Deadline()
+	}
+	return a.window.guard(ctx, m, a.request, p, expires, m.scriptAccessAllowed)
 }
 
 // releaseResult 区分已核实步骤与总结果。执行中途停止时保留已完成部分，避免客户端把部分成功视为发布完成。
@@ -49,7 +74,8 @@ func (m *Module) verifyReleaseTarget(ctx context.Context, dir string, project *P
 	}
 	rr := m.resolveProjectRemote(ctx, p)
 	dest := releaseTarget(ctx, dir, p, info, rr)
-	if p.Archived || p.LocalDir != project.LocalDir || dest.source == "" || dest.source != in.Source || dest.target != in.Target ||
+	if !in.access.current(m) || p.Archived || p.LocalDir != project.LocalDir || dest.source == "" ||
+		in.access.window.releaseSource(p.ID, dest.source) != in.Source || dest.target != in.Target ||
 		(in.Head != "" && dest.head != in.Head) {
 		return nil, rr, errors.New("发布目标、账号、当前分支或 HEAD 已变化，请刷新后重新确认")
 	}
@@ -107,6 +133,10 @@ func (m *Module) prepareReleaseIntent(ctx context.Context, dir string, project *
 			return nil, ResolvedRemote{}, releaseReceipt{}, errors.New("同一目标的版本计划指向不同提交，请改用其他版本号")
 		}
 	}
+	// 检查其他计划期间可能发生切换用户或恢复快照。不要把旧窗口的说明登记到新数据集。
+	if ctx.Err() != nil || !in.access.current(m) {
+		return nil, ResolvedRemote{}, releaseReceipt{}, errPlatformDispatchDenied
+	}
 	created, err := m.st.saveReleasePlan(p)
 	if err != nil {
 		return nil, ResolvedRemote{}, releaseReceipt{}, err
@@ -130,7 +160,8 @@ func (m *Module) executeRelease(ctx context.Context, dir string, project *Projec
 	if _, _, err := m.verifyReleaseTarget(ctx, dir, project, in); err != nil {
 		return err
 	}
-	oid, reused, err := ensureLocalTag(ctx, dir, p, before.Local)
+	// 无参回调在查询标签之后、实际创建前检查授权，无异常，失效时不向 Git 发写命令。
+	oid, reused, err := ensureLocalTag(ctx, dir, p, before.Local, func() bool { return in.access.current(m) })
 	if err != nil {
 		return err
 	}
@@ -207,7 +238,7 @@ func (m *Module) executeRelease(ctx context.Context, dir string, project *Projec
 // 客户端不能指定其他项目，缺少完整预览时写入参数错误，保存与执行入口均立即停止。
 func readReleaseRequest(w http.ResponseWriter, r *http.Request, projectID string) (releaseRequest, bool) {
 	var in releaseRequest
-	if !decode(w, r, &in) {
+	if !decodeProjectRequest(w, r, &in) {
 		return in, false
 	}
 	if in.RequestID != "" {
@@ -233,6 +264,7 @@ func readReleaseRequest(w http.ResponseWriter, r *http.Request, projectID string
 // 无返回值。输入错误、并发冲突使用 HTTP 错误，执行中失败返回带步骤和错误的明确失败结果。
 func (m *Module) handleRelease(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	window := m.platformWindow(r)
 	project, dir, ok := m.project(w, r)
 	if !ok {
 		return
@@ -251,6 +283,9 @@ func (m *Module) handleRelease(w http.ResponseWriter, r *http.Request) {
 	// 浏览器断开时允许已确认的操作写回回执，整体仍受远端超时约束。没有后台重试或重启重放。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), remoteTimeout)
 	defer cancel()
+	// 断开浏览器后沿用已授权操作的期限，不能因此绕过切换身份、恢复和停用检查。
+	in.access = releaseAccess{window: window, request: r.WithContext(ctx)}
+	ctx = in.access.guard(ctx, m, project, in.Create)
 	res := releaseResult{RequestID: in.RequestID, ProjectID: project.ID, PlanID: in.Plan.ID(), Target: in.Target, SHA: in.SHA, Tag: in.Version, Steps: []string{}}
 	err := m.executeRelease(ctx, dir, project, in, &res)
 	fin := time.Now().UTC()

@@ -1,3 +1,4 @@
+// 项目工作流模板仅生成候选正文。已存在的文件须在受限工作流目录内读取，不能展示链接目标。
 package projects
 
 import (
@@ -47,7 +48,8 @@ func goMainPackage(dir, fallback string) (pkg, bin string) {
 	return ".", fallback
 }
 
-// workflowTemplates lists the templates that fit the project in dir.
+// workflowTemplates 接收 dir、name（string，本机工作树与项目名称），返回匹配的模板与可读原文。
+// 目录缺失时仍可新建，现有文件不可读时不提供覆盖依据，保存前独立核对。
 func workflowTemplates(dir, name string) []WorkflowTemplate {
 	var out []WorkflowTemplate
 	if exists(filepath.Join(dir, "go.mod")) {
@@ -81,8 +83,13 @@ func workflowTemplates(dir, name string) []WorkflowTemplate {
 		File:        workflowsDir + "/ci.yml",
 		Content:     basicTemplate,
 	})
+	root, err := openCIDirectory(dir, nil)
+	if err != nil {
+		return out
+	}
+	defer root.Close()
 	for i := range out {
-		if raw, err := readHead(filepath.Join(dir, out[i].File), 256<<10); err == nil {
+		if raw, err := readCIFile(root, filepath.Base(out[i].File)); err == nil {
 			out[i].Exists, out[i].Existing = true, string(raw)
 		}
 	}

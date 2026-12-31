@@ -838,6 +838,11 @@ CREATE INDEX projects_activity_plans ON projects_release_plans(project_id,id);`}
 		// 内核在独占迁移事务中建索引，后续归档、回收与改绑随原写事务生效。不改正文或出站，索引无需同步和备份。
 		{Version: 39, UpSQL: `CREATE INDEX projects_ci_watch ON projects_items(created_at DESC,id)
  WHERE archived=0 AND github_repo<>'' AND recycled_at IS NULL;`},
+		// v40 按分页顺序保存前置候选的检索字段。稀疏子串仍需遍历，但不必逐条取回任务正文和工作明细。
+		// 模块迁移事务独占建索引，之后改名、重编号、回收与恢复均随原事务维护，不新增出站。
+		// 索引可以从项目数据重建，排除在项目同步和备份载荷之外。
+		{Version: 40, UpSQL: `CREATE INDEX projects_prerequisite_search
+ ON projects_tasks(id,lower(title),project_id,number) WHERE recycled_at IS NULL;`},
 	}
 }
 

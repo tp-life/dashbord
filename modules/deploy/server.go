@@ -158,6 +158,7 @@ func (s *Server) Start() {
 	s.inspectMu.Lock()
 	s.inspectEnabled = true
 	s.copies.setEnabled(true)
+	s.controls.setEnabled(true)
 	if s.DeployTasks != nil {
 		s.DeployTasks.SetDeliveryEnabled(true)
 	}
@@ -174,6 +175,7 @@ func (s *Server) Stop() {
 	s.inspectMu.Lock()
 	s.inspectEnabled = false
 	s.copies.setEnabled(false)
+	s.controls.setEnabled(false)
 	if s.DeployTasks != nil {
 		s.DeployTasks.SetDeliveryEnabled(false)
 	}

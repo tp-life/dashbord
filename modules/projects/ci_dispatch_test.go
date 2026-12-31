@@ -24,6 +24,9 @@ func TestCIDispatchScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			m := NewWithStore(st)
+			owner := "first"
+			// 身份解析器接收宿主请求（*http.Request），返回当前工作台用户，无错误。平台账号保持不变。
+			m.DraftOwner = func(*http.Request) string { return owner }
 			router := chi.NewRouter()
 			m.Mount(router)
 			path := "/projects-hub/" + p.ID + "/ci/"
@@ -36,9 +39,15 @@ func TestCIDispatchScope(t *testing.T) {
 			}
 			repoID, posts := 71, 0
 			changeAccount := false
+			restart := false
 			// 接收 req（平台请求），返回模拟仓库标识或受理响应。任何其他调用、异常请求体或错误平台立即失败。
 			m.testTransport = rtFunc(func(req *http.Request) (*http.Response, error) {
 				if req.Method == "GET" && strings.HasSuffix(req.URL.Path, "/team/demo") {
+					// 仓库核对成功时模拟停用又恢复，原请求已经领取确认，清空待确认表不足以阻止派发。
+					if restart {
+						m.setExecutionEnabled(false)
+						m.setExecutionEnabled(true)
+					}
 					// 在返回仓库编号前串行轮换凭据，无需睡眠或并发写库，确定性覆盖读取期间授权改变的场景。
 					if changeAccount {
 						changed := account
@@ -90,6 +99,25 @@ func TestCIDispatchScope(t *testing.T) {
 			}
 			send("", 410)
 			send("/confirm", 400)
+			input.Approval = send("/preview", 200)
+			// 接收能力名（string），返回临时宿主的权限判断，无错误。仅撤销项目脚本权限，模块和账号不变。
+			m.hostAllows = func(capability string) bool { return capability != "projects.scripts" }
+			send("/confirm", 409)
+			m.hostAllows = nil
+			send("/confirm", 409)
+			input.Approval = ""
+			input.Approval = send("/preview", 200)
+			owner = "second"
+			send("/confirm", 409)
+			owner = "first"
+			send("/confirm", 409)
+			input.Approval = ""
+			input.Approval = send("/preview", 200)
+			restart = true
+			send("/confirm", 409)
+			input.Approval = ""
+			send("/preview", 409)
+			restart = false
 			changeAccount = true
 			send("/preview", 409)
 			changeAccount = false

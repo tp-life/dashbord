@@ -1,22 +1,42 @@
 import { useCallback, useEffect, useState } from 'react'
 import { FolderGit2 } from 'lucide-react'
+import { authLostEvent } from '@workbench/shell'
 import { useLiveEvent } from './runtime'
 import { MeterBar } from './runtime'
 import { Widget } from './runtime'
 import { codelabApi, type CodelabRepo } from './api'
 
+let codelabCache: { repos: CodelabRepo[]; at: number } | null = null
+let codelabAuthBound = false
+function ensureCodelabAuthReset() {
+  if (codelabAuthBound || typeof window === 'undefined') return
+  codelabAuthBound = true
+  window.addEventListener(authLostEvent(), () => {
+    codelabCache = null
+  })
+}
+
 export function CodelabReadingWidget({ active = true }: { active?: boolean }) {
-  const [repos, setRepos] = useState<CodelabRepo[] | null>(null)
-  const load = useCallback(() => {
+  ensureCodelabAuthReset()
+  const [repos, setRepos] = useState<CodelabRepo[] | null>(() => codelabCache?.repos ?? null)
+  const load = useCallback((force = false) => {
     if (!active) return
+    if (!force && codelabCache && Date.now() - codelabCache.at < 3_000) return
     codelabApi
       .listRepos()
-      .then((r) => setRepos(r.items || []))
-      .catch(() => setRepos([]))
+      .then((r) => {
+        const next = r.items || []
+        codelabCache = { repos: next, at: Date.now() }
+        setRepos(next)
+      })
+      .catch(() => setRepos((p) => p ?? []))
   }, [active])
-  useEffect(load, [load])
+  useEffect(() => { load(false) }, [load])
   useLiveEvent((ev) => {
-    if (ev.type === 'codelab.changed' || ev.type === 'reset') load()
+    if (ev.type === 'codelab.changed' || ev.type === 'reset') {
+      codelabCache = null
+      load(true)
+    }
   })
 
   return (

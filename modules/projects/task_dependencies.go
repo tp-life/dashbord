@@ -36,14 +36,16 @@ func readDependencyNodes(query func(string, ...any) (*sql.Rows, error), roots ma
 	if err != nil {
 		return nil, err
 	}
+	// SQLite 无法从递归结果的统计信息判断前置链长度。固定由已到达的标识驱动两次查找，
+	// 防止只有一个候选时仍扫描全部可见任务。等值条件保留，项目和任务的回收过滤仍由视图执行。
 	rows, err := query(`WITH RECURSIVE reachable(id) AS (
  SELECT key FROM json_each(?)
  UNION
- SELECT e.key FROM reachable r JOIN projects_live_tasks t ON t.id=r.id
+ SELECT e.key FROM reachable r CROSS JOIN projects_live_tasks t ON t.id=r.id
  JOIN json_each(t.work_json,'$.dependencies') e WHERE e.value%2=1
  )
  SELECT t.id,t.status='done' AND t.end_reason='',coalesce(json_extract(t.work_json,'$.dependencies'),'{}')
- FROM reachable r JOIN projects_live_tasks t ON t.id=r.id`, string(raw))
+ FROM reachable r CROSS JOIN projects_live_tasks t ON t.id=r.id`, string(raw))
 	if err != nil {
 		return nil, err
 	}

@@ -9,6 +9,7 @@
     ".": "./src/index.tsx",
     "./PracticeModule": "./src/PracticeModule.tsx",
     "./PracticeHomeWidgets": "./src/PracticeHomeWidgets.tsx",
+    "./PracticeAdviceWidget": "./src/PracticeAdviceWidget.tsx",
     "./PracticeTodayWidget": "./src/PracticeTodayWidget.tsx",
     "./SettingsPane": "./src/SettingsPane.tsx",
     "./api": "./src/api.ts",

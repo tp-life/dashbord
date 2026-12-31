@@ -57,7 +57,6 @@ export function ReviewActions({ project, binding, target, latest, actions, showP
   // 刷新、撤权或切网立即清除未发送的票据及坐标。已发出的写入仍要保留原票据，只能查询，防止未知结果被误重发。
   useLayoutEffect(() => {
     setAcknowledged(undefined)
-    if (pending) return
     setPlan(undefined)
     setAnchor(undefined)
     setVerified(undefined)
@@ -111,6 +110,7 @@ export function ReviewActions({ project, binding, target, latest, actions, showP
    * 请求失败保留正文。提交一旦发出，只能查询原批准，直至得到终态或用户亲自到平台核实。
    */
   async function submit(step: 'preview' | 'confirm' | 'receipt') {
+    const ticket = step === 'receipt' ? receipt?.ticket : plan?.preview.ticket
     if (step === 'confirm' && (!plan || needsCheck || discard)) return
     if (step === 'receipt' && (!pending || !isCurrent())) return
     if (lock.current || (step !== 'receipt' && (!active() || !isCurrent() || pending || missing))) return
@@ -130,15 +130,21 @@ export function ReviewActions({ project, binding, target, latest, actions, showP
         setPlan({ preview, intent })
         return
       }
-      if (!plan) return
-      if (step === 'confirm') setReceipt({ outcome: 'running', message: '正在确认平台结果，请勿重复提交。' })
-      const result = step === 'receipt'
-        ? await collabApi.reviewReceipt(project, subject.number, plan.preview.ticket)
-        : await collabApi.confirmReview(project, subject.number, plan.intent, plan.preview.ticket)
+      if (!ticket) return
+      let result: ReviewReceipt
+      if (step === 'receipt') {
+        result = await collabApi.reviewReceipt(project, subject.number, ticket)
+      } else {
+        if (!plan) return
+        // 外发后查询只需要原票据。立即撤下账号、差异行及规则，避免换账号后列表重新可用时展示旧内容。
+        setReceipt({ ticket, outcome: 'running', message: '正在确认平台结果，请勿重复提交。' })
+        setPlan(undefined)
+        result = await collabApi.confirmReview(project, subject.number, plan.intent, ticket)
+      }
       // 切换账号后旧响应不能关闭窗口。用户主动查询时使用当时的授权轮次与原票据，不会再次提交评审。
-      if (!bound() || !isCurrent() || !matchesReviewReceipt(plan.preview.ticket, result)) throw new Error('回执与当前窗口不符，请查询原操作')
+      if (!bound() || !isCurrent() || !matchesReviewReceipt(ticket, result)) throw new Error('回执与当前窗口不符，请查询原操作')
       if (result.outcome === 'done') {
-        done(labels[plan.intent.action] + '成功 · #' + subject.number)
+        done(labels[action] + '成功 · #' + subject.number)
       } else if (result.outcome === 'rejected') {
         if (anchor) {
           setPrevious(anchor)
@@ -160,7 +166,7 @@ export function ReviewActions({ project, binding, target, latest, actions, showP
         setAnchor(undefined)
         setRevision(value => value + 1)
       }
-      if (step !== 'preview') setReceipt({ outcome: 'unknown', message: '未收到确定回执，请查询或在平台核对，请勿重发。' })
+      if (step !== 'preview') setReceipt({ ticket, outcome: 'unknown', message: '未收到确定回执，请查询或在平台核对，请勿重发。' })
       setError(cause instanceof Error ? cause.message : '请求失败，草稿已保留')
     } finally {
       setBusy(false)
@@ -171,7 +177,7 @@ export function ReviewActions({ project, binding, target, latest, actions, showP
   return (
     <Dialog
       title={'评审 #' + subject.number}
-      description={pr?.title || subject.title}
+      description={pending ? labels[action] + ' · 核对平台结果' : pr?.title || subject.title}
       onClose={close}
       footer={<>
         {discard ? <>
@@ -200,7 +206,7 @@ export function ReviewActions({ project, binding, target, latest, actions, showP
           {replaced ? <p>请求来源或标识已变化。请复制未发评论，返回列表重新选择。</p> :
             latest.state === 'open' && <button type="button" disabled={busy} className="underline" onClick={() => edit(latest)}>保留评论并重新核对</button>}
         </Notice>}
-        {pending && !readable ? <p>原评审当前不可用，请查询原回执或在平台核对。</p> : pr ? <>
+        {pending ? <p>已提交确认。查询只读取原回执，不会再次发送评审。</p> : pr ? <>
           <div className="space-y-1 rounded border p-3">
             <div>{pr.provider} · {pr.account}（@{pr.login}）</div>
             <div className="break-all">{pr.instance} · {pr.repo} #{subject.number}</div>
@@ -216,11 +222,11 @@ export function ReviewActions({ project, binding, target, latest, actions, showP
           </div>
           {pr.policy && <ReviewRules policy={pr.policy} />}
           {action === 'merge' && <Notice tone="warn">确认后立即请求平台合并到 {pr.target_branch}，不强制跳过检查。</Notice>}
-          {!pending && <label className="flex min-h-11 items-center gap-2">
+          <label className="flex min-h-11 items-center gap-2">
             <input type="checkbox" checked={!needsCheck} disabled={!readable || busy}
               onChange={event => setAcknowledged(event.target.checked ? plan : undefined)} />
             已核对账号、提交和目标分支，准备{labels[action]} #{subject.number}
-          </label>}
+          </label>
           {(action === 'close' || action === 'comment') && <p className="text-muted">此操作作用于整个请求。提交前会再次读取版本，平台写入期间仍可能有新的推送。</p>}
         </> : <>
           {showPolicy && readable && <CurrentReviewRules key={revision + ':' + visibility} project={project} subject={subject} />}

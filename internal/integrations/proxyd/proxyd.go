@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/module"
 
 	"dashbord/internal/connector"
 	"dashbord/internal/httpx"
@@ -48,6 +49,21 @@ type Integration struct {
 	mu     sync.RWMutex
 	client *connector.HTTPClient
 	webURL string
+
+	// Stale-while-revalidate summary cache so /api/workspace/summary does not block on local HTTP calls.
+	sumMu         sync.Mutex
+	sumVal        module.Summary
+	sumAt         time.Time
+	sumGen        uint64
+	sumRefreshing bool
+}
+
+func (p *Integration) invalidateSummaryCache() {
+	p.sumMu.Lock()
+	p.sumAt = time.Time{}
+	p.sumGen++
+	p.sumRefreshing = false
+	p.sumMu.Unlock()
 }
 
 // New returns an unconfigured proxyd integration.
@@ -94,6 +110,7 @@ func (p *Integration) Configure(cfg connector.Config) {
 	p.mu.Lock()
 	p.client, p.webURL = c, web
 	p.mu.Unlock()
+	p.invalidateSummaryCache()
 }
 
 func (p *Integration) get() (*connector.HTTPClient, string) {
@@ -338,6 +355,7 @@ func (p *Integration) forward(path string, validate func(map[string]any) error) 
 			writeErr(w, err)
 			return
 		}
+		p.invalidateSummaryCache()
 		if len(out) == 0 {
 			out = json.RawMessage(`{"ok":true}`)
 		}

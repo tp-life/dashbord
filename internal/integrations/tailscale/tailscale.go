@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
 
 	"dashbord/internal/connector"
 	"dashbord/internal/events"
@@ -70,6 +71,14 @@ type Integration struct {
 	inflightCh chan struct{}
 	inflightSt *Status
 	inflightEr error
+
+	// Stale-while-revalidate cache for home Summary() so /api/workspace/summary does not block on CLI execution.
+	sumMu         sync.Mutex
+	sumVal        module.Summary
+	sumAt         time.Time
+	sumKey        string
+	sumGen        uint64
+	sumRefreshing bool
 
 	// Cached DERP map JSON (refreshed every 10 minutes).
 	derpMu     sync.Mutex
@@ -125,6 +134,13 @@ func (t *Integration) invalidateCache() {
 	t.cachedSt = nil
 	t.cachedAt = time.Time{}
 	t.cacheMu.Unlock()
+
+	t.sumMu.Lock()
+	t.sumAt = time.Time{}
+	t.sumKey = ""
+	t.sumGen++
+	t.sumRefreshing = false
+	t.sumMu.Unlock()
 }
 
 // New returns the integration; local runs commands on this machine (with the saved sudo password).

@@ -86,6 +86,19 @@ func TestRecoveryTicketScope(t *testing.T) {
 	}
 	p.unitState = "enabled"
 	request := preview()
+	s.recovery.discardTicket("i", request.Ticket)
+	if _, err := s.recoveryPreview(ctx, "i", &request); err == nil {
+		t.Fatal("无效提交后的确认仍可重放")
+	}
+	next := preview()
+	s.recovery.discardTicket("i", request.Ticket)
+	// 无参回调固定返回失效，无错误。旧请求不能撤销重新预览产生的确认，也不能占用该单元。
+	if done := s.recovery.interruptIf("i", recoveryUnit{"h", "dashbord-demo"}, func() bool { return false }); done != nil {
+		t.Fatal("失效控制仍占用了恢复单元")
+	}
+	if request = preview(); request.Ticket != next.Ticket {
+		t.Fatal("旧请求清除了新确认")
+	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := s.recoveryPreview(cancelled, "i", &request); err == nil {

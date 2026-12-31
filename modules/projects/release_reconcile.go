@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// reconcileRelease 接收 ctx（限时上下文）、project（可见项目）、dir（工作树）与 id（不可变计划标识）。
+// reconcileRelease 接收 ctx（限时上下文）、project（可见项目）、dir（工作树）、id（不可变计划标识）与 access（releaseAccess，本次核对身份）。
 // 返回核对或回执更新错误。只有本机标签与远端标签都曾确认、平台请求仍待核对的原计划可以进入。
 // 任务发出后用户可能已经切换分支，核对只认原标签与完整提交，不要求当前 HEAD 等于旧预览。
-func (m *Module) reconcileRelease(ctx context.Context, project *Project, dir, id string) error {
+func (m *Module) reconcileRelease(ctx context.Context, project *Project, dir, id string, access releaseAccess) error {
 	plan, err := getReleasePlan(m.st.db, id)
 	if err != nil || plan.ProjectID != project.ID || !plan.Create {
 		return errors.New("原平台发布计划不可用，请刷新记录")
@@ -28,7 +28,7 @@ func (m *Module) reconcileRelease(ctx context.Context, project *Project, dir, id
 	}
 	rr := m.resolveProjectRemote(ctx, project)
 	dest := releaseTarget(ctx, dir, project, info, rr)
-	in := releaseRequest{Plan: plan, Source: dest.source}
+	in := releaseRequest{Plan: plan, Source: access.window.releaseSource(project.ID, dest.source), access: access}
 	if _, current, err := m.verifyReleaseTarget(ctx, dir, project, in); err != nil || current != rr {
 		return errors.New("当前仓库或平台账号与发布目标不符，请核对后重试")
 	}
@@ -61,6 +61,7 @@ func (m *Module) reconcileRelease(ctx context.Context, project *Project, dir, id
 // 与写入共用占用范围。断开或超时取消查询，不排队重试；若本机刚好已经提交，刷新本机记录即可核对。
 func (m *Module) handleReconcileRelease(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	access := releaseAccess{window: m.platformWindow(r), request: r}
 	project, dir, ok := m.project(w, r)
 	if !ok {
 		return
@@ -68,7 +69,7 @@ func (m *Module) handleReconcileRelease(w http.ResponseWriter, r *http.Request) 
 	var input struct {
 		ID string `json:"id"`
 	}
-	if !decode(w, r, &input) {
+	if !decodeProjectRequest(w, r, &input) {
 		return
 	}
 	if len(input.ID) != 64 || !reviewSHA.MatchString(input.ID) {
@@ -82,7 +83,8 @@ func (m *Module) handleReconcileRelease(w http.ResponseWriter, r *http.Request) 
 	defer unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	if err := m.reconcileRelease(ctx, project, dir, input.ID); err != nil {
+	ctx = access.guard(ctx, m, project, false)
+	if err := m.reconcileRelease(ctx, project, dir, input.ID, access); err != nil {
 		writeErr(w, http.StatusConflict, err)
 		return
 	}

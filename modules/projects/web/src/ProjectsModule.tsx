@@ -18,7 +18,7 @@ import { Archive, Trash2, ArrowLeft, CalendarDays, CheckSquare, Cloud, Flag, Fol
 import { CAP, readHash, useCapability, writeHash } from './runtime'
 import { ProjectSidebar } from './ProjectSidebar'
 import { ProjectRecyclePage } from './ProjectRecycle'
-import { ShellLayout, type NavItem } from './runtime'
+import { ShellLayout, useInShellFrame, type NavItem } from './runtime'
 import { useRegisterCommands, useShell, type CommandItem } from './runtime'
 import { openRefEvent, openTaskEvent, useLiveEvent, type LiveTask } from './runtime'
 import type { PlanFocus } from './PlanTab'
@@ -67,6 +67,8 @@ const RECENT_MAX = 5
  */
 export function ProjectsModule({ active }: { active: boolean }) {
   const { notify, setModule, module: shellModule } = useShell()
+  const inFrame = useInShellFrame()
+  const [consoleDock, setConsoleDock] = useState<HTMLDivElement | null>(null)
   const moduleLabel = useModuleLabel()
   const canCreateService = useCapabilityAvailable('deploy.open_service_editor.v1')
   const canImport = useCapability(CAP.fileBrowser).available
@@ -578,6 +580,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
     <TaskSubmission.Provider value={drafts.submit}>
       {sectionHost}
       <ShellLayout
+        bleed={inFrame}
         actions={
           <div className="grid grid-cols-2 gap-2">
             <button type="button" onClick={() => setCreating(true)} className="ui-btn" title="新建空项目，无需绑定仓库">
@@ -601,7 +604,9 @@ export function ProjectsModule({ active }: { active: boolean }) {
         nav={<ProjectSidebar key={drafts.workspaceScope} items={nav} projects={list} active={navActive} onSelect={pick} />}
         footer={<ProjectsFooterSettings onDisplay={display.open} onShortcuts={shortcuts.help} extra={footerExtra.length ? <>{footerExtra}</> : undefined} refreshing={refreshing} onRefreshAll={() => void refreshAll()} onOpenOverview={showOperations && ownerOf(sections, 'overview') ? () => pick('overview') : undefined} />}
       >
-        <div className="ui-vivid" ref={shortcuts.root}>
+        <div className={inFrame ? 'ui-vivid flex h-full min-h-0 flex-col' : 'ui-vivid'} ref={shortcuts.root}>
+        <div className={inFrame ? 'min-h-0 flex-1 overflow-y-auto px-3.5 pb-8 pt-4 sm:px-6 sm:pb-14 sm:pt-8 lg:px-10' : undefined}>
+        <div className={inFrame ? 'mx-auto w-full max-w-7xl' : undefined}>
         {display.panel}
         {owner && !showOperations && <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-[13px] text-muted">
           运维侧栏已隐藏，当前页面仍可使用。
@@ -664,6 +669,7 @@ export function ProjectsModule({ active }: { active: boolean }) {
           <ProjectDetail
             key={current.id}
             project={current}
+            consoleDock={inFrame ? consoleDock : undefined}
             suggestedTags={allTags}
             onDisplay={display.open}
             focus={focus?.projectId === current.id ? focus : null}
@@ -805,6 +811,10 @@ export function ProjectsModule({ active }: { active: boolean }) {
             />
           </Dialog>
         )}
+        </div>
+        </div>
+        {/* 控制台停靠槽位于独立滚动正文下方，避免以粘性浮层遮挡页面内容。 */}
+        {inFrame && <div ref={setConsoleDock} className="flex max-h-[55%] min-h-0 shrink-0 flex-col" />}
         </div>
       </ShellLayout>
     </TaskSubmission.Provider>

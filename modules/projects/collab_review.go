@@ -37,15 +37,47 @@ type reviewEntry struct {
 
 // reviewLedger 仅在领用、查询、完成时加锁。平台 I/O 期间不占用该锁或 SQLite 事务。
 type reviewLedger struct {
-	mu      sync.Mutex
-	entries map[string]reviewEntry
+	mu         sync.Mutex
+	entries    map[string]reviewEntry
+	paused     bool
+	generation uint64
 }
 
-// issue 接收 project（项目标识）、owner（工作台窗口摘要）、n（请求编号）、digest（批准摘要），返回随机票据或容量错误。
-// 过期回执可以回收，进行中的票据即使超时仍不能被第二次认领。
-func (l *reviewLedger) issue(project, owner string, n int, digest string) (string, error) {
+// setEnabled 接收 enabled（bool，项目模块是否启用），无返回值或错误。停用时和签发、认领共用同一把锁。
+// 已认领操作可能已经写到平台，必须继续接收终态，恢复后凭原身份和票据核对，不能再发一次。
+func (l *reviewLedger) setEnabled(enabled bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.paused = !enabled
+	if !enabled {
+		l.generation++
+		for ticket, entry := range l.entries {
+			if entry.result.Outcome == "ready" {
+				delete(l.entries, ticket)
+			}
+		}
+	}
+}
+
+// cycle 无参数，返回当前启用周期（uint64），停用时返回零，不产生错误。
+// 初次启用使用一，独立装配也可直接使用零值账本。每次停用改变周期，避免快速恢复后接收旧请求。
+func (l *reviewLedger) cycle() uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.paused {
+		return 0
+	}
+	return l.generation + 1
+}
+
+// issue 接收 project（项目标识）、window（原请求窗口）、n（请求编号）、digest（批准摘要），返回随机票据或撤权、容量错误。
+// 过期回执可以回收，进行中的票据即使超时仍不能被第二次认领。
+func (l *reviewLedger) issue(project string, window platformWindow, n int, digest string) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.paused || window.cycle != l.generation+1 || window.owner == "" {
+		return "", errPlatformDispatchDenied
+	}
 	now := time.Now()
 	if l.entries == nil {
 		l.entries = make(map[string]reviewEntry)
@@ -59,17 +91,18 @@ func (l *reviewLedger) issue(project, owner string, n int, digest string) (strin
 		return "", errors.New("待确认的评审过多，请稍后再试")
 	}
 	ticket := rand.Text()
-	l.entries[ticket] = reviewEntry{project: project, owner: owner, number: n, digest: digest, expires: now.Add(5 * time.Minute), result: reviewReceipt{"ready", "尚未执行"}}
+	l.entries[ticket] = reviewEntry{project: project, owner: window.owner, number: n, digest: digest, expires: now.Add(5 * time.Minute), result: reviewReceipt{"ready", "尚未执行"}}
 	return ticket, nil
 }
 
-// read 按 project（项目）、owner（工作台窗口摘要）、n（编号）、key（票据）查询，claim（布尔值）决定是否领用。
+// read 按 project（项目）、window（本次请求窗口）、n（编号）、key（票据）查询，claim（布尔值）决定是否领用。
 // 返回记录副本、是否首次领用和错误。状态判断与领用不可分开，否则两次确认可能同时发出评论。
-func (l *reviewLedger) read(project, owner string, n int, key string, claim bool) (reviewEntry, bool, error) {
+func (l *reviewLedger) read(project string, window platformWindow, n int, key string, claim bool) (reviewEntry, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e, ok := l.entries[key]
-	if !ok || owner == "" || e.owner != owner || e.project != project || e.number != n || e.result.Outcome != "running" && !time.Now().Before(e.expires) {
+	if l.paused || window.cycle != l.generation+1 || !ok || window.owner == "" || e.owner != window.owner ||
+		e.project != project || e.number != n || e.result.Outcome != "running" && !time.Now().Before(e.expires) {
 		return reviewEntry{}, false, errors.New("确认已过期或来源不符，若曾提交请先在平台核对")
 	}
 	if !claim || e.result.Outcome != "ready" {
@@ -92,10 +125,10 @@ func (l *reviewLedger) finish(key string, result reviewReceipt) {
 	}
 }
 
-// writeReviewReceipt 接收 w（响应）、r（原请求）、owner（窗口摘要）、ticket（操作票据）与 result（脱敏回执），无返回值。
+// writeReviewReceipt 接收 w（响应）、r（原请求）、window（本次请求窗口）、ticket（操作票据）与 result（脱敏回执），无返回值。
 // 平台可能已完成写入。切换身份时不泄露原结果，原用户仍能凭原票据查询，禁止借新请求重放。
-func (m *Module) writeReviewReceipt(w http.ResponseWriter, r *http.Request, owner, ticket string, result reviewReceipt) {
-	if owner == "" || owner != m.windowReader(r) || r.Context().Err() != nil {
+func (m *Module) writeReviewReceipt(w http.ResponseWriter, r *http.Request, window platformWindow, ticket string, result reviewReceipt) {
+	if !window.current(m, r) {
 		writeErr(w, 409, errors.New("评审窗口已变化，请在原工作台或平台核对结果"))
 		return
 	}
@@ -129,12 +162,12 @@ func (m *Module) handleReviewAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 先冻结工作台身份。平台账号可能由多人共用，不能仅凭平台登录名授予跨窗口确认权。
-	owner := m.windowReader(r)
+	window := m.platformWindow(r)
 	var in reviewInput
 	if !decodeProjectRequest(w, r, &in) {
 		return
 	}
-	if owner == "" || owner != m.windowReader(r) || r.Context().Err() != nil {
+	if !window.current(m, r) {
 		writeErr(w, 409, errors.New("评审访问范围已变化，请重新核对"))
 		return
 	}
@@ -143,13 +176,13 @@ func (m *Module) handleReviewAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if step != "preview" {
-		e, _, err := m.reviews.read(id, owner, n, in.Ticket, false)
+		e, _, err := m.reviews.read(id, window, n, in.Ticket, false)
 		if err != nil {
 			writeErr(w, 409, err)
 			return
 		}
 		if step == "receipt" || e.result.Outcome != "ready" {
-			m.writeReviewReceipt(w, r, owner, in.Ticket, e.result)
+			m.writeReviewReceipt(w, r, window, in.Ticket, e.result)
 			return
 		}
 	}
@@ -162,16 +195,21 @@ func (m *Module) handleReviewAction(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	if step == "preview" {
+		ctx = window.guard(ctx, m, r, p, time.Time{}, nil)
 		plan, err := m.inspectReview(ctx, p, n, in.ReviewIntent)
 		if err != nil {
 			writeErr(w, 409, err)
 			return
 		}
-		if !m.reviewBindingCurrent(ctx, p, plan.remote) || ctx.Err() != nil || owner != m.windowReader(r) {
+		if !m.reviewBindingCurrent(ctx, p, plan.remote) || !window.current(m, r) {
 			writeErr(w, 409, errors.New("项目或平台账号已变化，请刷新后重新预览"))
 			return
 		}
-		plan.preview.Ticket, err = m.reviews.issue(id, owner, n, plan.digest)
+		plan.preview.Ticket, err = m.reviews.issue(id, window, n, plan.digest)
+		if errors.Is(err, errPlatformDispatchDenied) {
+			writeErr(w, 409, err)
+			return
+		}
 		if err != nil {
 			writeErr(w, 429, err)
 			return
@@ -192,18 +230,18 @@ func (m *Module) handleReviewAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	e, first, err := m.reviews.read(id, owner, n, in.Ticket, true)
+	e, first, err := m.reviews.read(id, window, n, in.Ticket, true)
 	if err != nil {
 		writeErr(w, 409, err)
 		return
 	}
 	if !first {
-		m.writeReviewReceipt(w, r, owner, in.Ticket, e.result)
+		m.writeReviewReceipt(w, r, window, in.Ticket, e.result)
 		return
 	}
-	result := m.executeReview(ctx, r, p, n, in.ReviewIntent, e)
+	result := m.executeReview(window.guard(ctx, m, r, p, e.expires, nil), r, p, n, in.ReviewIntent, e)
 	m.reviews.finish(in.Ticket, result)
-	m.writeReviewReceipt(w, r, owner, in.Ticket, result)
+	m.writeReviewReceipt(w, r, window, in.Ticket, result)
 }
 
 // executeReview 接收 ctx（限时上下文）、r（用于复核工作台身份的请求）、p（项目）、n（请求编号）、in（选择）及 e（已认领批准）。
@@ -231,6 +269,9 @@ func (m *Module) executeReview(ctx context.Context, r *http.Request, p *Project,
 		return reviewReceipt{"rejected", "平台不支持该操作"}
 	}
 	raw, status, err := m.platformRequest(ctx, plan.remote, method, endpoint, payload, true)
+	if errors.Is(err, errPlatformDispatchDenied) {
+		return reviewReceipt{"rejected", "平台访问范围已变化，未发送评审"}
+	}
 	switch status {
 	case 429:
 		return reviewReceipt{"rejected", "平台限流，稍后请重新预览"}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { BookOpen, Flame } from 'lucide-react'
+import { authLostEvent } from '@workbench/shell'
 import { useLiveEvent } from '../runtime'
 import { Widget } from '../runtime'
 import { booksApi, bookPercent, formatDuration, type Book, type BookStats } from './api'
@@ -8,27 +9,50 @@ const openBook = (id: string) => {
   window.location.hash = id ? `#rss/books/${id}` : '#rss/books'
 }
 
+let booksCache: { books: Book[]; device: string; stats: BookStats | null; at: number } | null = null
+let booksAuthBound = false
+function ensureBooksAuthReset() {
+  if (booksAuthBound || typeof window === 'undefined') return
+  booksAuthBound = true
+  window.addEventListener(authLostEvent(), () => {
+    booksCache = null
+  })
+}
+
 /** 首页 · 在读: books being read (most recently opened first) with progress and today's reading time. */
 export function BooksReadingWidget({ active }: { active: boolean }) {
-  const [books, setBooks] = useState<Book[] | null>(null)
-  const [device, setDevice] = useState('')
-  const [stats, setStats] = useState<BookStats | null>(null)
-  const load = useCallback(() => {
+  ensureBooksAuthReset()
+  const [books, setBooks] = useState<Book[] | null>(() => booksCache?.books ?? null)
+  const [device, setDevice] = useState(() => booksCache?.device ?? '')
+  const [stats, setStats] = useState<BookStats | null>(() => booksCache?.stats ?? null)
+  const load = useCallback((force = false) => {
+    if (!force && booksCache && Date.now() - booksCache.at < 3_000) return
     booksApi.list({ status: 'reading' }).then(
       (r) => {
         const last = (b: Book) => Math.max(0, ...(b.progress || []).map((p) => new Date(p.updated_at).getTime()))
-        setBooks([...r.books].sort((a, b) => last(b) - last(a)).slice(0, 4))
+        const nextBooks = [...r.books].sort((a, b) => last(b) - last(a)).slice(0, 4)
+        booksCache = { books: nextBooks, device: r.device_id, stats: booksCache?.stats ?? null, at: Date.now() }
+        setBooks(nextBooks)
         setDevice(r.device_id)
       },
-      () => setBooks([]),
+      () => setBooks((p) => p ?? []),
     )
-    booksApi.stats(7).then(setStats, () => {})
+    booksApi.stats(7).then(
+      (nextStats) => {
+        if (booksCache) booksCache = { ...booksCache, stats: nextStats }
+        setStats(nextStats)
+      },
+      () => {},
+    )
   }, [])
   useEffect(() => {
-    if (active) load()
+    if (active) load(false)
   }, [active, load])
   useLiveEvent((m) => {
-    if (active && (m.type === 'books.changed' || m.type === 'reset')) load()
+    if (m.type === 'books.changed' || m.type === 'reset') {
+      booksCache = null
+      if (active) load(true)
+    }
   })
   return (
     <Widget

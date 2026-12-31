@@ -35,7 +35,7 @@ export function EnglishReader({ scope, open }: { scope: string; open: (entry: En
     reportPhoto('浏览器无法打开这张照片，请换一张或继续手动输入。')
   }
   const url = useLocalURL(photo)
-  return <Card title="文章取词" description="粘贴英文段落，或在学习资料里打开已解锁的阅读副本，从当前行取词。">
+  return <Card title="文章取词" description="可以先用示例试一遍。点「逐句精听」听原句，点下方单词查看或填写释义，再保存到生词本。">
     <div className="min-w-0 space-y-3 text-sm">
       <label className="block">文章标题或出处<input aria-label="文章出处" className="ui-input block w-full" value={source} maxLength={480} onChange={e => cite(e.target.value)} /></label>
       <details><summary className="cursor-pointer">拍照或选图对照录入</summary>
@@ -98,7 +98,7 @@ function WordPicker({ text, source, scope, open }: { text: string; source: strin
         {listening ? '关闭精听' : '逐句精听'}
       </button>
       {listening && <>
-        <p className="text-xs text-muted">只用本机英语语音。连续精听从核对后的本句开始，按设置次数重复每句，保留当前取词和笔记。</p>
+        <p className="text-xs text-muted">有可用的 NeuTTS 英语音色时优先选用。连续精听从本句开始，逐句朗读，不会改动笔记。</p>
         <LocalVoice text={sentence} article={sentences} index={index} />
       </>}
     </div>}

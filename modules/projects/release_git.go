@@ -99,8 +99,9 @@ func localReleaseTag(ctx context.Context, dir, ref string) (string, string, erro
 }
 
 // ensureLocalTag 按计划 p（release.Plan）在 dir（string）核验或新建附注标签，ctx（context.Context）控制取消。
-// recorded（bool）标明之前已成功。返回不可变标签对象、是否复用与错误。并发创建由 Git 拒绝，绝不强制改写。
-func ensureLocalTag(ctx context.Context, dir string, p release.Plan, recorded bool) (string, bool, error) {
+// recorded（bool）标明之前已成功，allowed（func() bool）在写入前核实窗口。返回不可变标签对象、是否复用与错误。
+// 并发创建由 Git 拒绝，绝不强制改写。
+func ensureLocalTag(ctx context.Context, dir string, p release.Plan, recorded bool, allowed func() bool) (string, bool, error) {
 	ref := "refs/tags/" + p.Version
 	oid, sha, err := localReleaseTag(ctx, dir, ref)
 	if err != nil {
@@ -110,6 +111,9 @@ func ensureLocalTag(ctx context.Context, dir string, p release.Plan, recorded bo
 		return oid, exists, err
 	}
 	msg := strings.TrimSpace(p.Version + "\n\n" + p.Notes)
+	if !allowed() || ctx.Err() != nil {
+		return "", false, errPlatformDispatchDenied
+	}
 	if _, err := runGit(ctx, dir, "tag", "-a", p.Version, "-m", msg, p.SHA); err != nil {
 		return "", false, errors.New("创建标签失败，请检查 Git 身份和同名标签")
 	}
@@ -177,6 +181,10 @@ func ensureRemoteTag(ctx context.Context, dir, remote, oid string, p release.Pla
 	}
 	// 只发送已核验的对象，禁用隐式附带标签和子模块推送，防止查询后本地引用被移动。
 	_, _ = runGitWithExec(ctx, dir, cfg, "push", "--no-follow-tags", "--recurse-submodules=no", "--", remote, oid+":"+ref)
+	// 推送过程中可能撤权或切换仓库。此时既不能补发，也不能继续使用原凭据查询结果。
+	if err := check(); err != nil {
+		return false, errors.New("推送已发出，授权或仓库变化，请核对远端标签")
+	}
 	sha, err = remoteReleaseTag(ctx, dir, remote, ref, cfg)
 	if err != nil {
 		return false, errors.New("推送结果待核实，请恢复连接后重新核对")

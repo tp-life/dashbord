@@ -47,12 +47,18 @@ type workflowServiceView struct {
 
 var errWorkflowService = errors.New("无法核对本机服务，请确认权限，并在运行配置中将相同命令和目录交给本机服务登记一次")
 
+// 只有请求尚未交给消息总线时才能确定没有启动。已派发的调用即使返回拒绝，也可能丢失真实执行结果。
+var errWorkflowNotSent = errors.New("项目命令权限已撤回，未派发本机服务操作")
+
 // callWorkflowService 接收 ctx（期限）、action（协议操作）和 req（目标及可选回执），返回严格匹配的响应或脱敏错误。
 // 消息总线缺席、模块停用、权限不足和晚到的错误回执均阻止继续派发。写操作从不因超时重试。
 func (m *Module) callWorkflowService(ctx context.Context, action string, req workflowServiceRequest) (workflowServiceReply, error) {
 	var reply workflowServiceReply
 	if m.Broker == nil || ctx.Err() != nil {
 		return reply, errWorkflowService
+	}
+	if !m.scriptAccessAllowed() {
+		return reply, errWorkflowNotSent
 	}
 	req.Action = action
 	raw, err := json.Marshal(req)
@@ -67,12 +73,13 @@ func (m *Module) callWorkflowService(ctx context.Context, action string, req wor
 		return reply, errors.New("本机服务能力不可用")
 	}
 	data, ok := result.([]byte)
-	if err != nil || !ok || json.Unmarshal(data, &reply) != nil || !reply.matches(req) {
+	// 重复字段会让普通解码器覆盖较早的实例或停止权。整份回执必须无歧义，不能在冲突消息中选择一个凭证。
+	if err != nil || !ok || !decodeProjectMessage(data, &reply) || !reply.matches(req) {
 		return workflowServiceReply{}, errWorkflowService
 	}
 	// 只读结果超时后不能再授权预览或派发后继。写入可能已经发生，必须把有效回执交还调度器，
 	// 尤其是取消与启动同时完成时，丢弃唯一的停止凭证会让收尾失去依据。
-	if ctx.Err() != nil && (action == "inspect" || action == "probe") {
+	if (action == "inspect" || action == "probe") && (ctx.Err() != nil || !m.scriptAccessAllowed()) {
 		return workflowServiceReply{}, errWorkflowService
 	}
 	return reply, nil
@@ -128,6 +135,11 @@ func (m *Module) executeWorkflowService(ctx context.Context, step script.Step, r
 	wait, cancel := context.WithTimeout(ctx, time.Duration(step.ReadySeconds)*time.Second)
 	defer cancel()
 	reply, err := m.callWorkflowService(wait, "acquire", req)
+	if errors.Is(err, errWorkflowNotSent) {
+		row.State, row.Message = "error", err.Error()
+		row.Cleanup = ""
+		return row
+	}
 	if err != nil {
 		row.State = "unknown"
 		row.Message = "服务启动回执无法核实，请到本机服务确认"

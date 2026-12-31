@@ -1,12 +1,13 @@
-// Shared harness for the browser e2e scripts: fresh Dashbord instances on free ports and headless
-// Chrome driven over CDP (Node >= 22 global fetch / WebSocket, no npm dependencies).
+/** 浏览器验收共用独立工作台与无头浏览器。通过 Node.js 22 的原生网络接口和 Chrome 调试协议驱动真实页面。 */
 
 import { spawn } from 'node:child_process'
 import { createServer as netServer } from 'node:net'
 import { join } from 'node:path'
 
+/** 接收 ms（等待毫秒数），返回到期后完成的承诺，无业务返回值，定时器创建失败时拒绝。 */
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+/** 无参数，返回本机临时监听端口号。释放后端口可能被并发进程占用，启动方仍需确认进程存活。 */
 export function freePort() {
   return new Promise((res) => {
     const s = netServer().listen(0, '127.0.0.1', () => {
@@ -42,6 +43,7 @@ export async function startDashbord(bin, dir, children, env = {}, reusePort) {
     }
     await sleep(100)
   }
+  /** 接收 method（方法）、path（相对路径）、body（可选请求体）和 headers（可选头），返回状态与正文，网络错误直接抛出。 */
   const api = async (method, path, body, headers = {}) => {
     const init = { method, headers: { ...headers } }
     if (body instanceof Uint8Array) init.body = body
@@ -60,6 +62,8 @@ export async function startDashbord(bin, dir, children, env = {}, reusePort) {
   return { base, api }
 }
 
+/** 接收 chrome（可执行文件）、work（临时目录）、children（子进程集合）和 extraArgs（附加参数）。
+ * 返回浏览器标签与调试接口，启动失败或连接异常时抛错，由调用方回收本轮进程。 */
 export async function startChrome(chrome, work, children, extraArgs = []) {
   const port = await freePort()
   const p = spawn(
@@ -81,6 +85,7 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
   let id = 0
   const pending = new Map()
   const errors = []
+  /** 接收 e（调试协议消息），按请求编号交付响应并收集页面错误，无返回值。非法消息使本轮失败。 */
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data)
     if (m.id && pending.has(m.id)) {
@@ -90,6 +95,7 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text)
     if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map((a) => a.value ?? a.description).join(' '))
   }
+  /** 接收 method（协议方法）、params（参数对象）和 sessionId（可选标签会话），返回响应，三十秒未应答则拒绝。 */
   const send = (method, params = {}, sessionId) =>
     new Promise((r, rej) => {
       const i = ++id
@@ -177,12 +183,13 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
         }, sid)
         if (response.error) throw new Error(response.error.message)
       },
+      /** 接收 expr（页面表达式），返回序列化结果或异常信息，协议超时抛错。 */
       eval: async (expr) => {
         const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }, sid)
         if (r.result?.exceptionDetails) return { __error: r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text }
         return r.result?.result?.value
       },
-      /** Polls `expr` until it is truthy (or the timeout passes) and returns its last value. */
+      /** 接收 expr（表达式）和 ms（等待毫秒数），返回首个有效值或最后一次结果，协议异常抛错。 */
       until: async (expr, ms = 5000) => {
         let v
         for (let waited = 0; waited <= ms; waited += 150) {
@@ -192,8 +199,11 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
         }
         return v
       },
+      /** 接收 ms（刷新后等待毫秒数），返回完成信号，协议超时抛错。 */
       reload: async (ms = 3500) => (await send('Page.reload', {}, sid), sleep(ms)),
+      /** 接收 u（页面地址）和 ms（等待毫秒数），返回完成信号，协议超时抛错。 */
       navigate: async (u, ms = 3500) => (await send('Page.navigate', { url: u }, sid), sleep(ms)),
+      /** 接收 text（输入文字），返回输入完成信号，协议超时抛错。 */
       type: async (text) => (await send('Input.insertText', { text }, sid), sleep(500)),
       /** 接收 key（键名）和 ms（等待毫秒数），返回按键完成信号，协议超时抛错。 */
       key: async (key, ms = 500) => {
@@ -207,16 +217,26 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
         }
         await sleep(ms)
       },
-      // Modifier bits: 2 = Ctrl, 4 = Meta.
+      /** 接收 key（键名）、modifiers（修饰键掩码，2 为 Ctrl，4 为 Meta）及 ms（等待毫秒数），返回完成信号，协议超时抛错。 */
       combo: async (key, modifiers, ms = 600) => {
         for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key, code: `Key${key.toUpperCase()}`, modifiers, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) }, sid)
         await sleep(ms)
       },
+      /** 接收 x、y（视口像素）及 ms（等待毫秒数），返回点击完成信号，协议超时抛错。 */
       click: async (x, y, ms = 400) => {
         await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, sid)
         await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 }, sid)
         await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 }, sid)
         await sleep(ms)
+      },
+      /** drag 接收视口内起止坐标（四个像素数值），异步派发浏览器真实拖动，无业务返回值。协议异常中止用例，始终释放主键。 */
+      async drag(x, y, endX, endY) {
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 }, sid)
+        try {
+          await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: endX, y: endY, button: 'left', buttons: 1 }, sid)
+        } finally {
+          await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: endX, y: endY, button: 'left', buttons: 0, clickCount: 1 }, sid)
+        }
       },
       /** 接收 start（起点像素坐标）与 end（终点像素坐标或拖起后异步定位函数），返回拖动完成信号。
        * 越过拖动阈值再定位，允许虚拟列表在按住期间滚动。协议或定位失败时在页面外释放，避免误放到旧位置。 */
@@ -250,7 +270,7 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
           await mouse('mouseReleased', release, 0)
         }
       },
-      /** PNG screenshot of the viewport, base64. */
+      /** 无参数，返回当前视口的 PNG 编码，截图或协议失败时抛错。 */
       shot: async () => (await send('Page.captureScreenshot', { format: 'png' }, sid)).result.data,
       /** 无参数，返回关闭回执。独立上下文必须连同其中的标签和存储一起释放，失败中止后续轮次。 */
       async close() {

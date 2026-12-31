@@ -218,6 +218,11 @@ func (m *Module) handleLaunchWorkflow(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 408, errors.New("预检超时，请重新核对"))
 		return
 	}
+	// 文件和服务逐个核对可能耗时。若宿主已撤回命令权限，不签发预览，也不消费旧批准启动作业。
+	if !m.scriptAccessAllowed() {
+		writeErr(w, http.StatusForbidden, errors.New("命令执行权限已撤回，请重新核对"))
+		return
+	}
 	token, err := m.workflows.authorize(plan, req.Token)
 	if err != nil {
 		writeErr(w, 409, err)

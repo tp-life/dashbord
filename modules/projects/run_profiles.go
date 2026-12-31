@@ -190,7 +190,7 @@ func (m *Module) resolveProfile(ctx context.Context, p *Project, id, version str
 	permit.generation = m.profilePermits.generation
 	paused := m.profilePermits.paused
 	m.profilePermits.mu.Unlock()
-	if paused {
+	if paused || !m.scriptAccessAllowed() {
 		return view, permit, command, errScriptChanged
 	}
 	def, err := profileAtVersion(m.st.db, p.ID, id, version)
@@ -315,7 +315,7 @@ func (m *Module) handleLaunchProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err)
 		return
 	}
-	if ctx.Err() != nil || !permit.current(view.Dir, view.Executable) {
+	if ctx.Err() != nil || !permit.current(view.Dir, view.Executable) || !m.scriptAccessAllowed() {
 		writeErr(w, 409, errScriptChanged)
 		return
 	}

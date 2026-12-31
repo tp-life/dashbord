@@ -1,4 +1,5 @@
 // 今日学习、题库与题单入口。首页使用同一份偏好控制附加内容和日计划密度。
+import { StudyGuide } from './StudyGuide'
 import { Extension } from './StudyExtensions'
 import { SolutionComparison } from './SolutionComparison'
 import { HomeAdvice } from './Advice'
@@ -74,9 +75,10 @@ export function TodayView({
         description="从上次的停点继续，或为今天挑选任务。"
         actions={
           <div className="flex flex-wrap gap-2">
+            <StudyGuide current="today" />
             {availability === 'online' && <TodayLayout navigation={navigation} />}
-            <button type="button" onClick={() => onGoTab('goals')} className="ui-btn">学习目标</button>
-            <button type="button" onClick={() => onGoTab('review')} className="ui-btn">
+            <button type="button" onClick={() => onGoTab('goals')} className="ui-btn hidden sm:inline-flex">学习目标</button>
+            <button type="button" onClick={() => onGoTab('review')} className="ui-btn hidden sm:inline-flex">
               <RotateCcw className="h-3.5 w-3.5" /> 进入复习队列
             </button>
           </div>

@@ -6,7 +6,6 @@ import { useRegisterCommands, useShell, type CommandItem } from './runtime'
 import { useLiveEvent } from './runtime'
 import { Switch } from './runtime'
 import { Card, EmptyState, Notice, Page, PageHeader, Pill, RowMenu, Segmented, Tag, Toolbar } from './runtime'
-import { Widget } from './runtime'
 import { agoUnix, hotApi, sourceLabel, webUrl, type HotAggregate, type HotCluster, type HotListItem, type HotSourceView } from './api'
 import { BriefingDrawer, ClusterDetailDrawer } from './DetailDrawer'
 import { HistoryTab } from './HistoryTab'
@@ -586,101 +585,4 @@ export function HotModule({ active }: { active: boolean }) {
   )
 }
 
-export function HotRisingWidget({ active }: { active: boolean }) {
-  const [cat, setCat] = useState<'all' | 'tech'>('all')
-  const [items, setItems] = useState<{ c: HotCluster; filler: boolean }[] | null>(null)
-  const [error, setError] = useState('')
-  const [selected, setSelected] = useState<HotCluster | null>(null)
-  const [seen, setSeen] = useState<Set<string>>(() => new Set())
-  const seq = useRef(0)
-
-  const load = useCallback(() => {
-    const n = ++seq.current
-    hotApi.aggregate({ category: cat }).then(
-      (r) => {
-        if (n !== seq.current) return
-        const list = r.clusters || []
-        const rising = list.filter((c) => c.rising || c.is_new).slice(0, 8)
-        // Top topics fill up a quiet hour, marked as such.
-        const rest = list.filter((c) => !c.rising && !c.is_new).slice(0, 8 - rising.length)
-        setItems([...rising.map((c) => ({ c, filler: false })), ...rest.map((c) => ({ c, filler: true }))])
-        setError('')
-      },
-      (e) => n === seq.current && setError(e.message),
-    )
-  }, [cat])
-
-  useEffect(() => {
-    if (active) load()
-  }, [active, load])
-  useLiveEvent((m) => {
-    if (active && (m.type === 'hot.changed' || m.type === 'reset')) load()
-  })
-
-  return (
-    <>
-      <Widget
-        title="热点 · 正在上升"
-        icon={Flame}
-        iconTone="text-tone-error bg-tone-error-soft border-tone-error-line"
-        href="#hot/aggregate"
-        linkLabel="全部热点"
-        actions={
-          <div role="tablist" className="inline-flex h-6 items-center rounded-md border border-hairline bg-surface-sunken p-0.5 text-[11px]">
-            {(
-              [
-                ['all', '全部'],
-                ['tech', '技术'],
-              ] as const
-            ).map(([k, lbl]) => (
-              <button
-                key={k}
-                type="button"
-                role="tab"
-                aria-selected={cat === k}
-                onClick={() => setCat(k)}
-                className={`h-full rounded-[4px] px-2 ${cat === k ? 'bg-canvas font-medium text-ink shadow-xs' : 'text-muted hover:text-ink'}`}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
-        }
-      >
-        <div className="flex-1 p-4">
-          {items === null ? (
-            error ? (
-              <div className="py-6 text-center text-[12px] text-tone-error">加载失败：{error}</div>
-            ) : (
-              <div className="space-y-2">
-                <div className="ui-skeleton h-7" />
-                <div className="ui-skeleton h-7" />
-                <div className="ui-skeleton h-7" />
-              </div>
-            )
-          ) : items.length === 0 ? (
-            <div className="py-6 text-center text-[12px] text-muted">暂无热点采样数据，进入热点模块可手动刷新</div>
-          ) : (
-            <div className="divide-y divide-hairline-soft">
-              {items.map(({ c, filler }) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setSelected(c)}
-                  className={`ui-row-hover flex w-full items-center gap-2.5 rounded-md px-1.5 py-2 text-left text-[13px] ${c.seen || seen.has(c.id) ? 'opacity-70' : ''}`}
-                >
-                  <span className={`w-8 shrink-0 text-center font-mono text-[11px] tabular-nums ${c.rising ? 'font-semibold text-tone-error' : filler ? 'text-muted-soft' : 'text-tone-ok'}`}>
-                    {c.rising ? `↑${c.rank_delta}` : filler ? '热门' : '新'}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-ink">{c.title}</span>
-                  <Tag>{sourceLabel(c.platforms[0] || '')}</Tag>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      </Widget>
-      {selected && <ClusterDetailDrawer key={selected.id} id={selected.id} initial={selected} onClose={() => setSelected(null)} onSeen={(id) => setSeen((s) => new Set(s).add(id))} />}
-    </>
-  )
-}
+export { HotRisingWidget } from './HotRisingWidget'

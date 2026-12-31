@@ -6,6 +6,7 @@ import { useResourceVisibility } from './useResourceVisibility'
 import { gitRecoveryHints, type GitWriteKind } from './useGitReceipts'
 import { useProjectBatch } from './useProjectBatch'
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowUpDown,
   Archive,
@@ -96,6 +97,7 @@ const OP_LABEL: Record<RemoteOp, string> = { fetch: 'Fetch', pull: 'Pull', push:
  */
 export function ProjectDetail({
   project,
+  consoleDock,
   suggestedTags = [],
   onDisplay,
   focus,
@@ -110,6 +112,8 @@ export function ProjectDetail({
   local,
 }: {
   project: HubProject
+  /** 宿主提供底部独立停靠槽时，控制台挂载在正文滚动容器外侧；为 null 时等待槽位节点挂载。 */
+  consoleDock?: HTMLElement | null
   suggestedTags?: string[]
   /** 由模块打开项目功能预设，不在详情持久化副本。 */
   onDisplay?: () => void
@@ -782,9 +786,14 @@ export function ProjectDetail({
           })} />}
         </Suspense>
       </DetailBoundary>
-      {!hidden.has('scripts') && (hasLocal || consoleFocus) && <Suspense fallback={null}>
-        <ProjectConsole project={project} focus={consoleFocus} />
-      </Suspense>}
+      {!hidden.has('scripts') && (hasLocal || consoleFocus) && consoleDock !== null && (() => {
+        const panel = (
+          <Suspense fallback={null}>
+            <ProjectConsole project={project} focus={consoleFocus} docked={!!consoleDock} />
+          </Suspense>
+        )
+        return consoleDock ? createPortal(panel, consoleDock) : panel
+      })()}
       {editingMeta && (
         <ProjectMetaDialog
           key={project.id}

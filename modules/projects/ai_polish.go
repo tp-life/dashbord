@@ -38,6 +38,10 @@ func completedAIText(ctx context.Context, client LLMStreamer, req ai.Request, li
 		result.WriteString(delta)
 	}
 	_, err := client.Stream(run, req, collect)
+	// 发出后身份变化应要求重新预览，不能作为临时模型故障让用户沿用原确认重试。
+	if errors.Is(err, errAIContext) {
+		return "", errAIContext
+	}
 	if err != nil || run.Err() != nil || strings.TrimSpace(result.String()) == "" {
 		return "", errors.New("回答未完成，未保留部分内容")
 	}
@@ -78,14 +82,12 @@ func (m *Module) handleReportPolish(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	result, err := completedAIText(ctx, client, req, 12000)
-	if err != nil {
-		writeErr(w, 502, err)
+	if errors.Is(err, errAIContext) || !scope.canDeliver(ctx, r, m) {
+		writeErr(w, http.StatusConflict, errAIContext)
 		return
 	}
-	current, err := m.st.aiPolicy(ctx, id)
-	// 模型生成期间用户可能已经切换身份，即使项目版本相同也不能把原草稿的润色结果交给新会话。
-	if err != nil || !permit.valid(ctx, m, m.aiOwner(r), id, current) {
-		writeErr(w, 409, errAIContext)
+	if err != nil {
+		writeErr(w, 502, err)
 		return
 	}
 	draft, err := disclosure.Paragraph(in.Field, result)

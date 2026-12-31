@@ -26,6 +26,7 @@ func TestProposalConfirmation(t *testing.T) {
 	in := reviewInput{ReviewIntent: repository.ReviewIntent{Source: repository.ReviewSource(p.ID, GitProviderGitLab, base, "team/demo", p.RepoRemote), Action: "create", Body: "逐项确认", Proposal: &proposal}}
 	writes := 0
 	remoteDraft := true
+	switchAccount := false
 	// 按 r（模拟平台请求）返回账号、分支或新对象响应。请求路径、正文或创建参数异常即终止。
 	m.testTransport = rtFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("PRIVATE-TOKEN") != "test-only" {
@@ -49,8 +50,17 @@ func TestProposalConfirmation(t *testing.T) {
 				t.Fatal(data)
 			}
 			writes++
+			// 平台已创建请求，但回读前原凭据被替换。只改项目模块自身账号，不修改项目行或远端仓库。
+			if switchAccount {
+				if _, err := st.UpdateGitAccount(p.GitAccountID, GitAccountInput{Name: "模拟 GitLab", Provider: GitProviderGitLab, BaseURL: base, Token: "another-fixture"}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			return jsonResp(201, map[string]int{"id": 25, "iid": 2}), nil
 		case "GET /api/v4/projects/team/demo/merge_requests/2":
+			if switchAccount {
+				t.Fatal("换账号后仍在使用旧凭据回读建单")
+			}
 			return jsonResp(200, map[string]any{"id": 25, "iid": 2, "author": map[string]int{"id": 12}, "source_project_id": 8, "target_project_id": 8, "state": "opened", "draft": remoteDraft, "title": "Draft: 重要变更", "description": "逐项确认", "source_branch": "dev/ui", "target_branch": "main", "sha": head}), nil
 		default:
 			t.Fatal(r.URL)
@@ -96,6 +106,12 @@ func TestProposalConfirmation(t *testing.T) {
 	remoteDraft = false
 	check("confirm", "unknown", 2)
 	check("confirm", "unknown", 2)
+	remoteDraft = true
+	preview()
+	switchAccount = true
+	check("confirm", "unknown", 3)
+	check("receipt", "unknown", 3)
+	check("confirm", "unknown", 3)
 }
 
 // TestProposalCapabilities 以 t（测试上下文）验证草稿能力、分支短名和平台负载，无返回值。能力与实际参数不符即失败。

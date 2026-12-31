@@ -2,7 +2,8 @@ import { useCallback, useState } from 'react'
 import { ArrowRight, Bot, CheckCircle2, Circle, CloudUpload, FolderGit2, KeyRound, Rocket, Server, X } from 'lucide-react'
 import { api } from '../api'
 import { Widget } from '@workbench/ui'
-import { usePolling, useFeatures, useLiveEvent, useShellChrome } from '@workbench/shell'
+import { usePolling, useFeatures, useLive, useLiveEvent, useShellChrome } from '@workbench/shell'
+import { invalidateWidgetCache, readWidgetCache, writeWidgetCache } from './widgetCache'
 
 /*
  * 「开始使用」清单 on the workbench (block id "getting-started").
@@ -35,12 +36,18 @@ interface Facts {
 
 const count = (p: Promise<unknown[]>) => p.then((l) => (Array.isArray(l) ? l.length : 0)).catch(() => null)
 
-/** Loads the facts behind the checklist; `steps` is null until the first load finished. */
-export function useOnboarding(active: boolean): { steps: OnboardingStep[] | null; reload: () => Promise<void> } {
+const ONBOARDING_CACHE_KEY = 'getting-started'
+
+/** Loads the facts behind the checklist; skips all network requests while the block is hidden. */
+export function useOnboarding(active: boolean): { steps: OnboardingStep[] | null; hidden: boolean; layoutLoaded: boolean; reload: () => Promise<void> } {
   const { authStatus, setModule, openPanelSettings } = useShellChrome()
   const { enabled } = useFeatures()
-  const [facts, setFacts] = useState<Facts | null>(null)
+  const { summary } = useLive()
+  const [facts, setFacts] = useState<Facts | null>(() => readWidgetCache<Facts>(ONBOARDING_CACHE_KEY) ?? null)
   const projectsOn = enabled('projects')
+  const layoutLoaded = !!summary
+  const hidden = !layoutLoaded || (summary.layout.hidden?.includes(GETTING_STARTED_BLOCK) ?? false)
+  const shouldFetch = active && !hidden
 
   const load = useCallback(async () => {
     const [hosts, projects, aiReady, syncConfigured] = await Promise.all([
@@ -53,16 +60,21 @@ export function useOnboarding(active: boolean): { steps: OnboardingStep[] | null
         .then((s) => !!s.configured)
         .catch(() => null),
     ])
-    setFacts({ hosts, projects, aiReady, syncConfigured })
+    const next = { hosts, projects, aiReady, syncConfigured }
+    writeWidgetCache(ONBOARDING_CACHE_KEY, next)
+    setFacts(next)
   }, [projectsOn])
 
-  // Cheap local reads; refreshed while the workbench is on screen so finished steps tick off.
-  usePolling(load, 30_000, active)
+  // Cheap local reads; only active while the workbench is on screen and the block is not hidden.
+  usePolling(load, 30_000, shouldFetch)
   useLiveEvent((m) => {
-    if (active && (m.type === 'reset' || m.type === 'projects.changed')) void load()
+    if (m.type === 'reset' || m.type === 'projects.changed') {
+      invalidateWidgetCache(ONBOARDING_CACHE_KEY)
+      if (shouldFetch) void load()
+    }
   })
 
-  if (!facts) return { steps: null, reload: load }
+  if (hidden || !facts) return { steps: null, hidden, layoutLoaded, reload: load }
 
   const steps: OnboardingStep[] = []
   if (facts.hosts !== null) {
@@ -122,7 +134,7 @@ export function useOnboarding(active: boolean): { steps: OnboardingStep[] | null
       run: () => openPanelSettings('general'),
     })
   }
-  return { steps, reload: load }
+  return { steps, hidden, layoutLoaded, reload: load }
 }
 
 export function allStepsDone(steps: OnboardingStep[] | null): boolean {

@@ -9,9 +9,36 @@ import (
 	"fmt"
 	"strings"
 
+	"dashbord/modules/projects/domain/profile"
 	"dashbord/modules/projects/domain/recovery"
 	"github.com/tp-life/workbench/syncer"
 )
+
+// snapshotProject 接收 rec（syncer.ChangeRecord，快照中的单个项目），返回项目载荷或字段与版本错误。
+// 预览、恢复及补偿共用纯校验。旧版可省略阶段和助手限制，未来版本的未知值不能被当作默认许可。
+// 在计算脱敏差异前核对每个子项，避免无效的关系版本、模板或重复命令在用户确认后才被数据库拒绝。
+func snapshotProject(rec syncer.ChangeRecord) (projectPayload, error) {
+	var p projectPayload
+	if decodePortable(rec.Payload, &p) != nil || strings.TrimSpace(p.Name) == "" || !profile.ValidStage(p.Stage) ||
+		p.AIPolicy != "" && p.AIPolicy != "review" && p.AIPolicy != "disabled" ||
+		p.Recycle.Validate() != nil || p.Columns.Validate() != nil || p.Knowledge.Validate() != nil || p.BriefTemplates.Validate() != nil {
+		return projectPayload{}, errors.New("项目内容、使用限制或回收批次无效")
+	}
+	if _, err := scriptProjection(rec.EntityID, p.Scripts); err != nil {
+		return projectPayload{}, err
+	}
+	return p, nil
+}
+
+// snapshotMilestone 接收 rec（syncer.ChangeRecord，快照中的单个里程碑），返回校验后的载荷或格式错误。
+// 沿用计划领域的权重和生命周期规则，允许历史快照省略权重，不将明确越界的值改写成默认值。
+func snapshotMilestone(rec syncer.ChangeRecord) (projectMilestonePayload, error) {
+	version, err := decodePlan("milestone", rec.EntityID, rec.Payload)
+	if err != nil || strings.TrimSpace(version.milestone.Title) == "" {
+		return projectMilestonePayload{}, errors.New("里程碑内容、权重或回收版本无效")
+	}
+	return version.milestone, nil
+}
 
 // snapshotTask 接收 rec（快照中的单条任务），返回已校验的便携任务或格式、归属、类型与生命周期错误。
 // 预览与实际恢复共用纯解析步骤，未知分类不得在预览时通过、写入时降格。此处不查询或锁定数据库。
@@ -67,41 +94,34 @@ func (a *ProjectsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 		return res, err
 	}
 	groups := make(map[string][]syncer.ChangeRecord)
-	seen := make(map[[2]string]bool, len(records))
+	identities := make(snapshotIndex, len(records))
+	active := 0
+	partial := session != nil && session.selection != nil
+	if partial && (session.beforeReset != nil || session.checkpoint == "" || len(records) != len(session.selection.Write)) {
+		return res, errRestorePending
+	}
 	for _, rec := range records {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		if err := checkSnapshotRecord(rec); err != nil {
-			return res, err
-		}
-		// 保留旧快照中墓碑与已迁至偏好模块的账号兼容语义，不据此删除本机数据。
-		if rec.Deleted || rec.EntityType == "git_account" {
-			continue
-		}
-		key := [2]string{rec.EntityType, rec.EntityID}
-		if seen[key] {
-			return res, fmt.Errorf("项目快照标识重复 %s/%s", rec.EntityType, rec.EntityID)
-		}
-		if !json.Valid(rec.Payload) {
-			return res, fmt.Errorf("项目快照格式错误 %s/%s", rec.EntityType, rec.EntityID)
-		}
-		seen[key] = true
-		groups[rec.EntityType] = append(groups[rec.EntityType], rec)
-	}
-	// 局部授权不能退化为全量写入。逐项核对身份和数量，阻止转交时混入部署、墓碑、父项或其他项目。
-	if session != nil && session.selection != nil {
-		if session.beforeReset != nil || session.checkpoint == "" || len(seen) != len(records) || len(seen) != len(session.selection.Write) {
-			return res, errRestorePending
-		}
-		// 上方已拒绝重复身份。按键复核每份实际正文，既允许交付顺序变化，也拒绝替换正文或连同摘要一起替换。
-		// 此时尚未开启写事务，失败无需补偿，也不会推进同步基线或留下恢复标记。
-		for _, rec := range records {
-			key := recovery.Key{Kind: rec.EntityType, ID: rec.EntityID}
-			hash, err := syncer.CanonicalHash(rec.Payload)
-			if err != nil || !session.selection.Write[key] || hash != rec.Hash || hash != session.selectedHashes[key] {
+		// 局部授权只能写入确认过的一组正文。重新计算实际摘要并绑定原选择，不能用替换后的摘要扩大范围。
+		// 拒绝发生在写事务之前，不会触发补偿、重置同步基线或留下中断标记。
+		if err := identities.check(rec, !partial); err != nil {
+			if partial {
 				return res, errRestorePending
 			}
+			return res, err
+		}
+		skip := rec.Deleted || rec.EntityType == "git_account"
+		if partial {
+			key := recovery.Key{Kind: rec.EntityType, ID: rec.EntityID}
+			if skip || !session.selection.Write[key] || rec.Hash != session.selectedHashes[key] {
+				return res, errRestorePending
+			}
+		}
+		if !skip {
+			active++
+			groups[rec.EntityType] = append(groups[rec.EntityType], rec)
 		}
 	}
 	// 环境与实例由同一部署分区在一个事务恢复，项目所有者只传递版本化信封。
@@ -123,7 +143,7 @@ func (a *ProjectsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 		return res, fmt.Errorf("请先处理 %d 个项目同步冲突，再重新预览恢复", count)
 	}
 	// 写入期间只使用当前事务。即使最后一条任务失败，也不能留下先前已更新的父项目。
-	if session != nil || len(seen) > len(deps) {
+	if session != nil || active > len(deps) {
 		tx, err := a.st.db.BeginTx(ctx, nil)
 		if err != nil {
 			return res, err
@@ -182,7 +202,7 @@ func (a *ProjectsAdapter) RestoreSnapshot(ctx context.Context, records []syncer.
 		// 恢复可能替换授权、任务和关联笔记，旧会话不能跨越恢复边界。
 		a.st.restoreEpoch.Add(1)
 		a.st.aiRuns.cancel("")
-		res.Restored = len(seen) - len(deps)
+		res.Restored = active - len(deps)
 	}
 	if len(deps) == 0 {
 		return res, a.confirmRestore(ctx, session)
@@ -237,19 +257,13 @@ func (s *Store) restoreRecord(tx *sql.Tx, rec syncer.ChangeRecord, includeCreden
 		}
 		return group.write(tx)
 	case "project":
-		var p projectPayload
-		if decodePortable(rec.Payload, &p) != nil || strings.TrimSpace(p.Name) == "" {
-			return errors.New("项目数据无效")
+		p, err := snapshotProject(rec)
+		if err != nil {
+			return err
 		}
 		// 快照表达期望的有效引用。恢复旧选择也需保留更高的删除版本，避免旧设备重放后再次翻转。
-		if err := p.Knowledge.Validate(); err != nil {
-			return err
-		}
-		if err := p.BriefTemplates.Validate(); err != nil {
-			return err
-		}
 		var previous, templatesJSON string
-		err := tx.QueryRow("SELECT knowledge_json,brief_templates_json FROM projects_items WHERE id=?", rec.EntityID).Scan(&previous, &templatesJSON)
+		err = tx.QueryRow("SELECT knowledge_json,brief_templates_json FROM projects_items WHERE id=?", rec.EntityID).Scan(&previous, &templatesJSON)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -294,9 +308,9 @@ func (s *Store) restoreRecord(tx *sql.Tx, rec syncer.ChangeRecord, includeCreden
 		}
 		return p.write(tx)
 	case "milestone":
-		var m projectMilestonePayload
-		if decodePortable(rec.Payload, &m) != nil || m.ProjectID == "" || strings.TrimSpace(m.Title) == "" {
-			return errors.New("里程碑数据无效")
+		m, err := snapshotMilestone(rec)
+		if err != nil {
+			return err
 		}
 		return upsertMilestone(tx, fromMilestonePayload(rec.EntityID, m))
 	case "task":
@@ -311,14 +325,41 @@ func (s *Store) restoreRecord(tx *sql.Tx, rec syncer.ChangeRecord, includeCreden
 	}
 }
 
-// checkSnapshotRecord 接收 rec（来源快照记录），返回身份、实体类型或字段协议错误。
-// 预览与实际写入使用同一入口，确认协议后才能跳过历史记录。部署能否恢复留给选定范围的提供者判断。
-func checkSnapshotRecord(rec syncer.ChangeRecord) error {
+// snapshotIndex 在单个来源内核对稳定身份。预览、选择器与实际写入各自重新构建，不能跨来源或跨请求复用。
+type snapshotIndex map[recovery.Key]struct{}
+
+// check 接收 rec（syncer.ChangeRecord，来源快照记录）和 allowLegacy（bool，是否兼容无摘要的历史直接恢复）。
+// 返回身份、实体类型、字段或摘要错误。先查重再跳过墓碑和旧账号，避免按排列顺序恢复同一身份的不同版本。
+// 提供摘要时一律在脱敏和变更生命周期前核对，外部分区只校验信封，不解释其业务字段。
+func (index snapshotIndex) check(rec syncer.ChangeRecord, allowLegacy bool) error {
 	if err := checkProjectKind(rec.EntityType); err != nil {
 		return err
 	}
 	if strings.TrimSpace(rec.EntityID) == "" {
 		return errors.New("恢复记录缺少稳定标识")
 	}
-	return checkFieldVersion(rec)
+	if err := checkFieldVersion(rec); err != nil {
+		return err
+	}
+	key := recovery.Key{Kind: rec.EntityType, ID: rec.EntityID}
+	if _, exists := index[key]; exists {
+		return fmt.Errorf("项目快照标识重复 %s/%s", rec.EntityType, rec.EntityID)
+	}
+	index[key] = struct{}{}
+	if rec.Deleted || rec.EntityType == "git_account" {
+		return nil
+	}
+	if err := checkPortableFields(rec.EntityType, rec.Payload); err != nil {
+		return fmt.Errorf("恢复 %s/%s 失败：%w", rec.EntityType, rec.EntityID, err)
+	}
+	if allowLegacy && rec.Hash == "" {
+		if !json.Valid(rec.Payload) {
+			return fmt.Errorf("项目快照格式错误 %s/%s", rec.EntityType, rec.EntityID)
+		}
+		return nil
+	}
+	if hash, err := syncer.CanonicalHash(rec.Payload); err != nil || hash != rec.Hash {
+		return fmt.Errorf("项目记录内容与摘要不一致 %s/%s", rec.EntityType, rec.EntityID)
+	}
+	return nil
 }

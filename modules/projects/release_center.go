@@ -137,6 +137,7 @@ func scanReleaseCenters(ctx context.Context, db releaseRows, filter, arg, select
 // 参数错误、项目不可见、查询失败分别返回 400、404、500。历史只依赖可见项目，仓库或部署模块缺失不影响读取。
 func (m *Module) handleReleaseCenter(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	window := m.platformWindow(r)
 	// 空选择只读摘要，合法但已删除的计划仍可返回列表。不能丢弃损坏的参数或从多个选择中猜测应下发的正文。
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	selected := query.Get("plan")
@@ -153,12 +154,17 @@ func (m *Module) handleReleaseCenter(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if !window.current(m, r) {
+		writeErr(w, http.StatusConflict, errPlatformDispatchDenied)
+		return
+	}
 	writeJSON(w, 200, center)
 }
 
 // handleSaveReleaseIntent 接收 w（响应）与 r（绑定预览的完整计划），无返回值。此入口只能确认版本意图。
 // 与发布执行使用同一项目及仓库互斥，避免两个窗口同时确认不同目标。只核对本机提交和标签，不调用任何创建或推送步骤。
 func (m *Module) handleSaveReleaseIntent(w http.ResponseWriter, r *http.Request) {
+	window := m.platformWindow(r)
 	p, dir, ok := m.project(w, r)
 	if !ok {
 		return
@@ -175,6 +181,7 @@ func (m *Module) handleSaveReleaseIntent(w http.ResponseWriter, r *http.Request)
 	// 保存只做短时本机检查，随请求取消。遇到超时由用户刷新核对登记结果，不能后台补发执行。
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
+	in.access = releaseAccess{window: window, request: r}
 	if _, _, _, err := m.prepareReleaseIntent(ctx, dir, p, in); err != nil {
 		writeErr(w, 409, err)
 		return

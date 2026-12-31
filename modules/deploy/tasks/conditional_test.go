@@ -64,8 +64,13 @@ func TestScheduledSession(t *testing.T) {
 	if _, err = m.awaitSchedule(session.ctx, req); !errors.Is(err, delivery.ErrAutomationUnavailable) {
 		t.Fatal("错过窗口后仍尝试执行", err)
 	}
+	// 只有首帧还未到达时，旧预览也已属于原会话。单独重开定时发布必须拒绝它，且保留人工许可。
+	attempt := m.BeginReview()
 	m.SetAutomaticSession(false)
 	m.SetAutomaticSession(true)
+	if _, err = attempt.Prepare(t.Context(), req); !errors.Is(err, delivery.ErrReviewRequired) {
+		t.Fatal("定时预览借用了重新启用的会话", err)
+	}
 	if session.ctx.Err() == nil || session == m.session || len(m.reviews) != 1 || m.reviews[req.Confirmation].session != nil {
 		t.Fatal("启停未撤销旧授权或误删了人工确认")
 	}

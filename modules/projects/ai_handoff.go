@@ -208,7 +208,11 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 	id, tid := chi.URLParam(r, "id"), chi.URLParam(r, "tid")
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	generation := m.st.aiRuns.generation(id)
+	generation, enabled := m.st.aiRuns.begin(id)
+	if !enabled {
+		writeErr(w, http.StatusConflict, errAIContext)
+		return
+	}
 	owner := m.aiOwner(r)
 	if owner == "" || !m.st.allowsAI(ctx, id) {
 		writeErr(w, 403, errAIContext)

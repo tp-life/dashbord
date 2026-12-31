@@ -613,6 +613,11 @@ func (a *ProjectsAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeReco
 	if err := checkFieldVersion(rec); err != nil {
 		return syncer.ApplyResult{}, err
 	}
+	if !rec.Deleted {
+		if err := checkPortableFields(rec.EntityType, rec.Payload); err != nil {
+			return syncer.ApplyResult{}, err
+		}
+	}
 	// 脱敏会改变正文与摘要。先核对发送端版本，只向事务传递显式提交的安全字段名。
 	patch, err := legacyInput(rec, base)
 	if err != nil {
@@ -772,6 +777,11 @@ func (a *ProjectsAdapter) ApplyConflictPayload(ctx context.Context, entityType, 
 	defer a.st.endProjectWrite()
 	if err := a.requireRestoreComplete(ctx); err != nil {
 		return err
+	}
+	if !deleted {
+		if err := checkPortableFields(entityType, payload); err != nil {
+			return err
+		}
 	}
 	// 计划单项可在冲突中心回收。现存项目必须先预览，不能借冲突决议级联删除。部署仍交给其数据所有者。
 	if deleted && entityType == "group" {

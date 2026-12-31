@@ -90,6 +90,9 @@ func TestWorkflowServiceLostReply(t *testing.T) {
 	}{
 		{"丢失", "unknown", "acquire", true},
 		{"空白凭证", "unknown", "acquire", true},
+		{"重复状态", "unknown", "acquire", true},
+		{"派发前撤权", "error", "", false},
+		{"启动后命令撤权", "error", "acquire", true},
 		{"撤权", "error", "acquire,probe,stop", true},
 		{"取消后收到启动回执", "cancelled", "acquire,stop", false},
 	} {
@@ -97,6 +100,9 @@ func TestWorkflowServiceLostReply(t *testing.T) {
 		// 两个无参业务判断分别允许内置模块和禁止特权执行。撤权由处理器逐次决定，无外部服务。
 		bus := broker.New(func(string) bool { return true }, func() bool { return false })
 		m := &Module{Broker: bus}
+		// 模拟宿主权限查询，接收能力名（string），返回是否可用，无错误。只关闭项目命令，避免混淆两端拒绝。
+		allowed := tc.fault != "派发前撤权"
+		m.hostAllows = func(capability string) bool { return capability != "projects.scripts" || allowed }
 		req := workflowServiceRequest{Project: "p", Target: strings.Repeat("a", 64), Version: strings.Repeat("b", 64), Port: 34001}
 		var calls []string
 		// 消息处理器接收上下文、内置调用者及本地 JSON，返回回执字节或拒绝错误。调用与断言在同一协程串行执行。
@@ -116,6 +122,14 @@ func TestWorkflowServiceLostReply(t *testing.T) {
 						return nil, context.DeadlineExceeded
 					case "空白凭证":
 						reply.Lease = "  "
+					case "重复状态":
+						data, err := json.Marshal(reply)
+						if err != nil {
+							return nil, err
+						}
+						return append([]byte(`{"State":"existing",`), data[1:]...), nil
+					case "启动后命令撤权":
+						allowed = false
 					case "取消后收到启动回执":
 						cancel()
 					}

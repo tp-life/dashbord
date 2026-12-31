@@ -44,6 +44,7 @@ export {
   streamSSE,
   useCapability,
   useFeatures,
+  useInShellFrame,
   useLiveEvent,
   useModuleLabel,
   useRegisterShellCommands as useRegisterCommands,

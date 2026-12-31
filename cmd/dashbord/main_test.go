@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"dashbord/internal/store"
 	"github.com/tp-life/workbench/crypto"
 	"github.com/tp-life/workbench/module"
-	"dashbord/internal/store"
 	wbworkspace "github.com/tp-life/workbench/workspace"
 
 	"github.com/go-chi/chi/v5"
@@ -208,6 +208,7 @@ func TestDefaultHomeOrderPersistsAssetsWidgets(t *testing.T) {
 	}
 }
 
+// TestDeclarativeCatalogMatchesCanonicalDashbordOrder 接收测试上下文 t，无返回值。默认次序或功能归属变化时提示核对前后端登记。
 func TestDeclarativeCatalogMatchesCanonicalDashbordOrder(t *testing.T) {
 	want := []string{
 		"getting-started",
@@ -227,6 +228,13 @@ func TestDeclarativeCatalogMatchesCanonicalDashbordOrder(t *testing.T) {
 		"assets-overview",
 		"hot-rising",
 		"practice-today",
+		"practice-goals",
+		"practice-daily",
+		"practice-knowledge",
+		"practice-quick-review",
+		"practice-advice",
+		"practice-heatmap",
+		"practice-reports",
 		"codelab-reading",
 		"github-inbox",
 		"projects",

@@ -109,6 +109,30 @@ func TestAssistantStopWhileDecoding(t *testing.T) {
 		reject(route, raw, changeOwner)
 		owner = "first"
 	}
+	// 无参回调模拟上传期间完整停用并恢复模块，无返回值。确认已登记的读取被取消、停用期间无法新取材，
+	// 旧上传在恢复后也不能补签。正常预览仍由下方用例验证，避免全部拦截造成误判。
+	defer m.Stop()
+	reject("summary/preview", `{"days":7}`, func() {
+		inFlight, release := st.aiRuns.register(t.Context(), p.ID)
+		defer release()
+		m.Stop()
+		paused, done := st.aiRuns.register(t.Context(), p.ID)
+		defer done()
+		if inFlight.Err() == nil || paused.Err() == nil {
+			t.Fatal("停用期间仍可登记或继续读取")
+		}
+		for _, path := range []string{"ai/context", "tasks/t/workspace?handoff=1"} {
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/projects-hub/"+p.ID+"/"+path, nil))
+			if response.Code != http.StatusConflict || strings.Contains(response.Body.String(), p.Name) {
+				t.Fatal("停用期间仍可读取助手或交接窗口", path, response.Code)
+			}
+		}
+		if got := aiPost(t, m, p.ID+"/ai/summary/preview", map[string]int{"days": 7}); got.Code != http.StatusConflict {
+			t.Fatal("停用期间仍可申请新的模型预览", got.Code)
+		}
+		m.Start()
+	})
 	// 无参修改项目说明，无返回值。只改项目版本，不依赖停止代次，写入失败时立即终止。
 	reject("summary/preview", `{"days":7}`, func() {
 		p.Description = "上传期间修改"

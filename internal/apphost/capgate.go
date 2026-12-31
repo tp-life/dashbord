@@ -92,7 +92,8 @@ var capRules = []wbfeatures.CapRule{
 	capRule(http.MethodPost, "/projects/{id}/artifacts/import-local", features.CapFileBrowser),
 	capRule(http.MethodGet, "/projects/{id}/ws/build", features.CapLocalBuild),
 
-	// Practice: compile & run user code.
+	// 实验室与旧题库共用代码执行权限。关闭时仍允许本机编辑、人工评阅和版本保存。
+	capRule(http.MethodPost, "/practice/lab/run", features.CapCodeRunner),
 	capRule(http.MethodPost, "/practice/problems/{slug}/run", features.CapCodeRunner),
 
 	// Connectors: installing / controlling tools on this host, and its local shell.

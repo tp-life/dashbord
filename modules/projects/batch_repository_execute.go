@@ -109,7 +109,12 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 	defer cancel()
 	res := repoBatchResult{ID: p.ID, Outcome: "failed"}
 	revoked := repoBatchResult{ID: p.ID, Outcome: "skipped", Message: errBatchRevoked.Error()}
-	if !m.batchAuthorized(choice.access) {
+	// 无参复核函数返回当前操作能否继续，无错误。普通批量操作沿用原授权，单仓推送还要核对
+	// 选用检查的原用户与脚本权限。这里仅检查归属，已消费的回执不能再次用于发起推送。
+	authorized := func() bool {
+		return m.batchAuthorized(choice.access) && (check == "" || m.localCICurrent(ctx, m.localCIRun(p.ID, check, "push")))
+	}
+	if !authorized() {
 		return revoked
 	}
 	viaProxy := false
@@ -127,19 +132,19 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 		return res
 	}
 	defer cfg.cleanup()
-	if !m.batchAuthorized(choice.access) {
+	if !authorized() {
 		return revoked
 	}
 	// 代理或凭据准备可能等待。真正连接远端前重新读取账号版本与实际地址，防止按旧授权访问新目标。
 	address, addressErr := runGit(ctx, plan.Root, "remote", "get-url", "--all", "--", plan.remote)
 	if addressErr != nil || strings.TrimSuffix(string(address), "\n") != plan.address || m.batchCurrent(ctx, p.ID, plan.identity, true) == nil {
 		if ctx.Err() == nil {
-			m.invalidateLocalCI(p.ID, check, "push", "")
+			m.invalidateLocalCI(ctx, p.ID, check, "push", "")
 		}
 		res.Outcome, res.Message = "skipped", "仓库或账号已变化，请重新预览"
 		return res
 	}
-	if !m.batchAuthorized(choice.access) {
+	if !authorized() {
 		return revoked
 	}
 	if choice.Action == repository.BatchFetch {
@@ -154,7 +159,7 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 		return res
 	}
 	head, err := batchRemoteHead(ctx, plan, cfg)
-	if !m.batchAuthorized(choice.access) {
+	if !authorized() {
 		return revoked
 	}
 	if err != nil {
@@ -163,7 +168,7 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 	}
 	if head != plan.To {
 		// 已观测到上游偏离检查时的目标，后续即使远端被移回原提交也必须重新检查。
-		m.invalidateLocalCI(p.ID, check, "push", "")
+		m.invalidateLocalCI(ctx, p.ID, check, "push", "")
 		res.Outcome, res.Message = "skipped", "远端已变化，请先抓取并核对"
 		return res
 	}
@@ -171,7 +176,7 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 	fresh, err := m.st.GetProject(p.ID)
 	if err != nil || !fresh.UpdatedAt.Equal(p.UpdatedAt) || fresh.LocalDir != p.LocalDir {
 		if err == nil {
-			m.invalidateLocalCI(p.ID, check, "push", "")
+			m.invalidateLocalCI(ctx, p.ID, check, "push", "")
 		}
 		res.Outcome, res.Message = "skipped", "项目已变化，尚未推送"
 		return res
@@ -181,7 +186,7 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 	after, e2 := current.fingerprint(fresh, choice)
 	if err != nil || e1 != nil || e2 != nil || before != after {
 		if ctx.Err() == nil {
-			m.invalidateLocalCI(p.ID, check, "push", "")
+			m.invalidateLocalCI(ctx, p.ID, check, "push", "")
 		}
 		res.Outcome, res.Message = "skipped", "推送前现场已变化，请重新核对"
 		return res
@@ -196,11 +201,11 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 	}
 	// 查询远端、重新取证和验证本机检查均可能跨过停用。最后一次核对覆盖这段等待，
 	// 已送出的推送无法撤回，失去权限后不得再连接远端查询，也不能把它标记为未执行。
-	if !m.batchAuthorized(choice.access) {
+	if !authorized() {
 		return revoked
 	}
 	_, pushErr := runRemoteArgs(ctx, plan.Root, "push", cfg, plan.gitArgs)
-	if !m.batchAuthorized(choice.access) {
+	if !authorized() {
 		return repoBatchResult{ID: p.ID, Outcome: "unconfirmed", Message: "推送已发出，权限变化后请核对远端实际提交"}
 	}
 	actual, readErr := batchRemoteHead(ctx, plan, cfg)

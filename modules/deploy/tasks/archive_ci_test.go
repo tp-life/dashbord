@@ -130,6 +130,29 @@ func TestArchiveCIReview(t *testing.T) {
 	if _, err = m.confirmReview(t.Context(), req); err != nil {
 		t.Fatal("新确认无法使用", err)
 	}
+	// 无参、无返回值。在旧请求读 CI 时，新窗口完成预览后断开。撤销只能清除许可，
+	// 不能使旧请求再次取得同一任务号的签发资格。新预览失败直接终止用例。
+	f.duringRead = func() {
+		next, readErr := m.PrepareReview(t.Context(), req)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		m.DiscardReview(next.Confirmation)
+	}
+	if _, err = m.PrepareReview(t.Context(), req); !errors.Is(err, delivery.ErrReviewRequired) || len(m.reviews) != 0 {
+		t.Fatal("新窗口断开后旧请求重新签发了确认", err)
+	}
+	// 请求体和权限检查可能等到重启后才完成。两种旧请求都应在访问平台之前被拒绝。
+	early := m.BeginReview()
+	m.SetDeliveryEnabled(false)
+	disabled := m.BeginReview()
+	m.SetDeliveryEnabled(true)
+	for _, stale := range []ReviewAttempt{early, disabled} {
+		queries := f.queries
+		if _, err = stale.Prepare(t.Context(), req); !errors.Is(err, delivery.ErrReviewRequired) || queries != f.queries {
+			t.Fatal("入口等待跨越停用后仍进入取证", err)
+		}
+	}
 	// 无参、无返回值或错误。在同一次人工预览中关闭并重开模块，验证只检查当前开关值不足以隔离旧响应。
 	f.duringRead = func() {
 		m.SetDeliveryEnabled(false)

@@ -1,4 +1,5 @@
 /** 编程实验室只在本人确认时保存整份修订。切换身份立即清空页面，跨端刷新只重新读取目录，不替换正在编辑的文件。 */
+import { StudyGuide } from './StudyGuide'
 import { Extension } from './StudyExtensions'
 import { useEffect, useRef, useState } from 'react'
 import { api, Card, Notice, Page, PageHeader } from './runtime'
@@ -45,7 +46,7 @@ export function LabView({ draftGoal, rev, review, pattern, workshop }: Props) {
   }, [rev, refresh, locked, workshop])
   return <Page>
     <PageHeader title={workshop ? '项目实战' : '编程实验室'} description={workshop ? 'Go 缓存服务 · 八阶段累计验收 · 仅在隔离容器执行' : '用标准输入输出验证多文件程序。按版本保存代码、用例与评阅，运行日志只留在本页。'}
-      actions={<button className="ui-btn" onClick={() => { lock(false); reload(n => n + 1) }}>刷新运行环境</button>} />
+      actions={<div className="flex flex-wrap gap-2">{!workshop && <StudyGuide current="lab" />}<button className="ui-btn" onClick={() => { lock(false); reload(n => n + 1) }}>刷新运行环境</button></div>} />
     {error && <Notice tone="error">{error}</Notice>}
     {locked ? <Notice>工作区已锁定。回到原账号后请重新加载。</Notice> : directory ?
       <Workspace draftGoal={draftGoal} course={directory.course} pattern={pattern} key={directory.scope} directory={directory} review={review} refresh={() => reload(n => n + 1)} /> : !error && <Notice>正在读取实验目录和本机环境…</Notice>}

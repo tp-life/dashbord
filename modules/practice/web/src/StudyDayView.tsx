@@ -1,7 +1,7 @@
 // 今日学习的计划、恢复和专注入口。建议、编辑草案与已采纳基线分离，实时刷新不能覆盖用户尚未提交的选择。
 import { createPortal } from 'react-dom'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Lock, Play, Trash2, Unlock } from 'lucide-react'
+import { ArrowDown, ArrowUp, BookOpen, Code2, Lock, Play, Target, Trash2, Unlock } from 'lucide-react'
 import { api, Card, Dialog, Notice, Tag } from './runtime'
 import { errText, newID } from './shared'
 import { useStudyProgress } from './studyProgress'
@@ -11,6 +11,7 @@ import type { ReviewAccess, TodayDisplay } from './api'
 import { RecordInfo, recordLink, useRecords } from './GoalRecords'
 import { StudyCalendar } from './StudyCalendar'
 import { PlanComparison, PlanDiff, needsProgressReview } from './PlanComparison'
+import { Extension } from './StudyExtensions'
 import { DispatchEditor, modeNames } from './DispatchEditor'
 import { ReviewDownloads } from './ReviewDownloads'
 import { OfflineSetup } from './OfflineSetup'
@@ -286,6 +287,9 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
   const blocked = current?.done || !!current && refused.has(current.id)
   const action = data.action
   const showSuggestion = !draft && budget === undefined && !zone
+  // 新账号也会收到题库推荐。首访以服务端学习记录为准，只有未采纳的建议可收起，草稿、离线回执和错误仍然可见。
+  const firstVisit = action.kind === 'start' && showSuggestion && !a.plan && !a.merged &&
+    !progress.entries.length && !progress.broken && !retry && !warning
   const urgent = action.kind === 'review' && showSuggestion
   const shortBudget = Math.min(plan.budget || 15, 15)
   const canSwitch = !preview && plan.items.some(t => !a.done[t.id] && t.id !== (current?.task.id ?? next?.id))
@@ -433,6 +437,8 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
 
   /** cancel 无参数，放弃当前预览并重新读取最后确认版本。网络异常交给加载区域展示。 */
   function cancel() {
+    // 五分钟预览会主动定位任务列表，取消后恢复新手首屏，避免把自动展开误当成用户偏好。
+    if (action.kind === 'start') setExpanded(false)
     quick.current = false
     setPrepared('')
     setDraft(undefined); setBudget(undefined); setZone(''); setRetry(undefined); setError(''); refresh(n => n + 1)
@@ -457,7 +463,7 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
       {!preview && !a.merged && readyFocus && <button className="ui-btn ui-btn-primary" disabled={disabled}
         onClick={() => startFocus(readyFocus)}>开始 25 分钟自由专注</button>}
       {/* 复用同一份预览和任务列表。手机按钮只调整待核对的预算，不改已确认的时区、锁定项或历史时长。 */}
-      {!draft && !a.merged && createPortal(<div className="fixed inset-x-0 z-10 flex justify-center gap-2 border-t border-hairline bg-surface py-1 pl-2 pr-16 sm:hidden"
+      {!draft && !a.merged && !firstVisit && createPortal(<div className="fixed inset-x-0 z-10 flex justify-center gap-2 border-t border-hairline bg-surface py-1 pl-2 pr-16 sm:hidden"
         style={{ bottom: 'calc(var(--mobile-nav-h, env(safe-area-inset-bottom)) + var(--ticker-h, 0px) + 3rem)' }}>
         <button className="ui-btn min-h-11 flex-1" onClick={revealTasks}>今日任务 · {plan.items.length}</button>
         <button className="ui-btn min-h-11 flex-1" disabled={disabled} onClick={previewShort}>5 分钟练习</button>
@@ -465,11 +471,18 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
       {action.kind === 'start' && showSuggestion && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-surface-subtle p-4">
         <div className="min-w-0 space-y-1">
           <h3 className="font-semibold text-ink">今天想学什么？</h3>
-          <p className="text-muted">选一个方向，按每天可用的时间安排第一步。无需配置 AI。</p>
+          <p className="text-muted">先试 5 分钟，写下一个问题并尝试回答。想每天接着学，再创建目标。</p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <a href="#practice/goals:start" className="ui-btn ui-btn-primary">创建首个目标</a>
-          <a href="#practice/training" className="ui-btn">自由练习</a>
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
+          {firstVisit && <button className="ui-btn ui-btn-primary min-h-10" disabled={disabled} onClick={previewShort}>
+            <Play aria-hidden="true" size={15} />5 分钟练习
+          </button>}
+          <a href="#practice/goals:start" className={'ui-btn min-h-10 ' + (firstVisit ? '' : 'ui-btn-primary')}>
+            <Target aria-hidden="true" size={15} />创建首个目标
+          </a>
+          <Extension name="english"><a href="#practice/english" className="ui-btn min-h-10"><BookOpen aria-hidden="true" size={15} />练英语</a></Extension>
+          <Extension name="lab"><a href="#practice/lab" className="ui-btn min-h-10"><Code2 aria-hidden="true" size={15} />写代码</a></Extension>
+          {!firstVisit && <a href="#practice/training" className="ui-btn">自由练习</a>}
         </div>
       </div>}
       {action.kind === 'return' && showSuggestion && <div className="space-y-2 rounded-xl bg-surface-subtle p-4">
@@ -524,14 +537,18 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
         {!urgent && <a className="ui-btn" href="#practice/review">快速复习</a>}
         </div>
       </div>}
-      {showSuggestion && !retry && progress.scope && <StudyHandoff key={progress.scope} scope={progress.scope} sessions={sessions}
+      {showSuggestion && (!firstVisit || expanded) && !retry && progress.scope && <StudyHandoff key={progress.scope} scope={progress.scope} sessions={sessions}
         entries={progress.entries} broken={progress.broken} disabled={disabled || a.merged || progress.saving}
         refresh={() => refresh(n => n + 1)} revoke={clear} resume={(session, offset) => setRunning({ session, offset })} />}
       {compact && <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="min-w-0 flex-1 break-words text-muted">{upcoming ? '接下来 · ' + upcoming.title : '完成后可查看今日总结'}</span>
         <button className="ui-btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起安排' : '全部安排'}</button>
       </div>}
-      {!collapsed && <>
+      {firstVisit && <button type="button" className="text-sm text-primary" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? '收起更多安排' : '更多安排 · ' + (plan.items.length ? plan.items.length + ' 项推荐任务、' : '') + '自定时间和离线学习'}
+      </button>}
+      {!collapsed && (!firstVisit || expanded) && <>
+      {firstVisit && <a href="#practice/training" className="ui-btn">自由练习</a>}
       {data.goals.length > 0 && <details>
         <summary className="cursor-pointer text-muted">目标进度 · {data.goals.length} 个进行中</summary>
         {data.goals.map(goal => <div key={goal.id} className="flex flex-wrap items-center gap-2 py-2">
@@ -581,7 +598,7 @@ export function StudyDayView({ workspace, availability, quickFocus, rev, density
             {action.kind !== 'start' && <a href="#practice/training" className="ui-btn">自由练习</a>}
             {(emptySource === 'no_catalog' || emptySource === 'paid_only') && <a href="#practice/problems" className="ui-btn">查看题库</a>}
             {emptySource === 'unavailable' && <button className="ui-btn" disabled={loading} onClick={() => refresh(n => n + 1)}>重试读取题库</button>}
-            {!current && <button className="ui-btn hidden sm:inline-flex" disabled={disabled} onClick={previewShort}>5 分钟练习</button>}
+            {!current && !firstVisit && <button className="ui-btn hidden sm:inline-flex" disabled={disabled} onClick={previewShort}>5 分钟练习</button>}
           </>}
         </div>
       </div>}

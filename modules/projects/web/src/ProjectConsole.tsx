@@ -10,7 +10,7 @@ import { useResourceSuspension, useResourceWindow } from './useResourceVisibilit
 import { appendLog, consoleLines, consolePages, emptyLog, inConsolePage, type ConsoleLog, type ConsolePage } from './consoleModel'
 
 /** focus 表示一次显式定位，重复点击同一运行也可再次展开。普通后台状态更新不抢占当前任务。 */
-interface Props { project: HubProject; focus?: { id: string; project: string } }
+interface Props { project: HubProject; focus?: { id: string; project: string }; docked?: boolean }
 const statuses = { running: '运行中', error: '失败', success: '成功', cancelled: '已停止' }
 
 /** 接收 project（项目与本机绑定）和 focus（外部定位），返回能力范围内的控制台。权限撤销时立即销毁内存视图，无异常。 */
@@ -21,7 +21,7 @@ export function ProjectConsole(props: Props) {
 }
 
 /** 接收项目及可选定位请求，返回项目内共用的任务列表和单一活动日志。网络失败保留上次结果供核对，不自动重发写操作。 */
-function ConsoleBody({ project, focus }: Props) {
+function ConsoleBody({ project, focus, docked }: Props) {
   const { notify, confirm } = useShell()
   const [mode, setMode] = useState<'open' | 'folded' | 'closed'>('folded')
   const [page, setPage] = useState<ConsolePage>('运行')
@@ -118,8 +118,10 @@ function ConsoleBody({ project, focus }: Props) {
       } })
   }
 
-  return <section aria-label="项目控制台" className="sticky bottom-0 z-20 mt-auto min-w-0 rounded-t-lg border border-hairline bg-surface text-[12px] shadow-sm">
-    <div className="flex min-h-9 items-center gap-1 px-2">
+  return <section aria-label="项目控制台" className={docked
+    ? 'flex min-h-0 min-w-0 flex-col border-t border-hairline bg-surface text-[12px] shadow-[0_-1px_3px_rgb(15_23_42/0.04)]'
+    : 'min-w-0 rounded-lg border border-hairline bg-surface text-[12px] shadow-sm'}>
+    <div className="flex min-h-9 shrink-0 items-center gap-1 px-2 sm:px-3">
       <button type="button" className="ui-btn ui-btn-ghost h-7 shrink-0" aria-expanded={open} title={open ? '折叠控制台，保留运行' : '展开控制台'}
         onClick={() => { if (!open) void load(); setMode(open ? 'folded' : 'open') }}>
         {open ? <ChevronDown size={14} /> : <ChevronUp size={14} />} 控制台
@@ -133,7 +135,7 @@ function ConsoleBody({ project, focus }: Props) {
       {mode !== 'closed' && <button type="button" className="ui-btn ui-btn-ghost h-7 px-2" aria-label="关闭控制台，保留任务"
         onClick={() => setMode('closed')}><X size={14} /></button>}
     </div>
-    {open && <div className="flex h-[min(42vh,430px)] min-h-48 min-w-0 flex-col overflow-auto border-t border-hairline-soft">
+    {open && <div className={'flex h-[min(42vh,430px)] min-w-0 flex-col overflow-auto border-t border-hairline-soft ' + (docked ? 'min-h-0' : 'min-h-48')}>
       {readError && <Notice tone="error">{readError}</Notice>}
       {page === '终端' ? (visibility > 0 && <TerminalPage key={visibility} project={project} />) : <>
         <div className="flex shrink-0 items-center gap-2 overflow-x-auto px-3 py-1.5">

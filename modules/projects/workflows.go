@@ -1,9 +1,9 @@
+// 从本机工作树读取 CI 定义。列表、模板与单文件编辑共用目录及文件校验，避免不同入口对链接处理不一致。
 package projects
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"sort"
 	"strings"
 
@@ -38,12 +38,19 @@ type LocalWorkflow struct {
 	Error        string          `json:"error,omitempty"` // YAML that does not parse
 }
 
+// localWorkflows 接收 dir（string，工作树路径），返回按路径排序的本地工作流。
+// 目录不可用时返回空列表，跳过无法完整读取的文件，避免在项目概览泄露本机路径。
 func localWorkflows(dir string) []LocalWorkflow {
 	out := []LocalWorkflow{}
 	if strings.TrimSpace(dir) == "" {
 		return out
 	}
-	entries, err := os.ReadDir(filepath.Join(dir, workflowsDir))
+	root, err := openCIDirectory(dir, nil)
+	if err != nil {
+		return out
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return out
 	}
@@ -52,7 +59,7 @@ func localWorkflows(dir string) []LocalWorkflow {
 		if e.IsDir() || !(strings.HasSuffix(n, ".yml") || strings.HasSuffix(n, ".yaml")) {
 			continue
 		}
-		raw, err := readHead(filepath.Join(dir, workflowsDir, n), 512<<10)
+		raw, err := readCIFile(root, n)
 		if err != nil {
 			continue
 		}

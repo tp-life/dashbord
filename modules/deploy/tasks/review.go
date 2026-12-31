@@ -62,9 +62,8 @@ type DeliveryReview struct {
 
 // reviewPermit 保存输入与各实例独立摘要，避免长期持有命令、主机凭据、路径或文件正文。
 type reviewPermit struct {
-	// 同一任务号可能收到不同时段的预览。按开始读取的顺序区分，防止慢响应替换较新的用户选择。
+	// 任务号用于替换同一目标和归档下尚未提交的旧时段。
 	requestID  string
-	order      uint64
 	session    *automaticSession
 	plan       delivery.ConditionalPlan
 	input      string
@@ -319,18 +318,72 @@ func (m *DeployManager) checkArchive(ctx context.Context, project, number string
 	return run, nil
 }
 
-// PrepareReview 接收 ctx（请求上下文）和 req（带请求号及所见版本的意图），返回五分钟内有效的确认预览或错误。
-// 只在短锁内清除过期项和签发，限制常驻数量。内存属于执行进程，重启失效，永不写同步与备份。
-func (m *DeployManager) PrepareReview(ctx context.Context, req DeployTaskRequest) (DeliveryReview, error) {
-	// 只在读取证据前后持锁。停用期间直接拒绝，重新启用也不能让旧请求借用新的发布权限。
+// reviewLimit 同时限制未用确认数量和本机签发历史，避免长连接导致无法释放的任务索引。
+const reviewLimit = 512
+
+// issuedReview 只保留任务号和预览发起顺序，不保存确认号、凭据或目标配置。
+type issuedReview struct {
+	requestID string
+	order     uint64
+}
+
+// ReviewAttempt 在接收正文或等待本机授权前固定模块与定时会话。只在本次请求使用，不参与同步和备份。
+type ReviewAttempt struct {
+	manager              *DeployManager
+	session              *automaticSession
+	epoch, order, issued uint64
+}
+
+// BeginReview 无参数，返回本次预览的起始状态，无错误。停用时返回无效值，重新启用也不能补领。
+func (m *DeployManager) BeginReview() ReviewAttempt {
 	m.admission.Lock()
+	defer m.admission.Unlock()
 	if m.reviewsDisabled {
-		m.admission.Unlock()
-		return DeliveryReview{}, delivery.ErrReviewRequired
+		return ReviewAttempt{}
 	}
 	m.reviewOrder++
-	epoch, order := m.reviewEpoch, m.reviewOrder
+	return ReviewAttempt{manager: m, session: m.session, epoch: m.reviewEpoch, order: m.reviewOrder, issued: m.reviewCount}
+}
+
+// supersededLocked 接收 id（string，取证后确定的任务号），返回本次预览是否已过时，无错误。
+// 调用者持有受理锁并已核对模块代次。定时任务号取决于归档与运行，读取前无法按号登记。
+// 若读取期间整圈历史都已被覆盖，无法证明没有更新的同号选择，要求用户重新预览。
+func (a ReviewAttempt) supersededLocked(id string) bool {
+	m := a.manager
+	if m.reviewCount-a.issued > reviewLimit {
+		return true
+	}
+	for n := a.issued; n < m.reviewCount; n++ {
+		item := m.reviewHistory[n%reviewLimit]
+		if item.requestID == id && item.order >= a.order {
+			return true
+		}
+	}
+	return false
+}
+
+// PrepareReview 接收 ctx（context.Context，请求上下文）和 req（DeployTaskRequest，已取得的意图），
+// 返回至多五分钟有效的预览或核对错误。需要等待外部输入的入口应先调用 BeginReview。
+func (m *DeployManager) PrepareReview(ctx context.Context, req DeployTaskRequest) (DeliveryReview, error) {
+	return m.BeginReview().Prepare(ctx, req)
+}
+
+// Prepare 接收 ctx（context.Context，请求上下文）和 req（DeployTaskRequest，用户意图），返回预览或失效、取证错误。
+// 只在取证前后短暂持锁，单独关闭定时授权不影响人工任务，跨越模块停用则两者均失效。
+func (a ReviewAttempt) Prepare(ctx context.Context, req DeployTaskRequest) (DeliveryReview, error) {
+	m := a.manager
+	if m == nil {
+		return DeliveryReview{}, delivery.ErrReviewRequired
+	}
+	m.admission.Lock()
+	stale := m.reviewsDisabled || m.reviewEpoch != a.epoch || req.Level == delivery.Conditional && m.session != a.session
 	m.admission.Unlock()
+	if stale {
+		return DeliveryReview{}, delivery.ErrReviewRequired
+	}
+	if err := ctx.Err(); err != nil {
+		return DeliveryReview{}, err
+	}
 
 	view, permit, err := m.inspectReview(ctx, req)
 	if err != nil {
@@ -352,40 +405,34 @@ func (m *DeployManager) PrepareReview(ctx context.Context, req DeployTaskRequest
 	if err := ctx.Err(); err != nil {
 		return DeliveryReview{}, err
 	}
-	if m.reviewsDisabled || m.reviewEpoch != epoch {
+	if m.reviewsDisabled || m.reviewEpoch != a.epoch || a.supersededLocked(view.RequestID) {
 		return DeliveryReview{}, delivery.ErrReviewRequired
 	}
 	now := time.Now().UTC()
-	if permit.session != nil && (permit.session != m.session || permit.plan.CheckScheduled(now) != nil || req.AuthorizeOnce) {
+	if permit.session != nil && (permit.session != a.session || permit.session != m.session || permit.plan.CheckScheduled(now) != nil || req.AuthorizeOnce) {
 		return DeliveryReview{}, errors.New("请在当前设备选择未来 24 小时内的开始时间并重新预览")
 	}
 	if m.reviews == nil {
 		m.reviews = make(map[string]reviewPermit)
 	}
 	for key, item := range m.reviews {
-		if !now.Before(item.expires) {
-			delete(m.reviews, key)
-			continue
-		}
-		// 定时任务号由目标和归档派生，不含开始时间。重选时段后旧窗口不能再抢先登记。
-		// 先比较请求顺序再替换，保持同一任务号最多有一个待确认许可，其他任务互不影响。
-		if item.requestID == view.RequestID {
-			if item.order > order {
-				return DeliveryReview{}, delivery.ErrReviewRequired
-			}
+		// 先核对签发历史再删除旧确认，避免迟到的查询清空用户刚刚取得的新确认。
+		if !now.Before(item.expires) || item.requestID == view.RequestID {
 			delete(m.reviews, key)
 		}
 	}
-	if len(m.reviews) >= 512 {
+	if len(m.reviews) >= reviewLimit {
 		return DeliveryReview{}, errors.New("本机待确认计划过多，请稍后重新预览")
 	}
+	m.reviewHistory[m.reviewCount%reviewLimit] = issuedReview{requestID: view.RequestID, order: a.order}
+	m.reviewCount++
 	view.Confirmation = uuid.NewString()
 	view.Expires = now.Add(reviewTTL)
 	// 窗口开始后不能补领许可，预览期限取五分钟和开始时刻中较早者。
 	if permit.session != nil && permit.plan.From.Before(view.Expires) {
 		view.Expires = permit.plan.From
 	}
-	permit.requestID, permit.order = view.RequestID, order
+	permit.requestID = view.RequestID
 	permit.expires = view.Expires
 	m.reviews[view.Confirmation] = permit
 	return view, nil

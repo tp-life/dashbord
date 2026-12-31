@@ -99,6 +99,17 @@ func (m *Module) setExecutionEnabled(enabled bool) {
 	}
 	e.mu.Unlock()
 
+	// 评审、建单和 CI 共用启用周期。停用先改变周期，使在途外部请求无法沿用旧授权。
+	m.reviews.setEnabled(enabled)
+	if !enabled {
+		// 清理尚未领取的批准，避免恢复后旧票据仍占满容量。已经领取的请求在发出前再次检查周期。
+		for _, approvals := range []*actionApprovals{&m.ciApprovals, &m.localCIApprovals} {
+			approvals.mu.Lock()
+			clear(approvals.pending)
+			approvals.mu.Unlock()
+		}
+	}
+
 	// 和实际启动一样先取项目操作锁，再取批准锁。进程已入册才能越过停用边界，排队中的旧批准一律失效。
 	m.opMu.Lock()
 	m.repoBatches.setEnabled(enabled)

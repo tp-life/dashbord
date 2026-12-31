@@ -263,7 +263,11 @@ func (m *Module) assistantMaterial(ctx context.Context, access assistantAccess, 
 func (m *Module) handleAIContext(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	id, task := chi.URLParam(r, "id"), r.URL.Query().Get("task_id")
-	generation := m.st.aiRuns.generation(id)
+	generation, enabled := m.st.aiRuns.begin(id)
+	if !enabled {
+		writeErr(w, http.StatusConflict, errAIContext)
+		return
+	}
 	owner := m.aiOwner(r)
 	if owner == "" {
 		writeErr(w, 403, errAIContext)
@@ -361,12 +365,16 @@ func (m *Module) handleAIAsk(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	result, err := completedAIText(ctx, client, req, 64000)
+	if errors.Is(err, errAIContext) {
+		writeErr(w, http.StatusConflict, errAIContext)
+		return
+	}
 	if err != nil {
 		writeErr(w, 502, err)
 		return
 	}
 	inference, gaps, suggestion := disclosure.SplitAnswer(safetext.Clean(result))
-	if !scope.recheck(ctx) {
+	if !scope.canDeliver(ctx, r, m) {
 		writeErr(w, 409, errAIContext)
 		return
 	}

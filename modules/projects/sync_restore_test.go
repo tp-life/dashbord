@@ -120,3 +120,53 @@ func TestRestoreProjectRecordOrder(t *testing.T) {
 		t.Fatalf("快照恢复产生出站记录 %d %v", n, err)
 	}
 }
+
+// TestSnapshotInputAgreement 接收 t（*testing.T，独立空库），无返回值。
+// 同一来源在选择器、整份预览或直接写入中被区别对待，泄露载荷，或失败后有提交、恢复代次及出站变化时失败。
+func TestSnapshotInputAgreement(t *testing.T) {
+	wb, st := openTestProjectsStore(t)
+	a := NewProjectsAdapter(st)
+	ctx := t.Context()
+	epoch := st.restoreEpoch.Load()
+	// record 接收 kind、id 和 body（string，实体类型、身份与原始正文），返回带真实摘要的记录。样例不是有效 JSON 时中止用例。
+	record := func(kind, id, body string) syncer.ChangeRecord {
+		t.Helper()
+		row, err := encodeProjectRecord(kind, id, json.RawMessage(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	project := record("project", "p", `{"name":"原始项目"}`)
+	removed := syncer.ChangeRecord{EntityType: "project", EntityID: "p", Deleted: true}
+	replaced := project
+	replaced.Payload = json.RawMessage(`{"name":"fixture-private"}`)
+	for _, rows := range [][]syncer.ChangeRecord{
+		{project, removed}, {removed, project}, {removed, removed}, {replaced},
+		{record("project", "p", `{"name":"fixture-private","stage":"future"}`)},
+		{record("project", "p", `{"name":"fixture-private","ai_policy":"future"}`)},
+		{record("project", "p", `{"name":"fixture-private","knowledge":{"doc":0}}`)},
+		{record("project", "p", `{"name":"fixture-private","brief_templates":{"bad":{}}}`)},
+		{project, record("milestone", "m", `{"project_id":"p","title":"fixture-private","weight":-1}`)},
+	} {
+		_, options := a.RestoreOptionsV1(ctx, rows, "", 0, 10)
+		_, preview := a.PreviewRestoreV1(ctx, rows, nil, false)
+		res, write := a.RestoreSnapshot(ctx, rows, syncer.ApplyOpts{})
+		for _, failure := range []error{options, preview, write} {
+			if failure == nil || strings.Contains(failure.Error(), "fixture-private") {
+				t.Fatal("损坏的快照通过校验或泄露正文", failure)
+			}
+		}
+		// 事务若已写入父项目，末项失败必须回滚。读取在恢复返回后执行，不能与恢复事务争用连接。
+		if _, err := st.GetProject("p"); !errors.Is(err, ErrNotFound) || res.Restored != 0 || st.restoreEpoch.Load() != epoch {
+			t.Fatal("无效快照改变了本机项目或恢复代次", res, err)
+		}
+	}
+	if count, err := wb.PendingOutboxCount(SyncModProjects); err != nil || count != 0 {
+		t.Fatal("拒绝恢复产生同步回环", count, err)
+	}
+	// 单独出现的历史墓碑仍然跳过，不构造业务删除，也不计入恢复数量。
+	if res, err := a.RestoreSnapshot(ctx, []syncer.ChangeRecord{removed}, syncer.ApplyOpts{}); err != nil || res.Restored != 0 {
+		t.Fatal("旧墓碑兼容性异常", res, err)
+	}
+}

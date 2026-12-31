@@ -3,12 +3,18 @@ package weekly_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	wbbroker "github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/module"
 
 	"dashbord/internal/weekly"
 	"dashbord/internal/weekly/preferences"
@@ -165,5 +171,99 @@ func TestWeeklyLatestCapabilityAndNextStepsExtraction(t *testing.T) {
 	res, err = capLatest.Invoke(t.Context(), b, "schedule", weekly.WeeklyLatestReq{})
 	if err != nil || res.Week != "" || len(res.NextSteps) != 0 {
 		t.Fatal("失权后返回旧版缓存", err)
+	}
+}
+
+type countingReporter struct {
+	module.Module
+	id    string
+	calls atomic.Int32
+	delay time.Duration
+}
+
+func (r *countingReporter) ID() string { return r.id }
+func (r *countingReporter) WeeklyStats(context.Context, time.Time, time.Time) (module.WeeklySection, error) {
+	if r.delay > 0 {
+		time.Sleep(r.delay)
+	}
+	r.calls.Add(1)
+	return module.WeeklySection{Module: r.id, Title: r.id, Metrics: []module.WeeklyMetric{{Label: "项", Current: 1}}}, nil
+}
+
+func TestWeeklyCurrent_ParallelAndCachedWithPermissionIsolation(t *testing.T) {
+	st := &memoryRepo{cfg: preferences.DefaultWeeklyReviewSettings()}
+	r1 := &countingReporter{id: "notes", delay: 40 * time.Millisecond}
+	r2 := &countingReporter{id: "rss", delay: 40 * time.Millisecond}
+	r3 := &countingReporter{id: "hot", delay: 40 * time.Millisecond}
+	hotEnabled := true
+	w := weekly.New(st, r1, r2, r3)
+	w.FeatureEnabled = func(id string) bool {
+		if id == "hot" {
+			return hotEnabled
+		}
+		return true
+	}
+
+	router := chi.NewRouter()
+	w.Mount(router)
+
+	fetch := func() []string {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/workspace/weekly/current", nil)
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Sections []module.WeeklySection `json:"sections"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, 0, len(body.Sections))
+		for _, s := range body.Sections {
+			ids = append(ids, s.Module)
+		}
+		return ids
+	}
+
+	// First request runs reporters in parallel and preserves declaration order.
+	start := time.Now()
+	got1 := fetch()
+	elapsed := time.Since(start)
+	if strings.Join(got1, ",") != "notes,rss,hot,activity" {
+		t.Fatalf("first sections = %v", got1)
+	}
+	if elapsed >= 110*time.Millisecond {
+		t.Fatalf("expected parallel execution (<110ms), took %v", elapsed)
+	}
+	if r1.calls.Load() != 1 || r2.calls.Load() != 1 || r3.calls.Load() != 1 {
+		t.Fatalf("unexpected call counts after first request: %d,%d,%d", r1.calls.Load(), r2.calls.Load(), r3.calls.Load())
+	}
+
+	// Second request within TTL hits cache without re-invoking reporters.
+	got2 := fetch()
+	if strings.Join(got2, ",") != "notes,rss,hot,activity" {
+		t.Fatalf("cached sections = %v", got2)
+	}
+	if r1.calls.Load() != 1 || r2.calls.Load() != 1 || r3.calls.Load() != 1 {
+		t.Fatalf("expected cache hit, got calls: %d,%d,%d", r1.calls.Load(), r2.calls.Load(), r3.calls.Load())
+	}
+
+	// Disabling a feature immediately changes cache key and omits disabled source.
+	hotEnabled = false
+	got3 := fetch()
+	if strings.Join(got3, ",") != "notes,rss,activity" {
+		t.Fatalf("after disabling hot = %v", got3)
+	}
+	if r1.calls.Load() != 2 || r2.calls.Load() != 2 || r3.calls.Load() != 1 {
+		t.Fatalf("unexpected call counts after disable: %d,%d,%d", r1.calls.Load(), r2.calls.Load(), r3.calls.Load())
+	}
+
+	// Explicit invalidation forces recomputation.
+	w.InvalidateSectionsCache()
+	_ = fetch()
+	if r1.calls.Load() != 3 {
+		t.Fatalf("expected recompute after invalidation, got %d calls", r1.calls.Load())
 	}
 }

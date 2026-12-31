@@ -1,27 +1,44 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Bell } from 'lucide-react'
+import { authLostEvent } from '@workbench/shell'
 import { useLiveEvent } from './runtime'
 import { StatusDot, Tag } from './runtime'
 import { Widget } from './runtime'
 import { errText, githubApi, type InboxSnapshot } from './api'
 
+let githubInboxCache: { snap: InboxSnapshot; at: number } | null = null
+let githubAuthBound = false
+function ensureGithubAuthReset() {
+  if (githubAuthBound || typeof window === 'undefined') return
+  githubAuthBound = true
+  window.addEventListener(authLostEvent(), () => {
+    githubInboxCache = null
+  })
+}
+
 /** 首页 › GitHub 动态: what waits for the user first, then the newest updates. */
 export function GitHubInboxWidget({ active = true }: { active?: boolean }) {
-  const [snap, setSnap] = useState<InboxSnapshot | null>(null)
+  ensureGithubAuthReset()
+  const [snap, setSnap] = useState<InboxSnapshot | null>(() => githubInboxCache?.snap ?? null)
   const [error, setError] = useState('')
-  const load = useCallback(() => {
+  const load = useCallback((force = false) => {
     if (!active) return
+    if (!force && githubInboxCache && Date.now() - githubInboxCache.at < 3_000) return
     githubApi.inbox().then(
       (s) => {
+        githubInboxCache = { snap: s, at: Date.now() }
         setSnap(s)
         setError('')
       },
       (e) => setError(errText(e, '加载失败')),
     )
   }, [active])
-  useEffect(load, [load])
+  useEffect(() => { load(false) }, [load])
   useLiveEvent((ev) => {
-    if (ev.type === 'github.changed' || ev.type === 'reset') load()
+    if (ev.type === 'github.changed' || ev.type === 'reset') {
+      githubInboxCache = null
+      load(true)
+    }
   })
   const items = snap?.items || []
   const shown = [...items.filter((it) => it.action), ...items.filter((it) => !it.action)].slice(0, 5)

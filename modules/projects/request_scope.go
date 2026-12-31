@@ -81,20 +81,30 @@ func decodeProjectRequest(w http.ResponseWriter, r *http.Request, input any) boo
 // decodeProjectMessage 接收 raw（协议原始字节）和 input（本地消息结构指针），返回能否无歧义解码，无异常。
 // 请求和能力回执都可能重复声明目标或授权状态。保留允许新字段的协议兼容性，但重复字段不能靠最后一个值覆盖。
 func decodeProjectMessage(raw []byte, input any) bool {
-	return utf8.Valid(raw) && json.Unmarshal(raw, input) == nil && uniqueProjectFields(json.NewDecoder(bytes.NewReader(raw)), 0)
+	return utf8.Valid(raw) && json.Unmarshal(raw, input) == nil && uniqueProjectFields(json.NewDecoder(bytes.NewReader(raw)), 0, requestFields)
 }
 
 // validOptionMessage 接收 raw（原始 JSON 字节）和 input（偏好命令或同步选项指针），返回是否严格匹配协议，无异常。
 // 预设和快捷键仅允许固定字段。额外检查重复键，避免两份不同的版本基线或覆盖值被解码器合成一份新选择。
 // 仅用于固定枚举的选项，不能将大小写折叠用于允许大小写敏感键名的用户数据。
 func validOptionMessage(raw []byte, input any) bool {
-	return utf8.Valid(raw) && decodePortable(raw, input) == nil && uniqueProjectFields(json.NewDecoder(bytes.NewReader(raw)), 0)
+	return utf8.Valid(raw) && decodePortable(raw, input) == nil && uniqueProjectFields(json.NewDecoder(bytes.NewReader(raw)), 0, requestFields)
 }
 
-// uniqueProjectFields 接收 decoder（已通过 JSON 格式检查的令牌流）和 depth（当前嵌套层数），返回该值各层字段是否唯一。
+// projectFieldMode 区分请求字段、便携结构字段和标识映射。标识映射的键属于用户数据，不能把不同大小写的标识合并。
+type projectFieldMode uint8
+
+const (
+	requestFields projectFieldMode = iota
+	portableFields
+	portableKeys
+)
+
+// uniqueProjectFields 接收 decoder（*json.Decoder，令牌流）、depth（int，当前层数）和 mode（projectFieldMode，当前对象的键规则）。
+// 返回各层是否没有重名字段。解码失败返回假，不向调用者传播正文。
 // 结构解码会合并同名字段且忽略大小写，行号、确认及嵌套选材不能因键顺序获得不同含义。各对象独立计数，数组元素可重复使用同名键。
 // 现有选择只需数层。限制递归以免未知扩展字段耗尽调用栈，读取失败拒绝整个请求。
-func uniqueProjectFields(decoder *json.Decoder, depth int) bool {
+func uniqueProjectFields(decoder *json.Decoder, depth int, mode projectFieldMode) bool {
 	if depth > 16 {
 		return false
 	}
@@ -108,16 +118,26 @@ func uniqueProjectFields(decoder *json.Decoder, depth int) bool {
 	}
 	seen := make(map[string]bool)
 	for decoder.More() {
+		// 映射中的值仍按结构解码，例如两个不同任务可以都有 title，同一任务不能同时给出 title 和 Title。
+		child := mode
+		if mode == portableKeys {
+			child = portableFields
+		}
 		if delim == '{' {
 			key, err := decoder.Token()
 			name, ok := key.(string)
-			name = strings.ToUpper(name)
+			if mode != portableKeys {
+				name = strings.ToUpper(name)
+			}
+			if mode == portableFields && portableKeyCollection(name) {
+				child = portableKeys
+			}
 			if err != nil || !ok || seen[name] {
 				return false
 			}
 			seen[name] = true
 		}
-		if !uniqueProjectFields(decoder, depth+1) {
+		if !uniqueProjectFields(decoder, depth+1, child) {
 			return false
 		}
 	}

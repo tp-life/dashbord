@@ -30,7 +30,10 @@ func TestReportCISelection(t *testing.T) {
 			m := NewWithStore(st)
 			at := time.Date(2026, 12, 29, 16, 0, 0, 0, time.UTC)
 			calls, repo := 0, 72
-			drift, replace := false, false
+			drift, replace, revoke := false, false, false
+			owner := "reader-A"
+			// 接收请求（*http.Request），返回当前模拟工作台身份。只在同一请求链中串行切换，无错误。
+			m.DraftOwner = func(*http.Request) string { return owner }
 			// run 接收编号、提交与更新时间，返回平台原始运行字段，无错误。两平台共用同一事实时间，刻意附加不得展示的标题。
 			run := func(id int, commit string, stamp time.Time) map[string]any {
 				row := map[string]any{"id": id, "updated_at": stamp, "name": "禁止带出的标题"}
@@ -44,6 +47,9 @@ func TestReportCISelection(t *testing.T) {
 			// 接收 req（模拟 HTTP 请求），仅返回同一仓库的运行与清单。模拟产物读取期间的重跑和仓库替换，不访问真实平台。
 			m.testTransport = rtFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
+				if revoke {
+					owner = "reader-B"
+				}
 				if req.Method != http.MethodGet || req.URL.Host != "git.example.org" {
 					t.Fatal("越界请求", req.Method, req.URL.Host)
 				}
@@ -87,24 +93,59 @@ func TestReportCISelection(t *testing.T) {
 				return nil, nil
 			})
 			req := reportRequest{Kind: "release", Plan: plan.ID(), Day: "2026-12-30", End: "2026-12-30", Zone: "Asia/Shanghai"}
-			preview, err := st.projectReport(ctx, p.ID, req)
-			if err != nil || preview.CIRevision == "" || calls != 0 {
-				t.Fatal("离线预览不应访问平台", err)
+			preview := readReportPreview(t, m, p.ID, req)
+			if preview.CIRevision == "" || calls != 0 {
+				t.Fatal("离线预览不应访问平台")
+			}
+			// read 接收 q（reportCIQuery，运行选择）与 want（int，HTTP 状态码），返回仅本窗口能读取的事实。
+			// 失败时响应不得夹带运行和产物，避免只校验状态码掩盖误交付。
+			read := func(q reportCIQuery, want int) reportCIResult {
+				t.Helper()
+				w := aiPost(t, m, p.ID+"/reports/ci", q)
+				var result reportCIResult
+				if w.Code != want || json.Unmarshal(w.Body.Bytes(), &result) != nil ||
+					want != 200 && (strings.Contains(w.Body.String(), sha) || strings.Contains(w.Body.String(), "demo.zip")) {
+					t.Fatal(w.Code, w.Body.String())
+				}
+				return result
 			}
 			query := reportCIQuery{Range: req, Version: preview.CIRevision}
+			// 同一 JSON 内重复声明期间字段时不能让最后一个值决定是否访问平台。
+			if w := aiPost(t, m, p.ID+"/reports/ci", json.RawMessage(`{"range":{"zone":"UTC","Zone":"Asia/Shanghai"}}`)); w.Code != 400 {
+				t.Fatal("未拒绝歧义期间", w.Code)
+			}
 			bad := query
 			bad.Range.Zone = "UTC"
-			if _, err = m.readReportCI(ctx, p.ID, bad); err == nil || calls != 0 {
-				t.Fatal("更换范围后仍然使用旧预览")
+			read(bad, 409)
+			owner = "reader-B"
+			read(query, 409)
+			owner = "reader-A"
+			st.restoreEpoch.Add(2)
+			read(query, 409)
+			query.Version = readReportPreview(t, m, p.ID, req).CIRevision
+			m.reviews.setEnabled(false)
+			m.reviews.setEnabled(true)
+			read(query, 409)
+			if calls != 0 {
+				t.Fatal("窗口失效后仍访问了平台", calls)
 			}
-			sample, err := m.readReportCI(ctx, p.ID, query)
-			if err != nil || len(sample.Runs) != 1 || sample.Runs[0].ID != "42" || sample.Runs[0].Status != "成功" {
-				t.Fatal("期间或版本证据错误", err)
+			query.Version = readReportPreview(t, m, p.ID, req).CIRevision
+			sample := read(query, 200)
+			if len(sample.Runs) != 1 || sample.Runs[0].ID != "42" || sample.Runs[0].Status != "成功" {
+				t.Fatal("期间或版本证据错误")
 			}
 			query.Run, query.Revision = sample.Runs[0].ID, sample.Runs[0].Revision
-			files, err := m.readReportCI(ctx, p.ID, query)
-			if err != nil || len(files.Artifacts) != 1 || files.Hidden != 1 || files.Artifacts[0].Name != "demo.zip" {
-				t.Fatal("未正确筛选产物", err)
+			// 身份在第一次仓库查询中变化，禁止用旧账号继续读运行或产物。已送出的首个 GET 无法追回。
+			before := calls
+			revoke = true
+			read(query, 409)
+			if calls != before+1 {
+				t.Fatal("撤权后仍派发后续请求", calls-before)
+			}
+			revoke, owner = false, "reader-A"
+			files := read(query, 200)
+			if len(files.Artifacts) != 1 || files.Hidden != 1 || files.Artifacts[0].Name != "demo.zip" {
+				t.Fatal("未正确筛选产物")
 			}
 			raw, err := json.Marshal([]reportCIResult{sample, files})
 			if err != nil {
@@ -116,13 +157,9 @@ func TestReportCISelection(t *testing.T) {
 				}
 			}
 			replace = true
-			if _, err = m.readReportCI(ctx, p.ID, query); err == nil {
-				t.Fatal("同名仓库替换后仍展示旧产物")
-			}
+			read(query, 409)
 			replace, repo, drift = false, 72, true
-			if _, err = m.readReportCI(ctx, p.ID, query); err == nil {
-				t.Fatal("读取中发生重跑仍展示旧产物")
-			}
+			read(query, 409)
 			current, err := st.projectReport(ctx, p.ID, req)
 			if err != nil || current.Body != preview.Body || strings.Contains(current.Body, "demo.zip") {
 				t.Fatal("核对区改变便携正文", err)

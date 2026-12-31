@@ -97,6 +97,7 @@ func readCILog(body io.Reader) (string, bool, error) {
 // handleCIArtifacts 接收响应 w 和运行请求 r，无返回值。仅 GitHub 另取产物清单，GitLab 的产物随作业返回。
 // 列表与下载分离，平台不可达时保留其它作业信息，超过首批上限明确标识，避免将不完整结果当作全部。
 func (m *Module) handleCIArtifacts(w http.ResponseWriter, r *http.Request) {
+	window := m.platformWindow(r)
 	w.Header().Set("Cache-Control", "no-store")
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
@@ -129,7 +130,7 @@ func (m *Module) handleCIArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 远端请求返回前可能已切换账号，不能把上一授权下取得的产物名称交给当前窗口。
-	if !m.currentCISource(r.Context(), p.ID, source, rr, false) {
+	if !m.currentCISource(r.Context(), p.ID, source, rr, false) || !window.current(m, r) {
 		writeErr(w, http.StatusConflict, errors.New("CI 来源已变化，请刷新运行后再查产物"))
 		return
 	}

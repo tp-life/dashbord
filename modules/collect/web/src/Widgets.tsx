@@ -1,20 +1,46 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Bookmark, Plus, Shuffle, Sparkles } from 'lucide-react'
+import { authLostEvent } from '@workbench/shell'
 import { moduleSettingsTab, useShell } from './runtime'
 import { useLiveEvent } from './runtime'
 import { Widget } from './runtime'
 import { collectApi, fmtDate, itemTitle, KIND_META, openCollectItem, openQuickCollect, type CollectItem } from './api'
 import { excerptPlain, SourceText, TagChip, useCollectTags } from './CollectUI'
 
+let recentCache: { items: CollectItem[]; at: number } | null = null
+let reviewCache: { item: CollectItem | null; off: boolean; at: number } | null = null
+let collectAuthBound = false
+function ensureCollectAuthReset() {
+  if (collectAuthBound || typeof window === 'undefined') return
+  collectAuthBound = true
+  window.addEventListener(authLostEvent(), () => {
+    recentCache = null
+    reviewCache = null
+  })
+}
+
 /** 最近收藏 */
 export function CollectRecentWidget({ active }: { active: boolean }) {
-  const [items, setItems] = useState<CollectItem[] | null>(null)
-  const load = useCallback(() => collectApi.list({ limit: 8 }).then((r) => setItems(r.items), () => setItems([])), [])
+  ensureCollectAuthReset()
+  const [items, setItems] = useState<CollectItem[] | null>(() => recentCache?.items ?? null)
+  const load = useCallback((force = false) => {
+    if (!force && recentCache && Date.now() - recentCache.at < 3_000) return
+    collectApi.list({ limit: 8 }).then(
+      (r) => {
+        recentCache = { items: r.items, at: Date.now() }
+        setItems(r.items)
+      },
+      () => setItems((p) => p ?? []),
+    )
+  }, [])
   useEffect(() => {
-    if (active) load()
+    if (active) load(false)
   }, [active, load])
   useLiveEvent((m) => {
-    if (active && (m.type === 'collect.changed' || m.type === 'reset')) load()
+    if (m.type === 'collect.changed' || m.type === 'reset') {
+      recentCache = null
+      if (active) load(true)
+    }
   })
   return (
     <Widget
@@ -58,15 +84,32 @@ export function CollectRecentWidget({ active }: { active: boolean }) {
 
 /** 随机回顾：每天一条较早的收藏。 */
 export function CollectReviewWidget({ active }: { active: boolean }) {
+  ensureCollectAuthReset()
   const { openPanelSettings } = useShell()
   const tags = useCollectTags()
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
-  const [item, setItem] = useState<CollectItem | null | undefined>(undefined)
-  const [off, setOff] = useState(false)
-  const load = useCallback((shuffle = false, exclude = '') => collectApi.review(shuffle, exclude).then((r) => setItem(r.item), () => setItem(null)), [])
+  const [item, setItem] = useState<CollectItem | null | undefined>(() => (reviewCache ? reviewCache.item : undefined))
+  const [off, setOff] = useState(() => reviewCache?.off ?? false)
+  const load = useCallback((shuffle = false, exclude = '') => {
+    if (!shuffle && reviewCache && Date.now() - reviewCache.at < 3_000) return
+    collectApi.review(shuffle, exclude).then(
+      (r) => {
+        reviewCache = { item: r.item, off: reviewCache?.off ?? false, at: Date.now() }
+        setItem(r.item)
+      },
+      () => setItem((p) => (p === undefined ? null : p)),
+    )
+  }, [])
   useEffect(() => {
     if (!active) return
-    collectApi.settings().then((r) => setOff(!r.settings.daily_review), () => {})
+    collectApi.settings().then(
+      (r) => {
+        const nextOff = !r.settings.daily_review
+        if (reviewCache) reviewCache = { ...reviewCache, off: nextOff }
+        setOff(nextOff)
+      },
+      () => {},
+    )
     load()
   }, [active, load])
   return (

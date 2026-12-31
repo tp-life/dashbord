@@ -336,12 +336,15 @@ type DeployManager struct {
 	reviewsDisabled bool
 	reviewEpoch     uint64
 	reviewOrder     uint64
-	recovering      map[string]bool
-	session         *automaticSession
-	reviews         map[string]reviewPermit
-	Checks          RunReader
-	store           records.Records
-	deployer        *deployer.Engine
+	// 只记录最近签发的任务号和请求顺序。许可被消费或撤销后，慢查询仍须知道自己已被取代。
+	reviewCount   uint64
+	reviewHistory [reviewLimit]issuedReview
+	recovering    map[string]bool
+	session       *automaticSession
+	reviews       map[string]reviewPermit
+	Checks        RunReader
+	store         records.Records
+	deployer      *deployer.Engine
 	// Events 向任务中心发布生命周期事件，未配置时跳过。
 	Events *events.Bus
 

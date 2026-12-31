@@ -1,4 +1,5 @@
 // 桌面侧栏和手机更多共用同一导航投影。隐藏只影响浏览列表，命令、旧书签和搜索仍通过宿主批准的入口进入页面。
+import { StudyGuide } from './StudyGuide'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, EyeOff, Pin, PinOff, Search, Settings2 } from 'lucide-react'
 import { api, Dialog, SidebarNav, useShell, type NavItem } from './runtime'
@@ -238,6 +239,7 @@ export function StudyNavigation<T extends string>({ items, active, select, navig
       </label>
       <button className="ui-icon-btn h-9 w-9 shrink-0" title="整理导航" aria-label="整理导航" disabled={!data || busy} onClick={() => setEditing(true)}><Settings2 className="h-4 w-4" /></button>
     </div>
+    {!keyword && !['today', 'lab', 'english'].includes(active) && <StudyGuide current={active} />}
     {(failure || navigation.error) && <div role="status" className="text-xs text-muted">{navigation.error || failure}
       <button className="ml-1 text-primary" onClick={() => { setFailure(''); navigation.refresh() }}>重新读取</button></div>}
     {keyword ? <div ref={results}>

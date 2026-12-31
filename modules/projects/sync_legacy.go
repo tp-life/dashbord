@@ -8,11 +8,44 @@ import (
 	"io"
 	"maps"
 	"strings"
+	"unicode/utf8"
 
 	"dashbord/modules/projects/domain/changes"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 )
+
+// portableKeyCollection 接收 name（string，已转大写的便携字段名），返回该字段是否按原样索引子项，不产生错误。
+// 环境变量、检查项、资料及任务标识均可区分大小写。只有映射的直接键采用此规则，其值中的结构字段仍不能重复。
+func portableKeyCollection(name string) bool {
+	switch name {
+	case "KNOWLEDGE", "BRIEF_TEMPLATES", "CHECKLIST", "DELIVERIES", "DEVELOPMENT", "DEPENDENCIES",
+		"DEPENDENCY_OVERRIDES", "TASK_LINKS", "DECISIONS", "REFS", "BASE":
+		return true
+	}
+	return false
+}
+
+// checkPortableFields 接收 kind（string，实体类型）和 raw（json.RawMessage，非墓碑正文），返回字段歧义错误或 nil。
+// 同步、恢复及人工决议先核对原文，再计算字段差异。转成映射后重复键已被覆盖，结构解码又会合并同名对象。
+// 仅在外部输入边界遍历，避免在每次读取本机任务时反复扫描。旧账号及部署消息由各自所有者解释。
+func checkPortableFields(kind string, raw json.RawMessage) error {
+	switch kind {
+	case "deployment", "deploy_environment", "git_account":
+		return nil
+	}
+	raw = bytes.TrimSpace(raw)
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if len(raw) == 0 || raw[0] != '{' || !utf8.Valid(raw) || !uniqueProjectFields(decoder, 0, portableFields) {
+		return errors.New("项目记录格式无效或字段重复")
+	}
+	// 只允许一个完整对象，避免前一个值通过校验而后续值参与另一条解码路径。
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("项目记录包含多余内容")
+	}
+	return nil
+}
 
 // decodePortable 接收 raw（原始消息）和 dst（项目所有者的便携记录或清理基线指针），返回兼容性或格式错误。
 // 旧消息允许省略可选字段。出现未知字段时必须停在原游标，不能在下一次导出或恢复后丢失嵌套内容。

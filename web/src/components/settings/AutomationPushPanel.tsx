@@ -68,6 +68,9 @@ const SOURCE_LABELS: Record<string, string> = {
   'weekly.generated': '每周回顾生成完成',
 }
 
+// 学习通知经授权后直接交给推送通道，没有同名的自动化事件，不能将它列入触发器选项。
+const NOTIFICATION_SOURCES = { ...SOURCE_LABELS, 'practice.advice.v1': '学习建议（需单独授权）' }
+
 /** 输入设置面板的打开状态，返回通知与流程管理界面。网络异常由面板就地提示。 */
 export function AutomationPushPanel({ open }: { open: boolean }) {
   const [prefs, setPrefs] = useState<PushLocalPrefs | null>(null)
@@ -320,7 +323,7 @@ export function AutomationPushPanel({ open }: { open: boolean }) {
           </label>
         </div>
         <div className="flex flex-wrap gap-1.5">
-          {Object.entries(SOURCE_LABELS).map(([key, label]) => {
+          {Object.entries(NOTIFICATION_SOURCES).map(([key, label]) => {
             const on = prefs.sources[key] !== false
             return (
               <button

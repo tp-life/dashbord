@@ -65,6 +65,7 @@ func (m *Manager) ControlService(ctx context.Context, id, ref, action string) (S
 	defer cancel()
 	res, err := ctl(cctx, *target, action)
 	res.ServiceRef = *target
+	m.invalidateRuntime(id)
 
 	title := in.Spec().Title
 	ev := events.Event{Type: TypeConnectorService, Source: id, Link: &events.Link{Module: id}}

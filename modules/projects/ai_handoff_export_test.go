@@ -106,6 +106,17 @@ func TestHandoffExportSelection(t *testing.T) {
 		t.Fatal("停止后仍重读简报摘录")
 	}
 	preview()
+	// 设备未配置模型时也要响应模块停用。只切换本机读取权限，不启动与本用例无关的日程轮询。
+	beforeDisable := reads
+	st.aiRuns.setEnabled(false)
+	if got := aiPost(t, m, route+"preview", in); got.Code != 409 || reads != beforeDisable {
+		t.Fatal("停用期间仍能取得笔记摘录")
+	}
+	st.aiRuns.setEnabled(true)
+	if got := aiPost(t, m, route+"export", in); got.Code != 409 || reads != beforeDisable {
+		t.Fatal("重启后旧确认仍能导出或读取笔记")
+	}
+	preview()
 	beforeEdit := reads
 	in.Body += "补充"
 	if got := aiPost(t, m, route+"export", in); got.Code != 409 || reads != beforeEdit {

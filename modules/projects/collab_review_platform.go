@@ -230,12 +230,8 @@ func (m *Module) verifyReviewSnapshot(ctx context.Context, plan reviewPlan, befo
 // reviewBindingCurrent 接收 ctx（context.Context，剩余时限）、p（*Project，初始快照）和 rr（ResolvedRemote，平台账号）。
 // 返回项目和账号是否仍可用于交付本次结果。网络请求不持数据库事务，结束后重新读取，撤权、归档或查询失败均不可继续。
 func (m *Module) reviewBindingCurrent(ctx context.Context, p *Project, rr ResolvedRemote) bool {
-	if ctx.Err() != nil {
-		return false
-	}
-	current, err := m.st.GetProject(p.ID)
-	return err == nil && !current.Archived && current.UpdatedAt.Equal(p.UpdatedAt) &&
-		m.resolveProjectRemote(ctx, current) == rr && ctx.Err() == nil
+	// 即使两个账号最终解析到同一平台用户，也不能跨项目改绑沿用原确认。
+	return ctx.Err() == nil && !p.Archived && m.collabConnectionCurrent(ctx, p, rr)
 }
 
 // request 接收 n（请求编号）和 in（已核验选择），返回方法、固定端点和最小负载。未知动作返回空值，禁止默认写入。

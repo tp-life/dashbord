@@ -26,13 +26,15 @@ function SnoozeActions({ item, markRead }: { item: ActivityItem; markRead: () =>
 }
 
 function useGettingStarted(active: boolean) {
-  const { steps } = useOnboarding(active)
+  const { steps, hidden, layoutLoaded } = useOnboarding(active)
   return useMemo(
     () => ({
-      visible: !!steps && !allStepsDone(steps),
+      // Keep the block registered while explicitly hidden so 「编辑布局」 can still unhide it,
+      // without issuing any network requests while hidden.
+      visible: layoutLoaded && (hidden || (!!steps && !allStepsDone(steps))),
       render: (_editing: boolean, dismiss?: () => void) => (steps ? <GettingStartedWidget steps={steps} onDismiss={dismiss} /> : null),
     }),
-    [steps],
+    [steps, hidden, layoutLoaded],
   )
 }
 

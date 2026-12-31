@@ -4,7 +4,7 @@
 
 ## Phase 9 逐项验收记录
 
-2026-12-30，按[决策索引](./projects-v2-overview.md#如何使用决策索引)列出已核对的范围和仍需验证的场景。表中链接指向用例或演练入口。Go 的依据是对应包通过，日志未逐例记录执行或跳过状态。前端以具名用例结果为准。表中条目各有适用范围，不能据此宣布整个阶段通过。
+2026-12-31 更新，按[决策索引](./projects-v2-overview.md#如何使用决策索引)列出已核对的范围和仍需验证的场景。表中链接指向用例或演练入口。Go 的依据是对应包通过，日志未逐例记录执行或跳过状态。前端以具名用例结果为准。表中条目各有适用范围，不能据此宣布整个阶段通过。
 
 - **集中版**　`7777f18c` 的项目和部署 Go 包、前端用例及 Chromium 演练。浏览器程序摘要为 `9bf310b8`。首次宿主与同步适配器失败及后续修复见[集中检查](#phase-9--集中检查与复测)。
 - **修复版**　以 `7777f18c` 加入后续提交 `211a9fa8` 中的相应修复。交付与恢复程序摘要为 `e417a64b`，旧库来自 `a6a89d1`。边界和独立装配另以源码检查。双端均在同一台机器上使用独立工作台。
@@ -46,39 +46,39 @@
 | Q23 | 集中版、锁定版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 交付证据、待验证列与重开，[临时仓库关联与回执](./projects-v2-implementation.md#双仓库同号任务交付)本机用例通过，[跨窗口撤销验收和重开](../../scripts/e2e-projects-acceptance.mjs) | 真实平台评审与流水线 |
 | Q24 | 集中版、锁定版 | [task_delivery](../../modules/projects/task_delivery_test.go) · 仅检出来源分支不能关闭，目标变化拒绝旧确认，[同源克隆和离线同号](./projects-v2-implementation.md#双仓库同号任务交付)本机用例通过，[分支头变化与重新确认](../../scripts/e2e-projects-acceptance.mjs) | 临时克隆之外的离线同号与实际交付 |
 | Q25 | 集中版、锁定版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 议题身份与提供方隔离，来源重绑防护，[字段冲突与独立关闭](./projects-v2-implementation.md#议题双向修改与独立关闭)本机用例通过，[同源双标签相反选择](../../scripts/e2e-projects-issues.mjs) | 真实平台权限与离线双方修改 |
-| Q26 | 集中版、锁定版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入，[改期前后逐块比对](./projects-v2-implementation.md#甘特图改期与今日安排)本机用例通过，[双窗口改期及断线](../../scripts/e2e-projects-timeline.mjs) | [万任务分段与筛选](#phase-9-万任务进度与甘特图)、跨设备交错同步 |
+| Q26 | 集中版、锁定版 | [timeline](../../modules/projects/timeline_test.go) · 过期时间线提案被拒绝且不写入，[改期前后逐块比对](./projects-v2-implementation.md#甘特图改期与今日安排)本机用例通过，[双窗口改期及断线](../../scripts/e2e-projects-timeline.mjs)，[万任务分段与筛选](#phase-9-阶段末集中回归) | 跨设备交错同步 |
 | Q27 | 集中版、锁定版 | [git_partial](../../modules/projects/git_partial_test.go) · 单行暂存、索引保护和丢弃恢复，[浏览器核对两层差异](../../scripts/e2e-projects-access.mjs)，[合并与重置确认](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过，[跨窗口归档与写入中断](../../scripts/e2e-projects-partial.mjs) | 宿主运行时撤回执行权限 |
 | Q28 | 集中版、锁定版 | [worktree_actions](../../modules/projects/worktree_actions_test.go) · 创建、端口冲突、锁定和多重移除风险，[只读工作树对照](./projects-v2-implementation.md#项目访问撤回与恢复)，[同路径替换](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过，[双服务与独立停止](../../scripts/e2e-projects-worktrees.mjs) | 新宿主并发端口试绑、运行时撤回执行权限 |
 | Q29 | 集中版、锁定版 | [collab_safety](../../modules/projects/collab_safety_test.go) · 同名分支和暂存区保护，[自动储藏、抓取期间修改与回执](./projects-v2-implementation.md#git-操作与工作树身份)本机用例通过，[分支切换中断与储藏核对](../../scripts/e2e-projects-partial.mjs) | 真实平台撤权与检出中断恢复 |
-| Q30 | 集中版、阶段复测、浏览器联验 | [批量操作授权与回执隔离](../../modules/projects/batch_repository_test.go)，[五仓取消与失败项重新确认](../../modules/projects/web/tests/batchRepositories.test.mjs)，[筛选变化与原票据查询](#phase-9-多仓库筛选变化与原票据查询) | [停用与批准失效](#phase-9-多仓库停用与批准失效)、宿主单独撤回命令权限、真实平台推送和代理中断待验 |
+| Q30 | 集中版、阶段复测、浏览器联验 | [批量操作授权与回执隔离](../../modules/projects/batch_repository_test.go)，[五仓取消与失败项重新确认](../../modules/projects/web/tests/batchRepositories.test.mjs)，[筛选变化与原票据查询](#phase-9-多仓库筛选变化与原票据查询)，[停用与批准失效](#phase-9-阶段末集中回归) | 宿主单独撤回命令权限、真实平台推送和代理中断待验 |
 | Q31 | 集中版、本轮、浏览器联验 | [source](../../modules/projects/source_test.go) · 源码快照、按需读取、文件历史与逐行来源，[浏览期间启停阅读扩展](../../scripts/e2e-projects-source.mjs) | 运行中卸载扩展文件、[深读期间撤权](#phase-9-源码访问撤回) |
-| Q32 | 集中版、本轮、浏览器联验 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移，[图片、双栏和统一视图](../../scripts/e2e-projects-source.mjs)，[VS Code 行号实测](#phase-9-源码阅读开关与编辑器定位) | [原地保存修复复测](#phase-9-工作树原地保存与行号定位)、[定位期间撤权](#phase-9-源码访问撤回)、其他编辑器 |
-| Q33 | 集中版、锁定版、浏览器联验 | [评审身份、版本与合并状态](../../modules/projects/collab_review_test.go)，[同仓库切换模拟账号与原票据查询](../../scripts/e2e-projects-reviews.mjs) | 真实平台权限、账号切换及断线恢复 |
+| Q32 | 集中版、本轮、浏览器联验 | [compare](../../modules/projects/compare_test.go) · 比较不改索引、大文件限制和编辑器路径漂移，[图片、双栏和统一视图](../../scripts/e2e-projects-source.mjs)，[VS Code 行号实测](#phase-9-源码阅读开关与编辑器定位)，[原地保存修复复测](#phase-9-阶段末集中回归) | [定位期间撤权](#phase-9-源码访问撤回)、其他编辑器 |
+| Q33 | 集中版、锁定版、浏览器联验 | [评审身份、版本与合并状态](../../modules/projects/collab_review_test.go)，[同仓库切换模拟账号与原票据查询](../../scripts/e2e-projects-reviews.mjs)，[停用与断线回执](#phase-9-阶段末集中回归) | 真实平台权限、账号切换及断线恢复 |
 | Q34 | 集中版、锁定版、[新版联验](#phase-9-助手撤权与交付复测) | [环境检查和单次票据](../../modules/projects/environment_test.go)，[双窗口乱序、清单变更与断网复检](../../scripts/e2e-projects-environment.mjs)，禁用窗口广播后旧票据仍被拒绝 | Linux 宿主 |
 | Q35 | 集中版、续办演练、浏览器联验、[新版联验](#phase-9-助手撤权与交付复测) | [运行授权与变量隔离](../../modules/projects/run_profiles_test.go)，重启后旧批准失效，接管服务继续运行，跨端批准被拒绝，[三个窗口刷新复测](#phase-9-运行窗口复测与启动回执中断) | 真实设备的运行环境与接管 |
 | Q36 | 集中版、续办演练、[新版联验](#phase-9-助手撤权与交付复测) | [工作流检查点](../../modules/projects/workflow_runner_test.go)，[并行复用与汇合重算](../../scripts/e2e-projects-workflow.mjs)，[进程号写入前中断](../../scripts/e2e-projects-workflow-interrupt.mjs)后拒绝续办 | 新版历史提示与跨机接续 |
-| Q37 | 集中版、续办演练、[新版联验](#phase-9-助手撤权与交付复测) | [并发、停止与重试](../../modules/projects/domain/script/workflow_test.go)，服务超时、独立步骤退避、逆序清理、收尾期间拒绝取消、登记版本变化及[项目停用演练](#phase-9-工作流服务撤权) | 真实服务能力单独撤权及启动回执丢失后的现场复核 |
+| Q37 | 集中版、续办演练、[新版联验](#phase-9-助手撤权与交付复测) | [并发、停止与重试](../../modules/projects/domain/script/workflow_test.go)，服务超时、独立步骤退避、逆序清理、收尾期间拒绝取消、登记版本变化及[项目停用演练](#phase-9-工作流服务撤权)，[服务撤权与残留进程](#phase-9-阶段末集中回归) | 启动回执丢失后的现场复核 |
 | Q38 | 集中版、续办演练、浏览器联验 | [变量来源与缺失引用](../../modules/projects/run_profiles_test.go)，切换附属工作树、替换登记目录、临时空值覆盖以及重启后设备和树级值隔离，[四个工作台的输入隔离](../../scripts/lib/project-workflow-sync.mjs)、[窗口输入清除](../../scripts/lib/project-run-windows.mjs) | 物理设备切网 |
 | Q39 | 集中版、本轮、续办演练、阶段复测、看板修复版 | [script_console](../../modules/projects/script_console_test.go) · 日志隔离、截断、脱敏与来源定位，[切换与关闭面板](../../scripts/e2e-projects-console.mjs)，[双项目日志](../../scripts/e2e-projects-output.mjs)在看板修复版拒绝全部 9 个歧义请求 | 实际运行环境下重跑、停止和断线恢复 |
 | Q40 | 集中版、续办演练、看板修复版、运维裁剪版 | [新设备回执隔离](../../modules/projects/release_center_test.go)，[移除与恢复部署模块后重开同一计划](./projects-v2-implementation.md#项目详情与运维扩展缺席)，服务器模式可回读完整计划，[页面恢复与异常回执](../../scripts/e2e-projects-capabilities.mjs)在看板修复版通过 | 已核对同库计划与恢复 |
-| Q41 | 集中版、锁定版、[窗口联验](#phase-9-窗口与恢复联验) | [来源与预览](../../modules/projects/web/tests/ciComparison.test.mjs) 5 项通过，[读取期间换号](../../modules/projects/ci_action_test.go)及[无效引用重放](../../modules/projects/ci_dispatch_test.go)用例通过 | 真实平台重试、制品访问与跳转 |
-| Q42 | 集中版、锁定版、[窗口联验](#phase-9-窗口与恢复联验) | [回执校验](../../modules/projects/web/tests/localCIEvidence.test.mjs) 2 项通过，[钩子和远端漂移](../../modules/projects/local_ci_test.go)用例通过 | 新版严格演练通过，待真实交付路径 |
-| Q43 | 集中版、锁定版 | [版本续办](../../modules/projects/release_safety_test.go)覆盖仓库与账号变化、回执丢失和步骤归属。分支校验通过，[前端回执](../../modules/projects/web/tests/releaseIntent.test.mjs)7 项通过 | [迟到的模拟保存回执](#phase-9-ci-与版本计划窗口)已验，待[平台预发布和网络中断续办](./projects-v2-implementation.md#ci-确认与版本续办) |
-| Q44 | 集中版、[新版联验](#phase-9-助手撤权与交付复测) | [环境分配](../../modules/deploy/store/environment_test.go)与[清单](../../modules/deploy/web/tests/environments.test.mjs) · 旧实例未分配，改名后拒绝旧改绑和解除。新增环境快照用例通过，临时库执行 v4 至 v10 迁移 SQL | 实际历史库的环境分配与迁移 |
+| Q41 | 集中版、锁定版、[窗口联验](#phase-9-窗口与恢复联验) | [来源与预览](../../modules/projects/web/tests/ciComparison.test.mjs) 5 项通过，[读取期间换号](../../modules/projects/ci_action_test.go)及[无效引用重放](../../modules/projects/ci_dispatch_test.go)用例通过，[授权窗口复核本机回归](#phase-9-阶段末集中回归) | 真实平台重试、制品访问与跳转 |
+| Q42 | 集中版、锁定版、[窗口联验](#phase-9-窗口与恢复联验) | [回执校验](../../modules/projects/web/tests/localCIEvidence.test.mjs) 2 项通过，[钩子和远端漂移](../../modules/projects/local_ci_test.go)用例通过，[授权窗口复核本机回归](#phase-9-阶段末集中回归) | 新版严格演练通过，待真实交付路径 |
+| Q43 | 集中版、锁定版 | [版本续办](../../modules/projects/release_safety_test.go)覆盖仓库与账号变化、回执丢失和步骤归属。分支校验通过，[前端回执](../../modules/projects/web/tests/releaseIntent.test.mjs)7 项通过，[授权窗口复核本机回归](#phase-9-阶段末集中回归) | [迟到的模拟保存回执](#phase-9-ci-与版本计划窗口)已验，待[平台预发布和网络中断续办](./projects-v2-implementation.md#ci-确认与版本续办) |
+| Q44 | 集中版、[新版联验](#phase-9-助手撤权与交付复测) | [环境分配](../../modules/deploy/store/environment_test.go)与[清单](../../modules/deploy/web/tests/environments.test.mjs) · 旧实例未分配，改名后拒绝旧改绑和解除。新增环境快照用例通过，临时库执行 v4 至 v10 迁移 SQL，[部署确认与停用本机回归](#phase-9-阶段末集中回归) | 实际历史库的环境分配与迁移 |
 | Q45 | 集中版、[新版联验](#phase-9-助手撤权与交付复测) | [归档保留](../../modules/deploy/store/artifact_retention_test.go)、[来源核对](../../modules/deploy/deployer/gc_test.go)与[传输副本](../../modules/deploy/deployer/package_transfer_test.go) · 回滚保护、同名替换与清单漂移 | 多主机传输追溯 |
-| Q46 | 集中版、[新版联验](#phase-9-助手撤权与交付复测) | [授权等级](../../modules/deploy/domain/delivery/authorization_test.go)与[预览](../../modules/deploy/tasks/review_test.go) · 默认 L2、拒绝与停用失效、同号确认隔离。前端确认范围 8 项通过 | [生产风险人工确认](#phase-9-部署环境升级与归档确认)已验至勾选撤销，待真实目标和预发执行核对 |
-| Q47 | 集中版、锁定版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消、按批暂存与缺失回执拦截，[整批复核与失败拦截](./projects-v2-implementation.md#分批发布与故障恢复)本机用例通过。[本机对照](#phase-9-分批发布与回滚现场)核对两实例并行与滚动、首台恢复后停止、指定次台金丝雀观察失败 | 多主机滚动和并行 |
-| Q48 | 集中版、锁定版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、配置冲突、权限撤销、动作替换、预览过期和重启失效，[巡检和跳板变化](../../modules/deploy/deployer/confirmation_test.go)本机用例通过。[本机对照](#phase-9-分批发布与回滚现场)核对预览后修改次台，整批拒绝且无回执 | 真实主机改绑、跳板和权限变化 |
+| Q46 | 集中版、[新版联验](#phase-9-助手撤权与交付复测) | [授权等级](../../modules/deploy/domain/delivery/authorization_test.go)与[预览](../../modules/deploy/tasks/review_test.go) · 默认 L2、拒绝与停用失效、同号确认隔离。前端确认范围 8 项通过，[部署确认与停用本机回归](#phase-9-阶段末集中回归) | [生产风险人工确认](#phase-9-部署环境升级与归档确认)已验至勾选撤销，待真实目标和预发执行核对 |
+| Q47 | 集中版、锁定版 | [waves](../../modules/deploy/tasks/waves_test.go) · 首批故障停止、金丝雀取消、按批暂存与缺失回执拦截，[整批复核与失败拦截](./projects-v2-implementation.md#分批发布与故障恢复)本机用例通过。[本机对照](#phase-9-分批发布与回滚现场)核对两实例并行与滚动、首台恢复后停止、指定次台金丝雀观察失败，[部署确认与停用本机回归](#phase-9-阶段末集中回归) | 多主机滚动和并行 |
+| Q48 | 集中版、锁定版 | [review](../../modules/deploy/tasks/review_test.go) · 警告确认、配置冲突、权限撤销、动作替换、预览过期和重启失效，[巡检和跳板变化](../../modules/deploy/deployer/confirmation_test.go)本机用例通过。[本机对照](#phase-9-分批发布与回滚现场)核对预览后修改次台，整批拒绝且无回执，[部署确认与停用本机回归](#phase-9-阶段末集中回归) | 真实主机改绑、跳板和权限变化 |
 | Q49 | 集中版、锁定版 | [release_identity](../../modules/deploy/deployer/release_identity_test.go) · 注入激活、代理与健康故障，核对[共享文件恢复与目录备份](../../modules/deploy/deployer/shared_replacement_test.go)，[代理部分恢复](../../modules/deploy/caddy/recovery_test.go)本机用例通过。[本机对照](#phase-9-分批发布与回滚现场)核对回滚探活期间人工切换，保留现场并标待核实 | 新版目录清单、远端故障及代理重载 |
-| Q50 | 集中版、[本机对照](#phase-9-配置复制与本机巡检)、[窗口联验](#phase-9-窗口与恢复联验) | [历史存储](../../modules/deploy/store/configuration_history_test.go)与[复制确认](../../modules/deploy/configuration_history_test.go) · 差异脱敏、同时间戳冲突与多窗口重放 | 已验证不同确认号和旧草稿冲突，切窗过期与真实凭据轮换待验 |
-| Q51 | 集中版、[本机对照](#phase-9-配置复制与本机巡检) | [巡检记录](../../modules/deploy/store/inspections_test.go)、[状态汇总](../../modules/deploy/overview_load_test.go)与[运行概览](../../modules/deploy/web/tests/inspection.test.mjs) | 旧版已验本机主动探活。断网重连、跳板变化、常驻过期与真实异常定位待验 |
-| Q52 | 集中版、阶段复测、[本机对照](#phase-9-配置复制与本机巡检) | [recovery](../../modules/deploy/domain/delivery/recovery_test.go) · 维护、主动停止和恢复预算限制 | 旧版已验本机静态实例无许可。重签后的维护、真实主机中断计数和停服撤权待验 |
+| Q50 | 集中版、[本机对照](#phase-9-配置复制与本机巡检)、[窗口联验](#phase-9-窗口与恢复联验) | [历史存储](../../modules/deploy/store/configuration_history_test.go)与[复制确认](../../modules/deploy/configuration_history_test.go) · 差异脱敏、同时间戳冲突与多窗口重放，[部署确认与停用本机回归](#phase-9-阶段末集中回归) | 已验证不同确认号和旧草稿冲突，切窗过期与真实凭据轮换待验 |
+| Q51 | 集中版、[本机对照](#phase-9-配置复制与本机巡检) | [巡检记录](../../modules/deploy/store/inspections_test.go)、[状态汇总](../../modules/deploy/overview_load_test.go)与[运行概览](../../modules/deploy/web/tests/inspection.test.mjs)，[部署确认与停用本机回归](#phase-9-阶段末集中回归) | 旧版已验本机主动探活。断网重连、跳板变化、常驻过期与真实异常定位待验 |
+| Q52 | 集中版、阶段复测、[本机对照](#phase-9-配置复制与本机巡检) | [recovery](../../modules/deploy/domain/delivery/recovery_test.go) · 维护、主动停止和恢复预算限制，[部署确认与停用本机回归](#phase-9-阶段末集中回归) | 旧版已验本机静态实例无许可。重签后的维护、真实主机中断计数和停服撤权待验 |
 | Q53 | 集中版、[本机对照](#phase-9-配置复制与本机巡检) | [portable_delivery](../../modules/deploy/store/portable_delivery_test.go) · 新设备无包、无执行回执、无接收回环 | 旧版已验本机批次回执。新版目标路径核对与双设备联验待执行 |
-| Q54 | 集中版、[新版联验](#phase-9-助手撤权与交付复测) | [ai_answer](../../modules/projects/ai_answer_test.go) · 来源编号与回答校验，身份变更拒绝迟到结果，单连接读取和双窗口撤权通过 | 真实模型及跨账号窗口联验 |
-| Q55 | 集中版 | [ai_disclosure](../../modules/projects/ai_disclosure_test.go) · 预览确认、来源变化及并发请求限制 | 上传期间撤销及模型请求核对已编码，待真实提供方联验 |
-| Q56 | 集中版、[手工交接](#phase-9-手工交接复测) | [ai_handoff](../../modules/projects/ai_handoff_test.go) · 文件和粘贴核对，拒绝重复字段、跨任务回报及同路径换克隆后的旧确认 | 外部代理真实回传 |
+| Q54 | 集中版、[新版联验](#phase-9-助手撤权与交付复测) | [ai_answer](../../modules/projects/ai_answer_test.go) · 来源编号与回答校验，身份变更拒绝迟到结果，单连接读取和双窗口撤权通过，[助手停用与生成中断本机回归](#phase-9-阶段末集中回归) | 真实模型及跨账号窗口联验 |
+| Q55 | 集中版 | [ai_disclosure](../../modules/projects/ai_disclosure_test.go) · 预览确认、来源变化及并发请求限制，[助手停用与生成中断本机回归](#phase-9-阶段末集中回归) | 上传期间撤销及模型请求核对已编码，待真实提供方联验 |
+| Q56 | 集中版、[手工交接](#phase-9-手工交接复测) | [ai_handoff](../../modules/projects/ai_handoff_test.go) · 文件和粘贴核对，拒绝重复字段、跨任务回报及同路径换克隆后的旧确认，[助手停用与生成中断本机回归](#phase-9-阶段末集中回归) | 外部代理真实回传 |
 | Q57 | 集中版、[手工交接](#phase-9-手工交接复测)、[模板窗口](#phase-9-模板身份与快照恢复) | [handoff_templates](../../modules/projects/handoff_templates_test.go) · 模板同步冲突收敛、敏感材料拒绝、编辑后导出、双身份路由及恢复后拒绝旧窗口 | 多用户宿主实测及接收方核对 |
-| Q58 | 集中版、[双窗口](#phase-9-助手撤权与交付复测)、[手工交接](#phase-9-手工交接复测) | [ai_materials](../../modules/projects/ai_materials_test.go) · 核对授权等级与本机记录，撤权后阻止取材和下载，拒绝漏收停止通知后的旧恢复确认 | 真实代理停止回执 |
+| Q58 | 集中版、[双窗口](#phase-9-助手撤权与交付复测)、[手工交接](#phase-9-手工交接复测) | [ai_materials](../../modules/projects/ai_materials_test.go) · 核对授权等级与本机记录，撤权后阻止取材和下载，拒绝漏收停止通知后的旧恢复确认，[助手停用与生成中断本机回归](#phase-9-阶段末集中回归) | 真实代理停止回执 |
 | Q59 | 集中版、阶段复测、88c6da34 | [离线合并](../../modules/projects/knowledge_test.go)与[跨工作台重选](../../scripts/lib/project-knowledge-recovery.mjs) · 单页范围、全项目去重、保留原主树 | 第二台物理设备待验 |
 | Q60 | 集中版、阶段复测、be573c12 | [关联任务授权](../../modules/projects/decision_tasks_test.go)与[人工采纳、替代和追溯](../../scripts/e2e-projects-knowledge.mjs) · 取消后无写入，沿旧决策打开任务 | 异机恢复后的引用见 Q65 |
 | Q61 | 集中版、本轮、阶段复测 | [knowledge_headers](../../modules/projects/knowledge_headers_test.go) · 改绑、缺项与无效回执时隐藏旧资料，[多来源搜索撤权与断网恢复](../../scripts/e2e-projects-knowledge.mjs)、[上级笔记撤权](#phase-9-上级笔记撤权与迟到的检索结果)、[跨工作台撤权](#phase-9-跨工作台资料撤权) | 物理断网及两台物理设备间的撤权待验 |
@@ -3547,3 +3547,75 @@ Git 索引、工作树文件、原件和储藏由本机仓库管理，临时授�
 - **代码调整**　停用或检测到命令权限撤回时作废待确认项。已认领项保留执行结果，恢复后只能按原票据查询。快进证明绑定本机启用周期。页面停止后续派发和自动补查，单仓版本冲突仍独立处理。已发出的远端写入无法撤销，无法核实的结果须人工核对。
 - **同步与备份**　临时授权和回执属于第 3 类本机运行状态，不新增持久化数据。项目归档和取消归档沿用原有事务及同步路径。
 - **待验**　[多仓库取消与重试](./projects-v2-implementation.md#多仓库取消与重试)加入停用后重放、恢复后取回原运行号和重新批准。阶段末集中编译及执行，先前浏览器结果不覆盖新增步骤。
+
+### Phase 9 评审与建单的停用和断线回执
+
+2026-12-31，Q33。代码树 `81c0cb49`。同仓库切换账号后，等待回执的窗口可能再次显示旧预览。平台连接也可能在准备代理后继续使用过期的授权。
+
+- **代码调整**　确认发出后撤下旧预览，使用回执中的原票据查询。停用时作废未认领的批准，保留已经开始的操作。每次连接平台前复核启用周期、工作台身份、项目和账号。响应中断时不凭可解析的成功片段清理草稿。
+- **同步与备份**　启用周期、票据、回执和查询状态归入第 3 类本机运行状态。没有新增持久化数据，沿用原有本机加密建单草稿。
+- **待验**　[平台评审与开发环境复核](./projects-v2-implementation.md#平台评审与开发环境复核)已扩充模拟账号、断流和窗口恢复场景。阶段末统一运行，历史通过记录不包含新增断言。
+
+### Phase 9 工作流服务撤权与残留进程
+
+2026-12-31，Q37。代码树 `ef4ed840`，以下改动待阶段末集中编译和验证。
+
+- **派发与收尾**　区分派发前撤权、启动后撤权与回执不明。工作流和短任务在启动前再次核对命令权限，本机服务重查目录与命令，发出每次停止信号前复核权限。重复字段不能作为启动或停止依据。
+- **接管与同步**　组长退出后若整组仍可能存活，保留原接管文件，阻止重复启动。沿用本机运行态排除规则，不增加表、同步字段或备份项，不写入停止凭证。
+- **待验**　[运行授权与流程续办](./projects-v2-implementation.md#运行授权与流程续办)新增独立宿主撤权、目录链接改向和残留进程组用例。旗舰没有单独的本机服务开关，现有项目停用结果不能证明这些用例已经通过。
+
+### Phase 9 CI 与版本发布授权
+
+2026-12-31，Q41–Q43。代码树 `db120c27`，以下新增用例待阶段末集中编译和验证。
+
+- **远端 CI**　手动触发、重试和取消的确认绑定工作台身份、恢复代次和启用周期。连接前再次核对账号和脚本权限。项目停用后重新启用，旧确认不再生效。
+- **本机检查和文件**　启动、回读与 Git 写入复核原用户和运行归属。模板和编辑器共用文件访问检查，拒绝工作流目录与文件链接，在替换前复核授权。工作树、临时副本、批准和检查结果均为本机数据，不参与同步或备份。
+- **版本续办**　版本预览失效不改变便携计划标识，沿用 projects 原有同步与快照。平台查询断流不能作为创建依据。连接前撤权只撤销本次未发出的占位，发出后未确认仍保留本机回执，禁止重发。
+- **待验**　[CI 确认与版本续办](./projects-v2-implementation.md#ci-确认与版本续办)新增身份切换、停用恢复、文件链接、写入前撤权及平台断流场景。旧版演练未覆盖这些改动，真实平台发布与另一台物理设备的验证仍待补充。
+
+### Phase 9 部署确认与停用
+
+2026-12-31，Q44、Q46–Q48、Q50–Q52。代码树 `d3ce4169`，新增场景待阶段末集中编译和回归。
+
+- **人工操作**　模块停用后撤销实例控制和配置复制的待用及已领取确认。原操作收尾前保留占用。旧停服请求不能撤销重启后新签的恢复许可。已发出命令且无法核实结果时提示重新巡检。
+- **发布预览**　等待请求、授权和 CI 查询时保留原启用周期。新确认即使已撤销，先发起的同号查询也不能补签。单独关闭定时发布保留人工确认，已受理任务沿用原回执。
+- **输入与同步**　交付、环境、巡检和恢复入口拒绝重复字段和追加正文。确认和签发顺序仅属于本次执行进程，不同步、不备份。环境和配置草稿沿用原同步写入，未变更表结构或同步协议。
+- **待验**　[分批发布与故障恢复](./projects-v2-implementation.md#分批发布与故障恢复)补充延迟首帧、多窗口撤销和配置读取期间停用等场景。真实主机、跨设备和网络中断仍需联验。
+
+### Phase 9 助手停用与生成中断
+
+2026-12-31，Q54–Q56、Q58。代码树 `0070423f`，本轮新增用例待整阶段集中编译和回归。
+
+- **取材与交接**　项目模块停用时关闭登记并取消在途读取。重新启用后不能沿用旧上传、模型确认或交接许可。交接窗口的 Git 读取接入助手停止信号，普通任务工作区仍独立使用。
+- **模型返回**　所有生成动作逐段核对身份。已观察到身份变化时，随后恢复到原账号也不会交付未完成的回答。取消无法追回已发出的资料，已调用的模型在本机留下结果记录。
+- **同步与待验**　开关状态、取消信号、授权代次和模型调用记录仅驻留本机进程，不同步、不备份。项目 AI 规则仍由原项目同步适配器保存。见[任务会话与手工交接](./projects-v2-implementation.md#任务会话与手工交接)，实际模型、跨账号宿主以及外部代理回传仍待核对。
+
+### Phase 9 复盘明细与归档资源
+
+2026-12-31，Q63、Q64。代码树 `30ab16f0`，仅完成格式与差异检查，新增用例待整阶段集中编译和回归。
+
+- **风险与 CI**　风险翻页和保存前复核绑定原报告窗口。CI 在请求仓库、运行和产物前逐次核对连接及身份，已发出的读取无法撤回。期间或版本字段重复时拒绝请求。
+- **归档**　命令和服务仍按各自权限读取。浏览器随请求回传归档版本，服务端在读取前后检查窗口和项目绑定。旧预览缺少版本时需要更新服务并重新生成。
+- **同步与待验**　临时版本和资源计数属于本机运行状态，不同步、不备份。报告保存和项目数据模型不变。[助手与报告的跨窗口核对](./projects-v2-implementation.md#助手与报告的跨窗口核对)补充模拟平台和本机能力用例，实际平台与浏览器仍待验证。
+
+### Phase 9 项目恢复输入与本机保护
+
+2026-12-31，Q71–Q73。代码树 `13949acb`，格式和差异检查通过，新增用例待阶段末集中编译与回归。
+
+- **快照**　选择器、预览和实际恢复按相同规则拒绝重复身份和失配的摘要。独立历史墓碑仍跳过。复用项目和里程碑校验，提前提示无效的使用限制、阶段、关联、模板和权重。
+- **旧端与冲突**　同步、人工决议和恢复在解析结构前检查重复字段，区分结构字段与用户标识。局部恢复保留本机回收版本和创建时间。保护副本在绑定与补偿前均核对实际正文。
+- **同步与待验**　沿用项目同步通道，未增加表、持久字段或备份格式。检查所用的临时身份索引仅驻留本次调用。见[回收确认和恢复后的旧窗口](./projects-v2-implementation.md#回收确认和恢复后的旧窗口)。旧端升级、跨设备恢复和大快照的额外解析开销仍需实测。
+
+### Phase 9 阶段末集中回归
+
+2026-12-31，在 macOS arm64 从 `caa15ad2` 加本批 97 个文件导出隔离树 `13949acb`，使用 Go 1.27.5、Node.js 26.15.1 和分支锁定的 Workbench v0.6.1。未纳入并行的依赖升级与其他模块改动。Vite、TypeScript 和 Go 宿主构建通过，部分前端文件超过 520 kB。下列 23 份脱敏联验报告保存在本机 `.omx/audits/projects-v2/e436ffe5/`，共用程序 `2b7c15c4`。
+
+- **模块与宿主**　20 个模块边界检查通过。项目与部署前端 202 项通过。项目、部署、本机服务 Go 回归首次仅 [TestCIFileAccess](../../modules/projects/ci_files_test.go) 失败。样本使用空任务列表，工作流校验在文件访问前返回 400。改为包含一个任务的样本后，仅复测该用例并通过，测试树为 `e436ffe5`。未更改业务校验或重建宿主。另有 38 项项目同步适配器用例、4 项首页登记与迁移、同步清单用例，以及日程批次和阅读权限用例通过。
+- **并发**　单独开启竞态检测的 8 项通过，覆盖生成中断、授权复核、运行日志、报告窗口、快照和分批停止。依赖 Linux systemd 的 TestControlRef 在本机跳过。未执行全仓竞态检查。
+- **Q21、Q26**　[万任务演练](./projects-v2-implementation.md#万任务进度与甘特图)在 Chrome Headless Shell 149 完成 12 组进度核对。甘特图初始挂载 40 行，中段滚动、编号检索、隐藏前置项后的警告和改期预览均通过，页面异常为零。完整 Chrome for Testing 149 无头模式曾停留在首尾段，额外诊断等待绘制帧超时。两种环境的差异仍需桌面复核。双窗口改期、离线改列和原生拖动通过。未测量滚动延迟。
+- **Q30–Q33、Q37**　多仓库停用后旧票据失效，已受理操作可查询。原地等长改写并恢复时间戳后，旧清单冲突，重新读取可见新内容。评审和建单模拟账号切换与连接中断通过。服务中途撤权返回 409，后续步骤跳过，保留人工清理提示。未执行强制停服。
+- **Q41–Q52**　完整 Chrome for Testing 149 通过 CI 和版本续办 47 项、部署升级与预览 31 项。旧程序 `831a1a86` 建立临时库，未启用旧版回显补充。停用、确认失效和恢复许可另由模块用例覆盖。预览未向真实主机发布。
+- **Q54–Q58、Q63–Q64**　助手、手工交接和报告分别通过 29、60、70 项浏览器核对。仅使用合成资料和本机环境，真实模型、外部代理回传和平台授权仍需验证。
+- **Q71–Q73**　同机独立工作台覆盖双端冲突与恢复、四端清理、项目和里程碑及任务的离线异议、分组、看板、活动、工作流和多窗口。过期恢复返回 409，本机恢复未请求对象服务。旧程序 `87605a58` 的交付升级和新旧端交替写入均通过，三端 8 种任务类型核对后空闲上传 0 字节。四端工作流在两种凭据模式下验证通过。
+
+阶段仍保留[发布前联验](./projects-v2-implementation.md#phase-9--发布前联验--p0)中的实机、真实历史库与对象存储、第三方平台和性能预算待验项。测试使用隔离库，未修改用户数据、同步协议或备份结构。

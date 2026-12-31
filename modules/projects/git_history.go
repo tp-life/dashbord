@@ -445,10 +445,14 @@ func (m *Module) executeHistory(w http.ResponseWriter, r *http.Request, in histo
 	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 	defer cancel()
+	if in.LocalCI != "" {
+		// 同一运行号在其他工作台身份或恢复后的同名项目中都不能充当提交证据。
+		ctx = context.WithValue(ctx, localCIReaderKey{}, r)
+	}
 	plan, err := inspectHistory(ctx, p, in.HistoryIntent)
 	if err != nil || plan.Token != in.Token {
 		if ctx.Err() == nil {
-			m.invalidateLocalCI(p.ID, string(in.LocalCI), in.Action, in.Token)
+			m.invalidateLocalCI(ctx, p.ID, string(in.LocalCI), in.Action, in.Token)
 		}
 		writeErr(w, 409, errHistoryDrift)
 		return
@@ -490,7 +494,7 @@ func (m *Module) executeHistory(w http.ResponseWriter, r *http.Request, in histo
 		latest, e := inspectHistory(ctx, current, in.HistoryIntent)
 		if e != nil || latest.Token != plan.Token {
 			if ctx.Err() == nil {
-				m.invalidateLocalCI(p.ID, string(in.LocalCI), in.Action, in.Token)
+				m.invalidateLocalCI(ctx, p.ID, string(in.LocalCI), in.Action, in.Token)
 			}
 			writeErr(w, 409, errHistoryDrift)
 			return
@@ -519,6 +523,11 @@ func (m *Module) executeHistory(w http.ResponseWriter, r *http.Request, in histo
 		args = []string{"reset", "--keep", "--no-recurse-submodules", in.Target, "--"}
 	default:
 		writeErr(w, 400, errors.New("未知历史动作"))
+		return
+	}
+	// 记录暂存树或建立恢复点可能耗时。即便回执已消费，权限丢失后也不能再启动 Git 写入。
+	if in.LocalCI != "" && !m.localCICurrent(ctx, m.localCIRun(p.ID, string(in.LocalCI), in.Action)) {
+		writeErr(w, 409, errLocalCIRun)
 		return
 	}
 	_, err = runGit(ctx, plan.root, args...)

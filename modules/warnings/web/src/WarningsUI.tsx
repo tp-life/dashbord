@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { authLostEvent } from '@workbench/shell'
 import {
   AlertOctagon,
   CheckCircle2,
@@ -653,26 +654,44 @@ export function CriticalWarningsBanner() {
 
 // ---------------------------------------------------------------- Home Widget
 
+let warningsWidgetCache: { items: Warning[]; at: number } | null = null
+let warningsAuthBound = false
+function ensureWarningsAuthReset() {
+  if (warningsAuthBound || typeof window === 'undefined') return
+  warningsAuthBound = true
+  window.addEventListener(authLostEvent(), () => {
+    warningsWidgetCache = null
+  })
+}
+
 export function WarningsWidget({ active }: { active: boolean }) {
-  const [items, setItems] = useState<Warning[] | null>(null)
+  ensureWarningsAuthReset()
+  const [items, setItems] = useState<Warning[] | null>(() => warningsWidgetCache?.items ?? null)
   const [showNotice, setShowNotice] = useState(false)
   const [creating, setCreating] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
   const [detail, setDetail] = useState<Warning | null>(null)
   const [action, setAction] = useState<{ w: Warning; mode: 'relapse' | 'resolve' | 'pause' } | null>(null)
 
-  const load = useCallback(() => {
+  const load = useCallback((force = false) => {
+    if (!force && warningsWidgetCache && Date.now() - warningsWidgetCache.at < 3_000) return
     warningsApi
       .list({ status: 'active' })
-      .then(setItems)
+      .then((next) => {
+        warningsWidgetCache = { items: next, at: Date.now() }
+        setItems(next)
+      })
       .catch(() => setItems((p) => p ?? []))
   }, [])
 
   useEffect(() => {
-    if (active) load()
+    if (active) load(false)
   }, [active, load])
   useLiveEvent((m) => {
-    if (m.type === 'warnings.changed' || m.type === 'reset') load()
+    if (m.type === 'warnings.changed' || m.type === 'reset') {
+      warningsWidgetCache = null
+      if (active) load(true)
+    }
   })
 
   const { mainItems, noticeItems } = useMemo(() => {
@@ -779,10 +798,10 @@ export function WarningsWidget({ active }: { active: boolean }) {
         </div>
       </Widget>
 
-      {creating && <WarningEditorModal onClose={() => setCreating(false)} onSaved={load} />}
-      {manageOpen && <AllWarningsModal onClose={() => setManageOpen(false)} onReload={load} />}
-      {detail && <WarningDetailModal warning={detail} onClose={() => setDetail(null)} onReload={load} />}
-      {action && <WarningActionModal warning={action.w} mode={action.mode} onClose={() => setAction(null)} onDone={load} />}
+      {creating && <WarningEditorModal onClose={() => setCreating(false)} onSaved={() => load(true)} />}
+      {manageOpen && <AllWarningsModal onClose={() => setManageOpen(false)} onReload={() => load(true)} />}
+      {detail && <WarningDetailModal warning={detail} onClose={() => setDetail(null)} onReload={() => load(true)} />}
+      {action && <WarningActionModal warning={action.w} mode={action.mode} onClose={() => setAction(null)} onDone={() => load(true)} />}
     </>
   )
 }

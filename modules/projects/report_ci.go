@@ -50,11 +50,11 @@ func reportCIVersion(p *Project, req reportRequest) string {
 	return timelineHash([]any{"report-ci/v1", p.ID, p.RepoRemote, p.GithubRepo, p.GitAccountID, p.UpdatedAt.UTC(), req.Kind, req.Zone, req.Day, req.End, req.Plan, req.Base})
 }
 
-// reportCIBinding 接收 ctx（限时上下文）、id（项目标识）与 q（报告选择）。返回最新项目、可用账号和可选目标提交或统一错误。
+// reportCIBinding 接收 ctx（限时上下文）、id（项目标识）、q（报告选择）及 access（platformWindow，原访问窗口）。返回最新项目、可用账号和可选目标提交或统一错误。
 // 每次只读项目自有记录，不持事务等待远端。重新绑定或跨项目借用计划时在连接平台之前拒绝。
-func (m *Module) reportCIBinding(ctx context.Context, id string, q reportCIQuery) (*Project, ResolvedRemote, string, error) {
+func (m *Module) reportCIBinding(ctx context.Context, id string, q reportCIQuery, access platformWindow) (*Project, ResolvedRemote, string, error) {
 	p, err := m.st.GetProject(id)
-	if err != nil || q.Version == "" || reportCIVersion(p, q.Range) != q.Version {
+	if err != nil || q.Version == "" || access.reportVersion(id, "ci", reportCIVersion(p, q.Range)) != q.Version {
 		return nil, ResolvedRemote{}, "", errReportCI
 	}
 	rr := m.resolveProjectRemote(ctx, p)
@@ -120,28 +120,36 @@ func (m *Module) reportArtifacts(ctx context.Context, rr ResolvedRemote, base st
 	return page.Artifacts, page.Total != len(page.Artifacts), err
 }
 
-// readReportCI 接收 ctx（总时限）、id（项目）与 q（报告范围及可选运行），返回可展示的事实或统一错误。
+// readReportCI 接收 ctx（总时限）、r（*http.Request，项目请求）、q（报告范围及可选运行）与 access（platformWindow，初始窗口），返回可展示的事实或统一错误。
 // 首次只读运行。点选单条后前后复读运行和仓库数字身份，避免同名仓库替换或重跑期间将旧清单挂到新运行。
-func (m *Module) readReportCI(ctx context.Context, id string, q reportCIQuery) (reportCIResult, error) {
+func (m *Module) readReportCI(ctx context.Context, r *http.Request, q reportCIQuery, access platformWindow) (reportCIResult, error) {
+	id := chi.URLParam(r, "id")
 	var zero reportCIResult
 	req := q.Range
 	window, err := report.Period(req.Kind, req.Day, req.End, req.Zone)
-	if err != nil || req.Kind != "incident" && req.Kind != "release" || req.Iteration != "" || req.VerifyOnly ||
+	if err != nil || req.Kind != "incident" && req.Kind != "release" || req.Iteration != "" || req.VerifyOnly || req.VerifyRisks ||
 		req.Plan != "" && req.Kind != "release" || req.Plan == "" && req.Base != "" || (q.Run == "") != (q.Revision == "") {
 		return zero, errReportCI
 	}
-	p, rr, target, err := m.reportCIBinding(ctx, id, q)
+	p, rr, target, err := m.reportCIBinding(ctx, id, q, access)
 	if err != nil {
 		return zero, errReportCI
 	}
-	base, repo, err := m.issueRepoIdentity(ctx, rr, true)
+	// 用户选中运行后可能需要多次平台读取。每次建立连接前重新检查本机账号、仓库和原窗口，
+	// 只允许 GET。归档项目的历史核对仍遵循只读规则，不借用评审写操作的权限。
+	// 接收 remote（ResolvedRemote，实际连接）与 method（string，HTTP 方法），返回本次是否允许派发。查询失败时拒绝连接。
+	dispatch := platformDispatchCheck(func(remote ResolvedRemote, method string) bool {
+		return method == http.MethodGet && remote == rr && m.collabConnectionCurrent(ctx, p, remote) && access.current(m, r)
+	})
+	guarded := context.WithValue(ctx, platformDispatchKey{}, dispatch)
+	base, repo, err := m.issueRepoIdentity(guarded, rr, true)
 	if err != nil {
 		return zero, errReportCI
 	}
 	source := timelineHash([]any{q.Version, ciSource(p, rr), repo})
 	result := reportCIResult{Provider: rr.Provider, Runs: []reportCIRow{}, Artifacts: []report.Artifact{}}
 	if q.Run == "" {
-		rows, partial, e := m.reportRuns(ctx, rr, base, target)
+		rows, partial, e := m.reportRuns(guarded, rr, base, target)
 		if e != nil || len(rows) > 20 {
 			return zero, errReportCI
 		}
@@ -165,13 +173,13 @@ func (m *Module) readReportCI(ctx context.Context, id string, q reportCIQuery) (
 		}
 		// check 无参数，返回固定运行是否仍与本份报告的快照一致。任何错误都丢弃未交付的清单，不自动重试。
 		check := func() bool {
-			run, _, e := m.readCIRun(ctx, rr, base, runID)
+			run, _, e := m.readCIRun(guarded, rr, base, runID)
 			return e == nil && reviewSHA.MatchString(run.HeadSHA) && window.IncludesRun(run.UpdatedAt, run.HeadSHA, target) && ciRevision(source, run) == q.Revision
 		}
 		if !check() {
 			return zero, errReportCI
 		}
-		artifacts, partial, e := m.reportArtifacts(ctx, rr, base, runID)
+		artifacts, partial, e := m.reportArtifacts(guarded, rr, base, runID)
 		if e != nil || !check() {
 			return zero, errReportCI
 		}
@@ -187,11 +195,11 @@ func (m *Module) readReportCI(ctx context.Context, id string, q reportCIQuery) (
 		}
 	}
 	// 平台与本地数据库没有共同事务。交付前重新核验当前项目、账号和凭据，期间变更时不把旧账号结果交给窗口。
-	_, latestRepo, e := m.issueRepoIdentity(ctx, rr, true)
+	_, latestRepo, e := m.issueRepoIdentity(guarded, rr, true)
 	if e != nil || latestRepo != repo {
 		return zero, errReportCI
 	}
-	current, latest, sha, e := m.reportCIBinding(ctx, id, q)
+	current, latest, sha, e := m.reportCIBinding(ctx, id, q, access)
 	if e != nil || ctx.Err() != nil || sha != target || ciSource(current, latest) != ciSource(p, rr) || latest.Token != rr.Token {
 		return zero, errReportCI
 	}
@@ -202,15 +210,20 @@ func (m *Module) readReportCI(ctx context.Context, id string, q reportCIQuery) (
 // handleReportCI 接收 w（HTTP 响应）与 r（项目范围的主动核对请求），无返回值。总时限覆盖身份、平台清单和复核，失败不记录响应原文。
 func (m *Module) handleReportCI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	access := m.platformWindow(r)
 	var query reportCIQuery
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
-	if !decode(w, r, &query) {
+	if !decodeProjectRequest(w, r, &query) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	data, err := m.readReportCI(ctx, chi.URLParam(r, "id"), query)
-	if err != nil {
+	if !access.current(m, r) {
+		writeErr(w, 409, errReportCI)
+		return
+	}
+	data, err := m.readReportCI(ctx, r, query, access)
+	if err != nil || !access.current(m, r) || ctx.Err() != nil {
 		writeErr(w, 409, errReportCI)
 		return
 	}

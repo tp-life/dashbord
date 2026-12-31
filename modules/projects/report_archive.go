@@ -20,20 +20,30 @@ type archiveObservation struct {
 	Services *serviceCounts         `json:"services,omitempty"`
 }
 
-// archiveBinding 接收 ctx（限时上下文）与 project（当前项目标识），返回仅供后端核对的本机绑定或读取错误。
-// 单条语句不加写锁。归档后仍可能有运行中的服务，因此只排除回收或不可见的项目，不过滤已归档项目。
-func (s *Store) archiveBinding(ctx context.Context, project string) (string, error) {
+// archiveBinding 接收 ctx（context.Context，读取时限）、r（*http.Request，归档核对请求）、
+// access（platformWindow，初始身份与周期）及 project（string，当前项目）。返回本机目录或访问失效错误。
+// 单条只读语句同时取项目版本与目录，不加写锁。归档后仍可能有运行中的服务，不能排除已归档项目。
+// 每次采样前后独立核对，避免跨服务调用持有数据库事务。版本只约束原窗口，权限仍由各自路由检查。
+func (m *Module) archiveBinding(ctx context.Context, r *http.Request, access platformWindow, project string) (string, error) {
+	versions := r.Header.Values("X-Project-Archive")
+	if len(versions) != 1 || len(versions[0]) != 64 {
+		return "", ErrNotFound
+	}
 	var binding string
-	err := s.db.QueryRowContext(ctx, "SELECT local_dir FROM projects_live_items WHERE id=?", project).Scan(&binding)
-	return binding, err
+	var updated time.Time
+	err := m.st.db.QueryRowContext(ctx, "SELECT local_dir,updated_at FROM projects_live_items WHERE id=?", project).Scan(&binding, &updated)
+	if err != nil || versions[0] != access.reportVersion(project, "archive", updated.UTC().Format(time.RFC3339Nano)) ||
+		!access.current(m, r) || ctx.Err() != nil {
+		return "", ErrNotFound
+	}
+	return binding, nil
 }
 
-// archiveActive 接收 ctx（限时上下文）和 project（可见项目），返回当前绑定下的命令统计或范围失效错误。
+// archiveActive 接收 ctx（context.Context，限时上下文）、project 和 binding（string，项目及原目录），返回命令统计或范围失效错误。
 // 没有项目目录时无法确定本机进程归属，不能给出零运行的结论。读索引和数据库互不持锁等待。
-func (m *Module) archiveActive(ctx context.Context, project string) (report.ActiveCommands, error) {
+func (m *Module) archiveActive(ctx context.Context, project, binding string) (report.ActiveCommands, error) {
 	var workflows int
-	binding, err := m.st.archiveBinding(ctx, project)
-	if err != nil || binding == "" {
+	if binding == "" {
 		return report.ActiveCommands{}, ErrNotFound
 	}
 	// 只访问所属项目的运行索引。一个运行在多个入口可见时只计一次，淘汰或重绑前的对象不能混进结果。
@@ -65,10 +75,6 @@ func (m *Module) archiveActive(ctx context.Context, project string) (report.Acti
 		}
 	}
 	m.workflows.mu.Unlock()
-	latest, err := m.st.archiveBinding(ctx, project)
-	if err != nil || latest != binding {
-		return report.ActiveCommands{}, ErrNotFound
-	}
 	return report.CountActive(facts, workflows)
 }
 
@@ -78,13 +84,18 @@ func (m *Module) handleArchiveActive(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
+	access := m.platformWindow(r)
 	id := chi.URLParam(r, "id")
-	counts, err := m.archiveActive(ctx, id)
-	if err != nil || ctx.Err() != nil {
-		writeErr(w, http.StatusConflict, errors.New("请核对本机项目绑定和运行状态"))
-		return
+	before, err := m.archiveBinding(ctx, r, access, id)
+	if err == nil {
+		counts, sampleErr := m.archiveActive(ctx, id, before)
+		after, err := m.archiveBinding(ctx, r, access, id)
+		if sampleErr == nil && err == nil && before == after {
+			writeJSON(w, http.StatusOK, archiveObservation{Project: id, Observed: time.Now().UTC(), Commands: &counts})
+			return
+		}
 	}
-	writeJSON(w, http.StatusOK, archiveObservation{Project: id, Observed: time.Now().UTC(), Commands: &counts})
+	writeErr(w, http.StatusConflict, errors.New("请核对本机项目绑定和运行状态并重新生成报告"))
 }
 
 // handleArchiveServices 接收 w（响应）和 r（受本机服务权限保护的只读请求），无返回值。
@@ -93,11 +104,12 @@ func (m *Module) handleArchiveServices(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
+	access := m.platformWindow(r)
 	id := chi.URLParam(r, "id")
-	before, err := m.st.archiveBinding(ctx, id)
+	before, err := m.archiveBinding(ctx, r, access, id)
 	if err == nil {
 		counts := m.serviceSummary(ctx, id)
-		after, err := m.st.archiveBinding(ctx, id)
+		after, err := m.archiveBinding(ctx, r, access, id)
 		if counts != nil && err == nil && before == after && ctx.Err() == nil {
 			writeJSON(w, http.StatusOK, archiveObservation{Project: id, Observed: time.Now().UTC(), Services: counts})
 			return

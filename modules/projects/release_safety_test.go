@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"dashbord/modules/projects/domain/release"
 	"github.com/go-chi/chi/v5"
@@ -102,6 +104,55 @@ func TestReleasePreviewScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(rr)
+}
+
+// TestReleaseWindow 接收 t（*testing.T），无返回值。保持仓库、版本和提交不变，只改变工作台身份及启用周期。
+// 旧预览不得登记计划或写标签。重新预览必须保留相同的便携目标，避免误生成另一条计划。
+func TestReleaseWindow(t *testing.T) {
+	dir := newFixtureRepo(t)
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "确认范围", LocalDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	owner := "first"
+	// 接收原请求（*http.Request），返回模拟工作台身份，无错误。每次请求同步结束后再切换。
+	m.DraftOwner = func(*http.Request) string { return owner }
+	router := chi.NewRouter()
+	m.Mount(router)
+	// 无参读取当前窗口的发布预览，返回 ReleasePlan，缺少来源或无法解析时中止。
+	preview := func() ReleasePlan {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/projects-hub/"+p.ID+"/release", nil))
+		var plan ReleasePlan
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.Source == "" {
+			t.Fatal("无法预览版本")
+		}
+		return plan
+	}
+	original := preview()
+	in := releaseRequest{Source: original.Source, Head: original.HeadSHA, Plan: release.Plan{Version: "v1.0.5", SHA: original.HeadSHA, Target: original.Target}}
+	owner = "second"
+	if repoBatchRequest(t, m, p.ID, "release/plans", in, nil) != 409 {
+		t.Fatal("其他用户保存了原窗口的计划")
+	}
+	owner = "first"
+	m.setExecutionEnabled(false)
+	m.setExecutionEnabled(true)
+	var result releaseResult
+	if repoBatchRequest(t, m, p.ID, "release/v2", in, &result) != 200 || result.OK || result.Error == "" || len(result.Steps) != 0 {
+		t.Fatal("停用前的发布预览仍能执行")
+	}
+	fresh := preview()
+	if fresh.Source == original.Source || fresh.Target != original.Target || len(fresh.History) != 0 || fixtureGit(t, dir, "tag", "--list", in.Version) != "" {
+		t.Fatal("本机预览未撤销或修改了仓库和计划")
+	}
+	in.Source = fresh.Source
+	if repoBatchRequest(t, m, p.ID, "release/plans", in, nil) != 200 {
+		t.Fatal("新窗口无法保存同一版本计划")
+	}
 }
 
 // TestReleaseConflict 用 t（*testing.T）验证同名异提交、陈旧预览和本机推送地址切换。
@@ -196,6 +247,7 @@ func TestReleaseLostResponse(t *testing.T) {
 	in := releaseRequest{Source: plan.Source, Head: plan.HeadSHA, Plan: release.Plan{Version: "v3.0.0-beta.1", SHA: plan.HeadSHA, Target: plan.Target, Push: true, Create: true, Draft: true, Prerelease: true, Notes: "原始说明"}}
 	var posts int
 	var visible, offline, moveLocalTag bool
+	incompleteLookup := true
 	// 输入 r（*http.Request），返回模拟响应和传输错误。草稿只能从列表看到，按标签查询始终返回 404。
 	transport := rtFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Method == "POST" {
@@ -211,7 +263,12 @@ func TestReleaseLostResponse(t *testing.T) {
 			return nil, errors.New("模拟查询断网")
 		}
 		if strings.Contains(r.URL.Path, "/releases/tags/") {
-			return jsonResp(404, nil), nil
+			reply := jsonResp(404, nil)
+			if incompleteLookup {
+				// 即使已收到 404 响应头，也不能用断流结果排除已有版本，更不能继续创建。
+				reply.Body = io.NopCloser(io.MultiReader(reply.Body, iotest.ErrReader(io.ErrUnexpectedEOF)))
+			}
+			return reply, nil
 		}
 		if visible {
 			// 在远端查询已获响应、本机写回之前替换附注标签，模拟外部工具并发改写。
@@ -223,11 +280,23 @@ func TestReleaseLostResponse(t *testing.T) {
 		}
 		return jsonResp(200, []any{}), nil
 	})
+	key := releaseDigest("projects.release.receipt.v1", in.Target, in.Version)
+	denyBeforeSend := true
 	// 无参数，每次请求重建模块，返回 releaseResult。执行环境出错、回显凭据或响应解码失败即终止。
 	submit := func() releaseResult {
 		t.Helper()
 		m := NewWithStore(st)
 		m.testTransport = transport
+		if denyBeforeSend {
+			// 接收能力名（string），返回授权状态。只读本机已提交的回执，不持事务，精确模拟落盘后连接前撤权。
+			m.hostAllows = func(capability string) bool {
+				receipt, err := st.releaseReceipt(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return capability != "projects.scripts" || receipt.Platform != "pending"
+			}
+		}
 		r := chi.NewRouter()
 		m.Mount(r)
 		raw, err := json.Marshal(in)
@@ -242,6 +311,17 @@ func TestReleaseLostResponse(t *testing.T) {
 		}
 		return result
 	}
+	if got := submit(); got.OK || len(got.Steps) != 2 || posts != 0 || !strings.Contains(got.Error, "无法确认平台版本") {
+		t.Fatal("断流的标签查询被当作版本不存在", got, posts)
+	}
+	incompleteLookup = false
+	if got := submit(); got.OK || len(got.Steps) != 2 || posts != 0 || got.Error != errPlatformDispatchDenied.Error() {
+		t.Fatal("连接前撤权仍派发或错误归类为响应丢失", got, posts)
+	}
+	if receipt, err := st.releaseReceipt(key); err != nil || !receipt.Remote || receipt.Platform != "" {
+		t.Fatal("未派发的占位未清理或丢失已核实的标签", receipt, err)
+	}
+	denyBeforeSend = false
 	if got := submit(); got.OK || len(got.Steps) != 2 || posts != 1 || !strings.Contains(got.Error, "待核实") {
 		t.Fatal(got, posts)
 	}
@@ -251,7 +331,6 @@ func TestReleaseLostResponse(t *testing.T) {
 	}
 	saved := in.Plan
 	saved.ProjectID = p.ID
-	key := releaseDigest("projects.release.receipt.v1", saved.Target, saved.Version)
 	// reconcile 接收原计划标识、预期响应码和期望的平台状态，没有返回值。每次重建模块，
 	// 验证只读核对不能回放发布请求，错误不得泄漏凭据，未能证实时回执保持原状。
 	reconcile := func(id string, status int, platform string) {

@@ -54,12 +54,22 @@ func (a *ProjectsAdapter) BindRestoreGuardV1(ctx context.Context, local []syncer
 	}
 	owned := make(map[recovery.Key]string, len(local))
 	deployments := map[string]string{}
+	identities := make(snapshotIndex, len(local))
 	for _, r := range local {
-		key := recovery.Key{Kind: r.EntityType, ID: r.EntityID}
-		if r.Deleted || key.ID == "" || key.Kind == "" || r.Hash == "" || owned[key] != "" || ((key.Kind == "deployment" || key.Kind == "deploy_environment") && deployments[key.ID] != "") {
-			return errors.New("本机保护记录缺少版本或存在重复")
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		// 保护的是本机完整导出，不能包含远端墓碑、旧账号或缺少摘要的兼容消息。
+		// 只在全部原件核对成功后绑定会话，失败不占用本次授权，也不允许据此开始恢复。
+		if r.Deleted || r.EntityType == "git_account" || identities.check(r, false) != nil {
+			return errors.New("本机保护记录不完整、版本不符或存在重复")
+		}
+		key := recovery.Key{Kind: r.EntityType, ID: r.EntityID}
 		if key.Kind == "deployment" || key.Kind == "deploy_environment" {
+			// 外部所有者的条件写入端口按标识索引，跨两种部署类型也不能覆盖同一条基线。
+			if deployments[key.ID] != "" {
+				return errors.New("本机部署保护记录标识重复")
+			}
 			deployments[key.ID] = r.Hash
 		} else {
 			owned[key] = r.Hash

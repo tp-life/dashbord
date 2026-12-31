@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { BarChart3, Cloud, Copy, File as FileIcon, Film, HardDrive, Image as ImageIcon, Images, Music } from 'lucide-react'
+import { authLostEvent } from '@workbench/shell'
 import { formatBytes } from './runtime'
 import { useShell } from './runtime'
 import { openLink, useLiveEvent } from './runtime'
@@ -7,23 +8,46 @@ import { copyText, COPY_FAILED } from './runtime'
 import { Widget } from './runtime'
 import { assetLink, assetsApi, copiedLabel, formatDuration, type AssetStorageAnalytics, type AssetView } from './api'
 
+let recentAssetsCache: { items: AssetView[]; at: number } | null = null
+let overviewAssetsCache: { stats: AssetStorageAnalytics; at: number } | null = null
+let assetsAuthBound = false
+function ensureAssetsAuthReset() {
+  if (assetsAuthBound || typeof window === 'undefined') return
+  assetsAuthBound = true
+  window.addEventListener(authLostEvent(), () => {
+    recentAssetsCache = null
+    overviewAssetsCache = null
+  })
+}
+
 /** 最近素材：展示最近上传/纳管的 8 个素材缩略图与快捷复制入口 */
 export function AssetsRecentWidget({ active }: { active: boolean }) {
+  ensureAssetsAuthReset()
   const { notify } = useShell()
-  const [items, setItems] = useState<AssetView[] | null>(null)
+  const [items, setItems] = useState<AssetView[] | null>(() => recentAssetsCache?.items ?? null)
 
-  const load = useCallback(() => {
+  const load = useCallback((force = false) => {
+    if (!force && recentAssetsCache && Date.now() - recentAssetsCache.at < 3_000) return
     assetsApi
       .listItems({ limit: 8, sort: 'created_desc' })
-      .then((r) => setItems(r.items), () => setItems([]))
+      .then(
+        (r) => {
+          recentAssetsCache = { items: r.items, at: Date.now() }
+          setItems(r.items)
+        },
+        () => setItems((p) => p ?? []),
+      )
   }, [])
 
   useEffect(() => {
-    if (active) load()
+    if (active) load(false)
   }, [active, load])
 
   useLiveEvent((m) => {
-    if (active && (m.type === 'assets.changed' || m.type === 'reset')) load()
+    if (m.type === 'assets.changed' || m.type === 'reset') {
+      recentAssetsCache = null
+      if (active) load(true)
+    }
   })
 
   return (
@@ -100,18 +124,29 @@ export function AssetsRecentWidget({ active }: { active: boolean }) {
 
 /** 素材存储概览：展示各 OSS 桶/本机卷占用、待整理数与重复可回收估算 */
 export function AssetsOverviewWidget({ active }: { active: boolean }) {
-  const [stats, setStats] = useState<AssetStorageAnalytics | null>(null)
+  ensureAssetsAuthReset()
+  const [stats, setStats] = useState<AssetStorageAnalytics | null>(() => overviewAssetsCache?.stats ?? null)
 
-  const load = useCallback(() => {
-    assetsApi.storageAnalytics().then(setStats, () => setStats(null))
+  const load = useCallback((force = false) => {
+    if (!force && overviewAssetsCache && Date.now() - overviewAssetsCache.at < 3_000) return
+    assetsApi.storageAnalytics().then(
+      (next) => {
+        overviewAssetsCache = { stats: next, at: Date.now() }
+        setStats(next)
+      },
+      () => setStats((p) => p ?? null),
+    )
   }, [])
 
   useEffect(() => {
-    if (active) load()
+    if (active) load(false)
   }, [active, load])
 
   useLiveEvent((m) => {
-    if (active && (m.type === 'assets.changed' || m.type === 'reset')) load()
+    if (m.type === 'assets.changed' || m.type === 'reset') {
+      overviewAssetsCache = null
+      if (active) load(true)
+    }
   })
 
   return (

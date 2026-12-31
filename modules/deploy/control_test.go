@@ -69,6 +69,14 @@ func TestInstanceControlScope(t *testing.T) {
 	key := preview()
 	post("/confirm", map[string]string{"action": "restart", "confirmation": key}, 409)
 	post("/confirm", map[string]string{"action": "stop", "confirmation": key}, 409)
+	// 同一条确认带有两种动作时，在登记执行前拒绝，并撤销可识别的许可。
+	key = preview()
+	post("/confirm", map[string]string{"action": "stop", "ACTION": "restart", "confirmation": key}, 400)
+	post("/confirm", map[string]string{"action": "stop", "confirmation": key}, 409)
+	key = preview()
+	server.Stop()
+	server.Start()
+	post("/confirm", map[string]string{"action": "stop", "confirmation": key}, 409)
 	if source.operations != 0 {
 		t.Fatal("未确认的预览或动作已经登记执行")
 	}
@@ -127,5 +135,40 @@ func TestInstanceControlReviewLifetime(t *testing.T) {
 	}
 	if book.issue(permit, book.generation(), now) == "" {
 		t.Fatal("操作结束后不能重新预览")
+	}
+}
+
+// TestControlRevocationDuringOperation 接收 t（*testing.T，测试上下文），无返回值。
+// 不连接真实机器，按领取、停用、重启和释放的顺序检查旧操作不可继续，且同一实例不会被提前接管。
+func TestControlRevocationDuringOperation(t *testing.T) {
+	server := &Server{}
+	server.Start()
+	book := &server.controls
+	now := time.Now()
+	permit := controlPermit{id: "one", action: "restart", expires: now.Add(time.Minute)}
+	key := book.issue(permit, book.generation(), now)
+	_, finish := book.take(key, permit.id, permit.action, now)
+	if finish == nil || !book.current(permit.id, key, permit.expires) {
+		t.Fatal("无法领取本次操作")
+	}
+	other := permit
+	other.id = "two"
+	second := book.issue(other, book.generation(), now)
+	_, release := book.take(second, other.id, other.action, now)
+	if release == nil {
+		t.Fatal("独立实例无法领取操作")
+	}
+	release()
+	if !book.current(permit.id, key, permit.expires) {
+		t.Fatal("无关实例操作使当前许可失效")
+	}
+	server.Stop()
+	server.Start()
+	if book.current(permit.id, key, permit.expires) || book.issue(permit, book.generation(), now) != "" {
+		t.Fatal("撤权后原许可仍可使用或实例占用被提前释放")
+	}
+	finish()
+	if book.issue(permit, book.generation(), now) == "" {
+		t.Fatal("原操作结束后无法重新申请")
 	}
 }

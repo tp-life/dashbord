@@ -41,8 +41,66 @@ func onOff(b bool) string {
 	return "关闭"
 }
 
-// Summary implements connector.Summarizer.
+const (
+	summaryFreshTTL = 20 * time.Second
+	summaryStaleTTL = 2 * time.Minute
+)
+
+// Summary implements connector.Summarizer with a stale-while-revalidate cache so home summaries
+// avoid blocking synchronously on proxyd's /api/overview HTTP request.
 func (p *Integration) Summary(ctx context.Context) (module.Summary, error) {
+	p.sumMu.Lock()
+	gen := p.sumGen
+	if !p.sumAt.IsZero() {
+		age := time.Since(p.sumAt)
+		if age < summaryFreshTTL {
+			val := p.sumVal
+			p.sumMu.Unlock()
+			return val, nil
+		}
+		if age < summaryStaleTTL {
+			val := p.sumVal
+			shouldRefresh := !p.sumRefreshing
+			if shouldRefresh {
+				p.sumRefreshing = true
+			}
+			p.sumMu.Unlock()
+			if shouldRefresh {
+				go func() {
+					bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					s, err := p.computeSummary(bgCtx)
+					p.sumMu.Lock()
+					if p.sumGen == gen {
+						if err == nil {
+							p.sumVal = s
+							p.sumAt = time.Now()
+						}
+						p.sumRefreshing = false
+					}
+					p.sumMu.Unlock()
+				}()
+			}
+			return val, nil
+		}
+	}
+	p.sumMu.Unlock()
+
+	s, err := p.computeSummary(ctx)
+	if err != nil {
+		return module.Summary{}, err
+	}
+	p.sumMu.Lock()
+	if p.sumGen == gen {
+		p.sumVal = s
+		p.sumAt = time.Now()
+		p.sumRefreshing = false
+	}
+	p.sumMu.Unlock()
+	return s, nil
+}
+
+func (p *Integration) computeSummary(ctx context.Context) (module.Summary, error) {
 	c, err := p.Client()
 	if err != nil {
 		return module.Summary{}, err

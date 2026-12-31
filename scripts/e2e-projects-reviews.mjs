@@ -8,7 +8,7 @@ import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampli
 
 /** 接收 id（临时项目键字符串），无返回值。为同一来源模拟账号变化，身份不一致时拒绝确认，避免误报成功。 */
 function install(id) {
-  const p = window.reviewProbe = { account: 1, writes: [], reads: [], invalid: 0, loaded: 0 }
+  const p = window.reviewProbe = { account: 1, writes: [], reads: [], invalid: 0, loaded: 0, previews: 0 }
   const base = '/api/projects-hub/' + id
   const caps = { provider: 'github', provider_label: 'GitHub', repo_path: 'sample/team', authed: true,
     review_source: 'a'.repeat(64), review_actions: ['comment'], review_create: true }
@@ -33,7 +33,9 @@ function install(id) {
       const [, kind, step] = match
       const body = JSON.parse(init?.body ?? await input.clone().text())
       const login = 'member' + p.account
-      const ticket = kind + '-' + login
+      // 同一账号在切网后重新预览也必须得到新票据，不能让旧票据恰好命中新一轮样本。
+      if (step === 'preview') p.previews++
+      const ticket = kind + '-' + login + '-' + p.previews
       const create = kind === 'proposals'
       let result
       if (step === 'preview') {
@@ -45,6 +47,8 @@ function install(id) {
         result = { ticket, outcome: 'done', message: '写入已完成' }
       } else if (step === 'receipt' && body.ticket === p.writes[0] && Object.keys(body).length === 1) {
         p.reads.push(body.ticket)
+        // 查询断线只影响本次读取。后续必须由用户主动查询，同一票据对应的平台写入次数始终为一。
+        if (p.reads.length === 1) throw new TypeError('模拟查询连接中断')
         result = { ticket: body.ticket, outcome: 'done', message: '核对完成' }
       }
       if (result) {
@@ -70,6 +74,17 @@ function install(id) {
   p.switch = () => {
     p.account++
     return window.dispatchEvent(new CustomEvent('dashbord:settings-changed', { detail: { domain: 'git' } }))
+  }
+  /** 无参数，模拟断网和恢复联网并返回真。两个事件连续到达，覆盖页面尚未重新渲染的间隔。 */
+  p.reconnect = () => {
+    window.dispatchEvent(new Event('offline'))
+    window.dispatchEvent(new Event('online'))
+    return true
+  }
+  /** 无参数，模拟冻结页面从历史恢复，返回事件是否正常送达。旧查询即使成功也不能清理当前草稿。 */
+  p.restore = () => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+    return window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
   }
   /** 无参数，返回当前弹窗或空值，避免命中列表的控件。 */
   p.dialog = () => document.querySelector('[role="dialog"]')
@@ -119,6 +134,7 @@ async function exercise(app, browser, id, checks, create) {
   const preview = 'p.click(p.button("核对并预览"))'
   const acknowledge = 'p.click(p.dialog()?.querySelector("input[type=checkbox]"))'
   const editable = 'p.dialog()?.querySelector("textarea")?.value === "保留原文" && p.button("核对并预览")'
+  const pending = 'p.button("查询回执") && !p.dialog().textContent.includes("@member") && !p.dialog().querySelector("input[type=checkbox]") && !p.button("核对并预览") && p.writes.length === 1'
   try {
     await check('Tab', 'p.open()')
     await check('Open', 'p.click(p.button("' + (create ? '新建 PR' : '评审') + '"))')
@@ -135,15 +151,24 @@ async function exercise(app, browser, id, checks, create) {
     await check('Approve', acknowledge)
     await check('Invalidate', 'p.button("' + confirm + '") && p.switch()')
     await check('Revoked', 'p.loaded === 3 && !p.writes.length && ' + editable)
+    await check('NetworkPreview', preview)
+    await check('NetworkApprove', acknowledge)
+    await check('Reconnect', 'p.button("' + confirm + '") && p.reconnect()')
+    await check('NetworkRevoked', 'p.previews === 3 && !p.writes.length && ' + editable)
     await check('Renew', preview)
     await check('Account', 'p.dialog().textContent.includes("@member3") && ' + acknowledge)
     await check('Send', '(p.hold = "confirm", p.click(p.button("' + confirm + '")))')
     await check('Sent', 'p.gate && p.writes.length === 1 && p.switch()')
     await check('Changed', 'p.loaded === 4 && (p.gate.resolve(), true)')
-    await check('Uncertain', '!p.gate && p.button("查询回执") && !p.reads.length && !p.button("' + confirm + '")')
+    await check('Uncertain', '!p.gate && !p.reads.length && !p.button("' + confirm + '") && ' + pending)
+    await check('ReadLost', 'p.click(p.button("查询回执"))')
+    await check('ReadFailed', 'p.reads.length === 1 && ' + pending)
+    await check('ReadHold', '(p.hold = "receipt", p.click(p.button("查询回执")))')
+    await check('Restore', 'p.gate && p.reads.length === 2 && p.restore() && (p.gate.resolve(), true)')
+    await check('LateReceipt', '!p.gate && p.reads.length === 2 && ' + pending)
     if (create) await check('Retained', 'Object.keys(localStorage).filter(k => k.startsWith("dashbord.projects.proposal.v1.")).length === 1')
     await check('Query', 'p.click(p.button("查询回执"))')
-    await check('Done', '!p.dialog() && !p.invalid && p.reads.length === 1 && p.writes.length === 1 && p.reads[0] === p.writes[0]')
+    await check('Done', '!p.dialog() && !p.invalid && p.previews === 4 && p.reads.length === 3 && p.writes.length === 1 && p.reads.every(ticket => ticket === p.writes[0])')
     if (create) await check('Clean', '!Object.keys(localStorage).some(k => k.startsWith("dashbord.projects.proposal.v1."))')
   } finally {
     await tab.close()

@@ -45,6 +45,12 @@ type workflowProcessReply struct {
 	State    string `json:"state"`
 }
 
+// canRunWorkflow 接收 ctx（context.Context，单次服务委托的时限），返回能否继续操作，不产生错误。
+// 取权限快照可能等待，最后核对取消信号。不要持进程锁查询宿主，避免权限刷新与进程状态读取互相等待。
+func (s *supervisor) canRunWorkflow(ctx context.Context) bool {
+	return (s.workflowAllowed == nil || s.workflowAllowed()) && ctx.Err() == nil
+}
+
 // workflowTarget 接收 svc（设备上的受管进程），返回规范目录和原命令的协议摘要。无法核实或非项目编辑器格式时返回空串。
 func workflowTarget(svc *LocalService) string {
 	if svc.Kind != LocalKindProcess || len(svc.Spec.Args) != 0 || svc.Spec.Command == "" {
@@ -102,11 +108,13 @@ func (s *supervisor) workflowInstance(svc *LocalService) (*superProc, string, er
 	sp := s.procs[svc.ID]
 	busy := s.stopped || s.starting[svc.ID]
 	var lease string
+	var exited *superProc
 	if sp != nil {
 		lease = sp.lease
 		select {
 		case <-sp.done:
 			busy = busy || sp.timer != nil
+			exited = sp
 			sp = nil
 		default:
 			busy = busy || sp.stopping || sp.instance == "" || !sp.version.Equal(svc.UpdatedAt)
@@ -117,9 +125,19 @@ func (s *supervisor) workflowInstance(svc *LocalService) (*superProc, string, er
 		return nil, "", errServiceChanged
 	}
 	if sp == nil {
-		// 接管完成前若磁盘上仍有进程记录，不允许用空内存索引得出可以启动的结论。
-		if _, err := os.Stat(s.pidPath(svc.ID)); !os.IsNotExist(err) {
+		// 主进程先退出时，同组子进程可能仍在初始化，端口暂时空闲也不能批准重复启动。
+		// 信号零只查询进程组。只有系统明确报告不存在时才放行，历史标识绝不用于补发停止。
+		if exited != nil && !processGroupGone(exited.pid) {
 			return nil, "", errServiceChanged
+		}
+		// 组长退出时可能保留了接管文件。只允许忽略与已确认退出的旧实例完全一致的记录。
+		// 预检不删除文件，以免误删并发启动的新登记。实际启动还需取得互斥槽。
+		if raw, err := os.ReadFile(s.pidPath(svc.ID)); !os.IsNotExist(err) {
+			var previous pidFile
+			if err != nil || exited == nil || json.Unmarshal(raw, &previous) != nil ||
+				previous.PID != exited.pid || previous.Created != exited.created {
+				return nil, "", errServiceChanged
+			}
 		}
 		return nil, "", nil
 	}
@@ -170,16 +188,21 @@ func workflowListening(ctx context.Context, sp *superProc, port int) bool {
 // releaseWorkflowProcess 接收 ctx（收尾时限）、svc（服务）、req（原实例和凭证），返回收尾状态或核对错误。
 // 在同一把锁内校验并消费停止权，绝不通过服务标识重新查找替代进程。重复请求或其他流程不能停止已有实例。
 func (s *supervisor) releaseWorkflowProcess(ctx context.Context, svc *LocalService, req workflowProcessRequest) (string, error) {
+	if !s.canRunWorkflow(ctx) {
+		return "", errServiceChanged
+	}
 	s.mu.Lock()
 	sp := s.procs[svc.ID]
-	if sp == nil || sp.instance != req.Instance || req.Lease == "" || sp.lease != req.Lease || !sp.version.Equal(svc.UpdatedAt) {
+	if s.stopped || sp == nil || sp.instance != req.Instance || req.Lease == "" || sp.lease != req.Lease || !sp.version.Equal(svc.UpdatedAt) {
 		s.mu.Unlock()
 		return "", errServiceChanged
 	}
 	select {
 	case <-sp.done:
+		// 已退出的回执也只能核对一次。即使进程组尚有成员，旧凭证也不能用于后续补发。
+		sp.lease = ""
 		s.mu.Unlock()
-		if syscall.Kill(-sp.pid, 0) != syscall.ESRCH {
+		if !processGroupGone(sp.pid) {
 			return "", errServiceChanged
 		}
 		return "exited", nil
@@ -199,7 +222,11 @@ func (s *supervisor) releaseWorkflowProcess(ctx context.Context, svc *LocalServi
 	s.mu.Unlock()
 	// 发信号前再核对创建时间，不能因进程号复用而误停用户刚启动的其他服务。
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
-		if ct, ok := processCreated(sp.pid); !ok || ct != sp.created || ct <= 0 {
+		// 宽限期内撤权或超时后禁止升级到强制终止。已消费的停止权不恢复，交由用户核对现场。
+		if sp.pid <= 1 {
+			return "", errServiceChanged
+		}
+		if ct, ok := processCreated(sp.pid); !ok || ct != sp.created || ct <= 0 || !s.canRunWorkflow(ctx) {
 			return "", errServiceChanged
 		}
 		if err := syscall.Kill(-sp.pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -213,7 +240,7 @@ func (s *supervisor) releaseWorkflowProcess(ctx context.Context, svc *LocalServi
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-sp.done:
-			if syscall.Kill(-sp.pid, 0) != syscall.ESRCH {
+			if !processGroupGone(sp.pid) {
 				return "", errServiceChanged
 			}
 			return "stopped", nil
@@ -231,7 +258,7 @@ func (m *Module) handleWorkflowProcess(ctx context.Context, caller broker.Caller
 	}
 	raw, ok := arg.(json.RawMessage)
 	var req workflowProcessRequest
-	if !ok || json.Unmarshal(raw, &req) != nil || strings.TrimSpace(req.Project) == "" || len(req.Target) != 64 || req.Port < 1024 || req.Port > 65535 || ctx.Err() != nil {
+	if !ok || json.Unmarshal(raw, &req) != nil || strings.TrimSpace(req.Project) == "" || len(req.Target) != 64 || req.Port < 1024 || req.Port > 65535 || !m.sup.canRunWorkflow(ctx) {
 		return nil, errServiceChanged
 	}
 	svc, version, err := m.workflowService(ctx, req)
@@ -273,7 +300,7 @@ func (m *Module) handleWorkflowProcess(ctx context.Context, caller broker.Caller
 				return nil, errServiceChanged
 			}
 			reply.Instance, reply.Lease = uuid.NewString(), uuid.NewString()
-			if err := m.sup.startProcess(ctx, svc, reply.Instance, reply.Lease); err != nil {
+			if err := m.sup.startProcess(ctx, svc, reply.Instance, reply.Lease, req.Target); err != nil {
 				return nil, errServiceChanged
 			}
 			reply.State = "started"
@@ -292,6 +319,10 @@ func (m *Module) handleWorkflowProcess(ctx context.Context, caller broker.Caller
 			reply.State = "ready"
 		}
 	default:
+		return nil, errServiceChanged
+	}
+	// 端口探测返回时可能已停用，不能授权后继。启动回执含唯一停止凭证，仍须交给本轮调用方记录实际结果。
+	if reply.State != "started" && !m.sup.canRunWorkflow(ctx) {
 		return nil, errServiceChanged
 	}
 	return json.Marshal(reply)

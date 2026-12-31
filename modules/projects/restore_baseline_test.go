@@ -28,6 +28,15 @@ func TestProjectRestoreBaseline(t *testing.T) {
 	if _, err := a.RestoreSnapshot(ctx, original, syncer.ApplyOpts{}); err == nil {
 		t.Fatal("没有保护版本仍然写入")
 	}
+	// 模拟保护文件序列化前最后一条正文已变化而摘要仍旧。浅拷贝记录并替换切片，保留原样本继续核对。
+	if len(original) != 2 {
+		t.Fatal("本机保护范围缺少项目或任务", len(original))
+	}
+	changed := append([]syncer.ChangeRecord(nil), original...)
+	changed[len(changed)-1].Payload = []byte(`{"name":"另一版本"}`)
+	if err := a.BindRestoreGuardV1(ctx, changed); err == nil {
+		t.Fatal("正文与摘要不一致的保护副本被接受")
+	}
 	if err := a.BindRestoreGuardV1(ctx, original); err != nil {
 		t.Fatal(err)
 	}

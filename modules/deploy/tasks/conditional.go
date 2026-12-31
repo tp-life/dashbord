@@ -34,6 +34,9 @@ func (m *DeployManager) SetDeliveryEnabled(enabled bool) {
 	if !enabled {
 		m.reviewEpoch++
 		clear(m.reviews)
+		// 跨代请求一律被拒，旧签发顺序不再参与本轮判断。
+		m.reviewCount = 0
+		clear(m.reviewHistory[:])
 	}
 	m.setAutomaticSessionLocked(enabled)
 }

@@ -112,6 +112,7 @@ func (s *Store) setAIPolicy(ctx context.Context, id string, next aiPolicySnapsho
 func (m *Module) handleAIPolicy(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	w.Header().Set("Cache-Control", "private, no-store")
+	generation, enabled := m.st.aiRuns.begin(id)
 	// 独立宿主可能暂时无法解析已登录身份。此时不能读取规则，更不能把已禁用的项目重新开放给模型。
 	owner := m.aiOwner(r)
 	if owner == "" {
@@ -128,6 +129,11 @@ func (m *Module) handleAIPolicy(w http.ResponseWriter, r *http.Request) {
 		}
 		if owner != m.aiOwner(r) {
 			writeErr(w, http.StatusForbidden, errAIContext)
+			return
+		}
+		// 禁止外发是紧急收紧操作。放宽规则则不能让旧上传使用重新打开窗口后才取得的会话。
+		if next.Policy == "review" && (!enabled || generation != m.st.aiRuns.generation(id)) {
+			writeErr(w, http.StatusConflict, errAIContext)
 			return
 		}
 		committed, err := m.st.setAIPolicy(r.Context(), id, next.aiPolicySnapshot, owner, next.Session)
@@ -162,8 +168,34 @@ type aiRunBook struct {
 	active map[string]map[uint64]context.CancelFunc
 	recent []aiDispatch
 	// 本机审批代数与数据版本分离。用户可只作废当前确认，不需要改动或同步项目设置。
-	epoch   uint64
-	revoked map[string]uint64
+	epoch    uint64
+	revoked  map[string]uint64
+	disabled bool
+}
+
+// setEnabled 接收 enabled（bool，项目模块是否可用），无返回值和错误。零值允许无后台轮询的独立宿主使用。
+// 停用时在同一临界区关闭登记并取消在途读取。再次启用推进代次，停用期间开始的慢请求不得借用新权限。
+// 快照恢复和项目撤权仍只取消对应请求，不会自行启用或停用模块。开关和代次只在本机内存中保存。
+func (b *aiRunBook) setEnabled(enabled bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.disabled == !enabled {
+		return
+	}
+	b.disabled = !enabled
+	if enabled {
+		b.epoch++
+		return
+	}
+	b.cancelLocked("")
+}
+
+// begin 接收 id（string，项目标识），返回请求开始时的审批代次及是否允许开始取材，无错误。
+// 在解析身份、等待客户端上传或访问外部能力前记录，避免让停用期间的请求先读取私有内容。
+func (b *aiRunBook) begin(id string) (uint64, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.generationLocked(id), !b.disabled
 }
 
 // generation 接收 id（项目标识），返回设备内当前审批代数，无错误。重启后原票据表随进程释放。
@@ -184,6 +216,12 @@ func (b *aiRunBook) generationLocked(id string) uint64 {
 func (b *aiRunBook) register(parent context.Context, id string) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	b.mu.Lock()
+	// 请求可能在入口检查后才遇到停用。直接返回已取消的上下文，不分配名册项，也不影响重新启用后的请求。
+	if b.disabled {
+		b.mu.Unlock()
+		cancel()
+		return ctx, cancel
+	}
 	if b.active == nil {
 		b.active = make(map[string]map[uint64]context.CancelFunc)
 	}
@@ -210,6 +248,12 @@ func (b *aiRunBook) register(parent context.Context, id string) (context.Context
 func (b *aiRunBook) cancel(id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.cancelLocked(id)
+}
+
+// cancelLocked 接收 id（string，项目标识，空串表示全部），无返回值或错误。
+// 调用者持有名册锁，只发出取消通知，不等待 Git 命令、模型响应或数据库事务结束。
+func (b *aiRunBook) cancelLocked(id string) {
 	// 先作废尚未调度的确认，再中止已登记的任务。两步持有同一把锁，发送方登记后也会复核代数。
 	if id == "" {
 		b.epoch++
@@ -263,17 +307,31 @@ func (a approvedAI) Stream(parent context.Context, req ai.Request, delta func(st
 	if !a.current(ctx) || a.recheck != nil && (!a.recheck(ctx) || !a.current(ctx)) {
 		return ai.Result{}, errAIContext
 	}
-	// 接收 text（模型增量字符串），无返回值和错误。取消后即使提供方继续回调也不再投递。
+	// 所有模型动作共用这一道检查。问答、润色和拆解先在内存收集文本，不能只在返回时核对身份，
+	// 否则生成途中切走又切回原账户会把跨身份的结果当作一次完整回答。每段只读身份和取消信号，不查询数据库。
+	stream, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	// receive 接收 text（string，按顺序到达的增量），无返回值和错误。首次失去身份后永久丢弃这次生成。
 	receive := func(text string) {
-		if ctx.Err() == nil && delta != nil {
+		if stream.Err() != nil {
+			return
+		}
+		if !a.sameOwner() {
+			stop(errAIContext)
+			return
+		}
+		if stream.Err() == nil && delta != nil {
 			delta(text)
 		}
 	}
-	res, err := a.LLMStreamer.Stream(ctx, req, receive)
-	// 回执只说明模型调用结果。后续资料复核仍可丢弃答案，取消也不表示已经撤回外部数据。
-	a.store.aiRuns.record(a.dispatch, err == nil && ctx.Err() == nil)
-	if ctx.Err() != nil {
-		return ai.Result{}, ctx.Err()
+	res, err := a.LLMStreamer.Stream(stream, req, receive)
+	// 提供方可能忽略取消继续回调或直接返回成功。只记录实际发起过的调用，禁止将撤销后的结果标为成功。
+	if stream.Err() == nil && !a.sameOwner() {
+		stop(errAIContext)
+	}
+	a.store.aiRuns.recordCurrent(stream, a.dispatch, err == nil, nil)
+	if cause := context.Cause(stream); cause != nil {
+		return ai.Result{}, cause
 	}
 	return res, err
 }
@@ -312,7 +370,6 @@ func (b *aiRunBook) record(entry aiDispatch, success bool) {
 // recordCurrent 接收 ctx（请求上下文）、entry（操作元数据）、success（操作结果）和 generation（可选的停止代次指针）。
 // 返回是否完成登记，无异常。外发记录必须保留已发出的调用，交接则仅在原审批代次未被撤销时才可交付。
 func (b *aiRunBook) recordCurrent(ctx context.Context, entry aiDispatch, success bool, generation *uint64) bool {
-	entry.Success = success
 	// 内部保留逐条来源标识。界面只列出涉及的种类，避免多个提交或页面生成重复标签。
 	seen := map[string]bool{}
 	for _, s := range entry.Sources {
@@ -323,9 +380,12 @@ func (b *aiRunBook) recordCurrent(ctx context.Context, entry aiDispatch, success
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if ctx.Err() != nil || generation != nil && *generation != b.generationLocked(entry.Project) {
+	// 交接尚未交付时撤销应直接退出。已外发的模型调用必须保留记录，若在等锁期间撤销则记为未完成。
+	// 取消和回执在同一把锁下判定，避免停止成功后又追加该请求的成功记录。
+	if generation != nil && (ctx.Err() != nil || b.disabled || *generation != b.generationLocked(entry.Project)) {
 		return false
 	}
+	entry.Success = success && ctx.Err() == nil
 	entry.At = time.Now().UTC()
 	if len(b.recent) >= 128 {
 		copy(b.recent, b.recent[1:])

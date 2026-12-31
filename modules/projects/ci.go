@@ -333,48 +333,42 @@ func (m *Module) githubProject(w http.ResponseWriter, r *http.Request) (*Project
 
 // handleCIRepository 接收响应和项目请求，无返回值。无目录或路径不可读时仍从项目绑定取得远端来源，读取失败显示存储错误。
 func (m *Module) handleCIRepository(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	window := m.platformWindow(r)
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
 	dir := expandHome(p.LocalDir)
-	if dir == "" {
-		info := &RepoInfo{
-			Remote:        p.RepoRemote,
-			GithubRepo:    p.GithubRepo,
-			DefaultBranch: p.DefaultBranch,
+	// 无工作树的项目仍可浏览绑定的远端仓库。已绑定路径但本机读取失败时不把旧文件列表当作当前工作流。
+	info := &RepoInfo{Remote: p.RepoRemote, GithubRepo: p.GithubRepo, DefaultBranch: p.DefaultBranch}
+	if dir != "" {
+		info = m.syncRemote(r.Context(), p, dir)
+		if info == nil {
+			info = &RepoInfo{}
 		}
-		rr := m.resolveProjectRemote(r.Context(), p)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"repo":           info,
-			"manual":         info.GithubRepo != "" && resolveGitHubRepo(r.Context(), info.Remote) == "",
-			"workflows":      []LocalWorkflow{},
-			"source":         ciSource(p, rr),
-			"provider":       rr.Provider,
-			"provider_label": providerLabel(rr.Provider),
-			"repo_path":      rr.RepoPath,
-			"web_url":        collabWebURL(rr.WebURL),
-			"authed":         rr.Authed,
-			"account_name":   rr.AccountName,
-		})
-		return
-	}
-	info := m.syncRemote(r.Context(), p, dir)
-	if info == nil {
-		info = &RepoInfo{}
-	}
-	if info.GithubRepo == "" {
-		info.GithubRepo = p.GithubRepo // entered by hand
+		if info.GithubRepo == "" {
+			info.GithubRepo = p.GithubRepo
+		}
 	}
 	rr := m.resolveProjectRemote(r.Context(), p)
-	wfs := localWorkflows(dir)
-	if len(wfs) == 0 && rr.Provider == GitProviderGitLab {
-		wfs = localGitLabWorkflow(dir)
+	wfs := []LocalWorkflow{}
+	if dir != "" {
+		wfs = localWorkflows(dir)
+		if len(wfs) == 0 && rr.Provider == GitProviderGitLab {
+			wfs = localGitLabWorkflow(dir)
+		}
+	}
+	manual := info.GithubRepo != "" && resolveGitHubRepo(r.Context(), info.Remote) == ""
+	// 读取文件和解析远端可能等待外部进程。无账号的本机项目同样检查目录和用户，不能强制要求平台授权。
+	if !m.collabConnectionCurrent(r.Context(), p, rr) || !window.current(m, r) {
+		writeErr(w, http.StatusConflict, errPlatformDispatchDenied)
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"repo":           info,
-		"manual":         info.GithubRepo != "" && resolveGitHubRepo(r.Context(), info.Remote) == "",
+		"manual":         manual,
 		"workflows":      wfs,
 		"source":         ciSource(p, rr),
 		"provider":       rr.Provider,
@@ -455,6 +449,7 @@ func (m *Module) handleGitHubSettings(w http.ResponseWriter, r *http.Request) {
 // handleGitHubWorkflows 接收 w（HTTP 响应）及 r（仓库请求），返回平台工作流列表，无 Go 返回值。
 // 远端工作流与项目中的本机编排独立，仓库不可用或读取失败时只返回对应的 HTTP 错误。
 func (m *Module) handleGitHubWorkflows(w http.ResponseWriter, r *http.Request) {
+	window := m.platformWindow(r)
 	w.Header().Set("Cache-Control", "private, no-store")
 	p, ok := m.githubProject(w, r)
 	if !ok {
@@ -498,7 +493,7 @@ func (m *Module) handleGitHubWorkflows(w http.ResponseWriter, r *http.Request) {
 		wfs = []Workflow{}
 	}
 	// 远端工作流和本机文件都可能耗时，响应前再次检查授权，切换账号后不交付之前的文件名或链接。
-	if !m.currentCISource(r.Context(), p.ID, ciSource(p, rr), rr, false) {
+	if !m.currentCISource(r.Context(), p.ID, ciSource(p, rr), rr, false) || !window.current(m, r) {
 		writeErr(w, http.StatusConflict, errors.New("工作流来源已变化，请刷新列表"))
 		return
 	}
@@ -508,6 +503,7 @@ func (m *Module) handleGitHubWorkflows(w http.ResponseWriter, r *http.Request) {
 // handleRuns 接收 w（http.ResponseWriter）和 r（*http.Request，项目和筛选条件），返回一页运行，无 Go 返回值。
 // 筛选条件无法解析或来源变动时中止，凭据缺失和不可达均不能作为空列表返回。
 func (m *Module) handleRuns(w http.ResponseWriter, r *http.Request) {
+	window := m.platformWindow(r)
 	w.Header().Set("Cache-Control", "no-store")
 	// 不能让查询解析器忽略损坏的提交或目标而退回全仓库列表，否则其他提交的通过结果可能被当作发布依据。
 	q, err := url.ParseQuery(r.URL.RawQuery)
@@ -576,7 +572,7 @@ func (m *Module) handleRuns(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// 仓库查询和任务候选读取都可能跨过账号变更。发出整页前最后复核，防止同号运行被新账号接收。
-		if !m.currentCISource(r.Context(), p.ID, source, rr, false) {
+		if !m.currentCISource(r.Context(), p.ID, source, rr, false) || !window.current(m, r) {
 			writeErr(w, http.StatusConflict, errors.New("CI 来源已变化，请刷新列表"))
 			return
 		}
@@ -654,6 +650,7 @@ type CommitCI struct {
 
 // handleCommitCI 接收 w（响应）和 r（项目请求），无返回值。只允许使用匹配的缓存，刷新失败不能泄露已撤权运行。
 func (m *Module) handleCommitCI(w http.ResponseWriter, r *http.Request) {
+	window := m.platformWindow(r)
 	w.Header().Set("Cache-Control", "private, no-store")
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
@@ -685,7 +682,7 @@ func (m *Module) handleCommitCI(w http.ResponseWriter, r *http.Request) {
 	}
 	m.ci.mu.Unlock()
 	// 同名仓库的账号切换可能发生在等待刷新期间。只读摘要沿用无证据时的空映射，不能误报成功。
-	if len(runs) > 0 && m.currentCISource(r.Context(), p.ID, ciSource(p, rr), rr, false) {
+	if len(runs) > 0 && m.currentCISource(r.Context(), p.ID, ciSource(p, rr), rr, false) && window.current(m, r) {
 		out = commitStates(runs)
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -743,6 +740,7 @@ func ciEvidenceSource(r *http.Request) string {
 
 // handleJobs 接收 w（http.ResponseWriter）和 r（*http.Request，选定运行），无返回值。来源已切换时返回冲突，不交付旧作业。
 func (m *Module) handleJobs(w http.ResponseWriter, r *http.Request) {
+	window := m.platformWindow(r)
 	w.Header().Set("Cache-Control", "no-store")
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
@@ -774,7 +772,7 @@ func (m *Module) handleJobs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 502, errors.New("无法读取作业，请核对平台权限或稍后刷新"))
 		return
 	}
-	if !m.currentCISource(r.Context(), p.ID, source, rr, false) {
+	if !m.currentCISource(r.Context(), p.ID, source, rr, false) || !window.current(m, r) {
 		writeErr(w, http.StatusConflict, errors.New("CI 来源已变化，请刷新运行后再查作业"))
 		return
 	}
@@ -794,6 +792,7 @@ func (m *Module) handleJobs(w http.ResponseWriter, r *http.Request) {
 
 // handleJobLog 接收响应与选定作业请求，无返回值。先验证来源，失败时仅返回安全说明，日志不缓存。
 func (m *Module) handleJobLog(w http.ResponseWriter, r *http.Request) {
+	window := m.platformWindow(r)
 	w.Header().Set("Cache-Control", "no-store")
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
@@ -806,6 +805,10 @@ func (m *Module) handleJobLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snapshot, _, err := m.readJobSnapshot(r.Context(), p, ciEvidenceSource(r), id)
+	if !window.current(m, r) {
+		writeErr(w, http.StatusConflict, errCILogChanged)
+		return
+	}
 	if errors.Is(err, errCILogChanged) {
 		writeErr(w, http.StatusConflict, err)
 		return
@@ -828,137 +831,133 @@ func (m *Module) forceCIPoll(id string) {
 	m.ci.mu.Unlock()
 }
 
+// handleTemplates 接收 w（http.ResponseWriter）和 r（*http.Request），无返回值。
+// 工作树或用户切换后返回冲突，避免将旧项目的工作流正文带入另一份预览。
 func (m *Module) handleTemplates(w http.ResponseWriter, r *http.Request) {
-	p, _, ok := m.project(w, r)
+	a, ok := m.ciFileRequest(w, r)
 	if !ok {
 		return
 	}
-	dir := expandHome(p.LocalDir)
-	writeJSON(w, http.StatusOK, map[string]any{"templates": workflowTemplates(dir, p.Name), "local": localWorkflows(dir)})
+	templates, local := workflowTemplates(a.dir, a.project.Name), localWorkflows(a.dir)
+	if !a.current(m, r, false) {
+		writeErr(w, http.StatusConflict, errCIFileChanged)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": templates, "local": local})
 }
 
-// handleWriteTemplate writes a template into the working tree. An existing file is only replaced
-// with overwrite=true; nothing is committed.
+// handleWriteTemplate 接收 w（http.ResponseWriter）和 r（*http.Request，模板编号和用户选择），无返回值。
+// 允许新建。只有用户明确允许覆盖时才替换已有普通文件，错误时不提交、不触发远端工作流。
 func (m *Module) handleWriteTemplate(w http.ResponseWriter, r *http.Request) {
-	p, dir, ok := m.project(w, r)
+	a, ok := m.ciFileRequest(w, r)
 	if !ok {
 		return
 	}
 	var in struct {
 		Overwrite bool   `json:"overwrite"`
 		Content   string `json:"content"`
-		File      string `json:"file"` // file name in .github/workflows (default: the template's)
+		File      string `json:"file"`
 	}
-	if !decode(w, r, &in) {
+	if !decodeProjectRequest(w, r, &in) {
 		return
 	}
-	var tpl *WorkflowTemplate
-	for _, t := range workflowTemplates(dir, p.Name) {
-		if t.ID == chi.URLParam(r, "tid") {
-			t := t
-			tpl = &t
+	for _, tpl := range workflowTemplates(a.dir, a.project.Name) {
+		if tpl.ID != chi.URLParam(r, "tid") {
+			continue
 		}
-	}
-	if tpl == nil {
-		writeErr(w, http.StatusNotFound, errors.New("这个项目没有该模板"))
-		return
-	}
-	if in.File != "" {
-		if err := validWorkflowFile(in.File); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
+		if in.File == "" {
+			in.File = filepath.Base(tpl.File)
 		}
-		tpl.File = workflowsDir + "/" + in.File
-		tpl.Exists = exists(filepath.Join(dir, filepath.FromSlash(tpl.File)))
-	}
-	if tpl.Exists && !in.Overwrite {
-		writeErr(w, http.StatusConflict, fmt.Errorf("%s 已存在", tpl.File))
-		return
-	}
-	content := tpl.Content
-	if strings.TrimSpace(in.Content) != "" {
-		if len(in.Content) > 256<<10 {
-			writeErr(w, http.StatusBadRequest, errors.New("内容过长"))
-			return
+		if strings.TrimSpace(in.Content) == "" {
+			in.Content = tpl.Content
 		}
-		content = in.Content // edited in the preview
-	}
-	if err := checkWorkflowYAML(content); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		if m.saveCIFile(w, r, a, in.File, in.Content, true, in.Overwrite) {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "file": workflowsDir + "/" + in.File})
+		}
 		return
 	}
-	full := filepath.Join(dir, filepath.FromSlash(tpl.File))
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	m.Refresh(r.Context(), p)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "file": tpl.File})
+	writeErr(w, http.StatusNotFound, errors.New("这个项目没有该模板"))
 }
 
-// workflowFile resolves {file} to a path inside .github/workflows of the project.
-func (m *Module) workflowFile(w http.ResponseWriter, r *http.Request) (*Project, string, string, bool) {
-	p, dir, ok := m.project(w, r)
+// handleWorkflowFile 接收 w（http.ResponseWriter）和 r（*http.Request，项目及文件名），无返回值。
+// 文件不存在时返回 404，读取不完整或绑定已变时拒绝将原文交给编辑器。
+func (m *Module) handleWorkflowFile(w http.ResponseWriter, r *http.Request) {
+	a, ok := m.ciFileRequest(w, r)
 	if !ok {
-		return nil, "", "", false
+		return
 	}
 	name := chi.URLParam(r, "file")
 	if err := validWorkflowFile(name); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
-		return nil, "", "", false
-	}
-	return p, name, filepath.Join(dir, filepath.FromSlash(workflowsDir), name), true
-}
-
-func (m *Module) handleWorkflowFile(w http.ResponseWriter, r *http.Request) {
-	_, name, full, ok := m.workflowFile(w, r)
-	if !ok {
 		return
 	}
-	raw, err := readHead(full, 512<<10)
+	var raw []byte
+	root, err := openCIDirectory(a.dir, nil)
+	if err == nil {
+		defer root.Close()
+		raw, err = readCIFile(root, name)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		writeErr(w, http.StatusNotFound, fmt.Errorf("%s 不存在", name))
 		return
 	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+	if err != nil || !a.current(m, r, false) {
+		writeErr(w, http.StatusConflict, errCIFileChanged)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"file": name, "path": workflowsDir + "/" + name, "content": string(raw)})
 }
 
-// handleSaveWorkflowFile replaces an existing workflow file after checking the YAML; nothing is committed.
+// handleSaveWorkflowFile 接收 w（http.ResponseWriter）和 r（*http.Request，文件名与正文），无返回值。
+// 编辑器仅能替换已有工作流。文件已删除时不自动重建，保存失败时由用户重新读取。
 func (m *Module) handleSaveWorkflowFile(w http.ResponseWriter, r *http.Request) {
-	p, name, full, ok := m.workflowFile(w, r)
+	a, ok := m.ciFileRequest(w, r)
 	if !ok {
 		return
 	}
 	var in struct {
 		Content string `json:"content"`
 	}
-	if !decode(w, r, &in) {
+	if !decodeProjectRequest(w, r, &in) {
 		return
 	}
-	if len(in.Content) > 256<<10 {
-		writeErr(w, http.StatusBadRequest, errors.New("内容过长"))
-		return
+	name := chi.URLParam(r, "file")
+	if m.saveCIFile(w, r, a, name, in.Content, false, true) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "workflow": parseWorkflow(name, []byte(in.Content))})
 	}
-	if err := checkWorkflowYAML(in.Content); err != nil {
+}
+
+// saveCIFile 接收 w（http.ResponseWriter）、r（*http.Request）、a（ciFileAccess，原工作树）、
+// name 和 content（string，文件名及正文）、create 和 overwrite（bool，创建与替换意图）。
+// 返回写入是否成功，校验失败或并发冲突直接写入响应。同项目两种入口互斥，不持有数据库事务。
+func (m *Module) saveCIFile(w http.ResponseWriter, r *http.Request, a ciFileAccess, name, content string, create, overwrite bool) bool {
+	if err := validWorkflowFile(name); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
-		return
+		return false
 	}
-	if !exists(full) {
-		writeErr(w, http.StatusNotFound, fmt.Errorf("%s 不存在", name))
-		return
+	if len(content) > 256<<10 {
+		writeErr(w, http.StatusBadRequest, errors.New("内容过长"))
+		return false
 	}
-	if err := os.WriteFile(full, []byte(in.Content), 0o644); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
+	if err := checkWorkflowYAML(content); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return false
 	}
-	m.Refresh(r.Context(), p)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "workflow": parseWorkflow(name, []byte(in.Content))})
+	unlock, ok := m.acquireProjectOp(w, a.project, "保存工作流")
+	if !ok {
+		return false
+	}
+	defer unlock()
+	if err := a.save(m, r, name, content, create, overwrite); err != nil {
+		if !create && errors.Is(err, os.ErrNotExist) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("%s 不存在", name))
+		} else if !overwrite && errors.Is(err, os.ErrExist) {
+			writeErr(w, http.StatusConflict, fmt.Errorf("%s 已存在", name))
+		} else {
+			writeErr(w, http.StatusConflict, errCIFileChanged)
+		}
+		return false
+	}
+	m.Refresh(r.Context(), a.project)
+	return true
 }

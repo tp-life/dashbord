@@ -355,6 +355,16 @@ func (m *Module) platformRequest(ctx context.Context, rr ResolvedRemote, method,
 	return m.platformRequestHeaders(ctx, rr, method, fullURL, body, fixed, nil)
 }
 
+// platformDispatchKey 标识本次请求携带的派发条件。仅供当前调用链使用，不写入共享客户端或传给远端。
+type platformDispatchKey struct{}
+
+// platformDispatchCheck 接收 rr（ResolvedRemote，实际选用的连接）和 method（string，请求方法）。
+// 返回本次连接能否继续使用，不抛错。代理解析可能等待，调用方必须在真正发送前核对授权。
+type platformDispatchCheck func(rr ResolvedRemote, method string) bool
+
+// 只有在进入 HTTP 客户端之前才能确定操作没有外发，传输中断不能复用此错误。
+var errPlatformDispatchDenied = errors.New("平台访问范围已变化，请重新核对")
+
 // platformRequestHeaders 接收 ctx（时限）、rr（凭据）、method 和 fullURL（请求目标）、body（负载）、fixed（固定身份）和 headers（可选响应头接收器）。
 // 返回响应字节、状态码及请求错误。分页核对只在服务端读取总数，响应头不传回客户端。
 func (m *Module) platformRequestHeaders(ctx context.Context, rr ResolvedRemote, method, fullURL string, body any, fixed bool, headers *http.Header) ([]byte, int, error) {
@@ -406,17 +416,32 @@ func (m *Module) platformRequestHeaders(ctx context.Context, rr ResolvedRemote, 
 				req.Header.Set("Authorization", "token "+tok)
 			}
 		}
+		// 取代理及准备请求期间可能发生账号切换。固定身份的操作不能借新账号续发，
+		// 也不能用已经撤销的凭据补查平台。校验不持有数据库事务或批准锁。
+		if check, ok := ctx.Value(platformDispatchKey{}).(platformDispatchCheck); ok && !check(rr, method) {
+			return nil, 0, errPlatformDispatchDenied
+		}
 		resp, err := hc.Do(req)
 		if err != nil {
 			return nil, 0, err
 		}
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		// 即使收到的前缀能独立解析为 JSON，也不能把断流或超限的写入回执认作完整成功。
+		const maxResponse = 4 << 20
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 		hdr := resp.Header.Clone()
 		if headers != nil {
 			*headers = hdr
 		}
 		status := resp.StatusCode
 		_ = resp.Body.Close()
+		if readErr != nil || len(data) > maxResponse {
+			// 确认流程依靠完整的 404 排除已有版本，也会按明确拒绝解除写入占位。
+			// 响应不完整时只传递读取错误，避免上层凭状态码断言版本不存在或允许再次创建。
+			if fixed {
+				status = 0
+			}
+			return nil, status, errors.New("平台响应中断或超出大小限制")
+		}
 
 		if status >= 400 {
 			if !fixed && attempt == 0 && rr.Provider == GitProviderGitHub && rr.AccountID == BuiltinGitHubAccountID && src == tokenSourceGH && m.gh != nil && m.gh.auth != nil {

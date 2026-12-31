@@ -38,19 +38,148 @@ type State struct {
 }
 
 const (
-	probeTimeout   = 3 * time.Second
-	summaryTimeout = 3 * time.Second
+	probeTimeout    = 3 * time.Second
+	summaryTimeout  = 3 * time.Second
+	runtimeFreshTTL = 30 * time.Second
+	runtimeStaleTTL = 3 * time.Minute
 )
+
+type runtimeCacheEntry struct {
+	val        Runtime
+	at         time.Time
+	gen        uint64
+	refreshing bool
+}
 
 // SetRuntimeProbe installs the local service probe; without one, runtime state is unknown.
 func (m *Manager) SetRuntimeProbe(p RuntimeProbe) {
 	m.mu.Lock()
 	m.probe = p
 	m.mu.Unlock()
+	m.invalidateAllRuntime()
 }
 
-// Runtime probes the declared services of integration id.
+func (m *Manager) invalidateRuntime(id string) {
+	m.rtMu.Lock()
+	if m.rtCache == nil {
+		m.rtCache = map[string]*runtimeCacheEntry{}
+	}
+	if ent, ok := m.rtCache[id]; ok {
+		ent.at = time.Time{}
+		ent.gen++
+		ent.refreshing = false
+	}
+	m.rtMu.Unlock()
+}
+
+func (m *Manager) invalidateAllRuntime() {
+	m.rtMu.Lock()
+	for _, ent := range m.rtCache {
+		ent.at = time.Time{}
+		ent.gen++
+		ent.refreshing = false
+	}
+	m.rtMu.Unlock()
+}
+
+func (m *Manager) storeRuntime(id string, gen uint64, rt Runtime) {
+	m.rtMu.Lock()
+	if m.rtCache == nil {
+		m.rtCache = map[string]*runtimeCacheEntry{}
+	}
+	ent, ok := m.rtCache[id]
+	if !ok {
+		ent = &runtimeCacheEntry{}
+		m.rtCache[id] = ent
+	}
+	if ent.gen == gen {
+		ent.val = rt
+		ent.at = time.Now()
+		ent.refreshing = false
+	}
+	m.rtMu.Unlock()
+}
+
+func (m *Manager) warmRuntime(id string) {
+	m.mu.RLock()
+	hasProbe := m.probe != nil
+	m.mu.RUnlock()
+	if !hasProbe {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout+time.Second)
+	defer cancel()
+	_ = m.cachedRuntime(ctx, id)
+}
+
+// cachedRuntime serves Runtime from a short-TTL stale-while-revalidate cache so /api/workspace/summary
+// does not block on synchronous launchctl/systemd service probing.
+func (m *Manager) cachedRuntime(ctx context.Context, id string) Runtime {
+	m.mu.RLock()
+	hasProbe := m.probe != nil
+	m.mu.RUnlock()
+	if !hasProbe {
+		return m.probeRuntime(ctx, id)
+	}
+
+	m.rtMu.Lock()
+	if m.rtCache == nil {
+		m.rtCache = map[string]*runtimeCacheEntry{}
+	}
+	ent, ok := m.rtCache[id]
+	if !ok {
+		ent = &runtimeCacheEntry{}
+		m.rtCache[id] = ent
+	}
+	gen := ent.gen
+	if !ent.at.IsZero() {
+		age := time.Since(ent.at)
+		if age < runtimeFreshTTL {
+			val := ent.val
+			m.rtMu.Unlock()
+			return val
+		}
+		if age < runtimeStaleTTL {
+			val := ent.val
+			shouldRefresh := !ent.refreshing
+			if shouldRefresh {
+				ent.refreshing = true
+			}
+			m.rtMu.Unlock()
+			if shouldRefresh {
+				go func() {
+					bgCtx, cancel := context.WithTimeout(context.Background(), probeTimeout+time.Second)
+					defer cancel()
+					rt := m.probeRuntime(bgCtx, id)
+					m.storeRuntime(id, gen, rt)
+				}()
+			}
+			return val
+		}
+	}
+	m.rtMu.Unlock()
+
+	rt := m.probeRuntime(ctx, id)
+	m.storeRuntime(id, gen, rt)
+	return rt
+}
+
+// Runtime probes the declared services of integration id immediately and refreshes the cache.
 func (m *Manager) Runtime(ctx context.Context, id string) Runtime {
+	m.rtMu.Lock()
+	var gen uint64
+	if m.rtCache != nil {
+		if ent, ok := m.rtCache[id]; ok {
+			gen = ent.gen
+		}
+	}
+	m.rtMu.Unlock()
+	rt := m.probeRuntime(ctx, id)
+	m.storeRuntime(id, gen, rt)
+	return rt
+}
+
+func (m *Manager) probeRuntime(ctx context.Context, id string) Runtime {
 	in, ok := m.byID[id]
 	if !ok {
 		return Runtime{State: RuntimeUnknown, Services: []ServiceRuntime{}}
@@ -97,7 +226,8 @@ const healthFreshness = 2 * time.Minute
 
 func combineRuntime(svcs []ServiceRuntime) string { return wbconnector.CombineRuntime(svcs) }
 
-// States reports every integration (enabled or not) with health and runtime, probed concurrently.
+// States reports every integration (enabled or not) with health and runtime, using cached
+// stale-while-revalidate runtime probes so home summaries stay fast.
 func (m *Manager) States(ctx context.Context) []State {
 	out := make([]State, len(m.integ))
 	var wg sync.WaitGroup
@@ -106,7 +236,7 @@ func (m *Manager) States(ctx context.Context) []State {
 		wg.Add(1)
 		go func(i int, id string) {
 			defer wg.Done()
-			out[i].Runtime = m.Runtime(ctx, id)
+			out[i].Runtime = m.cachedRuntime(ctx, id)
 		}(i, in.ID())
 	}
 	wg.Wait()

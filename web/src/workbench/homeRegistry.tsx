@@ -1,17 +1,17 @@
-import { Component, lazy, Suspense, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
-import { useFeatures, registerHomeBlock, type HomeBlockRegistration, type HomeBlockRenderContext } from '@workbench/shell'
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
+import { useFeatures, useLive, registerHomeBlock, type HomeBlockRegistration, type HomeBlockRenderContext } from '@workbench/shell'
 import {
   Bell,
+  FileText,
+  Lightbulb,
+  GraduationCap,
   BookOpen,
   Bookmark,
   CalendarDays,
-  FileText,
   Flame,
-  GraduationCap,
-  Layers,
-  Lightbulb,
   Highlighter,
   Images,
+  Layers,
   Network,
   NotebookPen,
   Rss,
@@ -61,10 +61,10 @@ function NetworkWidget({ active }: { active: boolean }) {
 
 const AssetsRecentWidget = lazy(() => import('@workbench-modules/assets/Widgets').then((m) => ({ default: m.AssetsRecentWidget })))
 const AssetsOverviewWidget = lazy(() => import('@workbench-modules/assets/Widgets').then((m) => ({ default: m.AssetsOverviewWidget })))
-const HotRisingWidget = lazy(() => import('@workbench-modules/hot/HotModule').then((m) => ({ default: m.HotRisingWidget })))
+const HotRisingWidget = lazy(() => import('@workbench-modules/hot/HotRisingWidget').then((m) => ({ default: m.HotRisingWidget })))
 // 快速复习只在工作台实际展示时加载，隐藏块不启动浏览器补交任务。
 /** 无参数，按需异步加载学习模块自己的建议组件。加载失败由首页统一的组件错误边界接管。 */
-const PracticeAdviceWidget = lazy(() => import('@workbench-modules/practice/Advice').then((m) => ({ default: m.PracticeAdviceWidget })))
+const PracticeAdviceWidget = lazy(() => import('@workbench-modules/practice/PracticeAdviceWidget').then((m) => ({ default: m.PracticeAdviceWidget })))
 const PracticeQuickReviewWidget = lazy(() => import('@workbench-modules/practice/PracticeQuickReviewWidget').then((m) => ({ default: m.PracticeQuickReviewWidget })))
 // 以下五项仅在用户添加后挂载。加载函数均无参数，返回学习模块自己的异步组件，加载异常交给宿主组件错误边界。
 const PracticeGoalsWidget = lazy(() => import('@workbench-modules/practice/PracticeHomeWidgets').then((m) => ({ default: m.PracticeGoalsWidget })))
@@ -104,13 +104,92 @@ class WidgetErrorBoundary extends Component<{ children: ReactNode }, { error: Er
   }
 }
 
-function lazyRender(Comp: ComponentType<{ active: boolean }>) {
-  return ({ active }: HomeBlockRenderContext) => (
+function WidgetSkeleton({ title }: { title: string }) {
+  return (
+    <div className="ui-card flex min-h-[220px] flex-col overflow-hidden" aria-busy="true" aria-label={`正在加载${title}`}>
+      <div className="flex h-11 shrink-0 items-center border-b border-hairline-soft bg-surface/50 px-4">
+        <span className="text-[13px] font-medium text-muted">{title}</span>
+      </div>
+      <div className="space-y-2.5 p-4">
+        <div className="ui-skeleton h-4 w-3/5" />
+        <div className="ui-skeleton h-4 w-4/5" />
+        <div className="ui-skeleton h-4 w-2/5" />
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Viewport & visibility gate for every home widget:
+ * - Blocks in `summary.layout.hidden` never mount, download lazy chunks, or issue network requests.
+ * - Off-screen widgets defer chunk loading & data fetching until scrolled near the viewport
+ *   (rootMargin 200px), keeping initial HTTP/1.1 connection slots free for above-the-fold cards.
+ */
+function HomeWidgetSlot({
+  blockId,
+  title,
+  active,
+  editing,
+  children,
+}: {
+  blockId: string
+  title: string
+  active: boolean
+  editing: boolean
+  children: ReactNode
+}) {
+  const { summary } = useLive()
+  const hidden = !summary || (summary.layout.hidden?.includes(blockId) ?? false)
+  const hiddenNow = hidden && !editing
+  const [inView, setInView] = useState(false)
+  const hostRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!active || hiddenNow || inView) return
+    const el = hostRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setInView(true)
+      return
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setInView(true)
+          io.disconnect()
+        }
+      },
+      { rootMargin: '200px 0px' },
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [active, hiddenNow, inView])
+
+  // Hidden blocks must never mount, download lazy chunks, or trigger network requests.
+  // When HomeModule is kept alive in the background (active=false), already-mounted visible
+  // widgets stay mounted and receive active=false so their DOM & state survive tab switches.
+  if (hiddenNow) return null
+
+  const fallback = <WidgetSkeleton title={title} />
+  if (!inView) {
+    return (
+      <div ref={hostRef} className="h-full min-h-[220px]">
+        {fallback}
+      </div>
+    )
+  }
+
+  return (
     <WidgetErrorBoundary>
-      <Suspense fallback={null}>
-        <Comp active={active} />
-      </Suspense>
+      <Suspense fallback={fallback}>{children}</Suspense>
     </WidgetErrorBoundary>
+  )
+}
+
+function lazyRender(blockId: string, title: string, Comp: ComponentType<{ active: boolean }>) {
+  return ({ active, editing }: HomeBlockRenderContext) => (
+    <HomeWidgetSlot blockId={blockId} title={title} active={active} editing={editing}>
+      <Comp active={active} />
+    </HomeWidgetSlot>
   )
 }
 
@@ -122,7 +201,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     icon: ShieldAlert,
     defaultSpan: 6,
     priority: 30,
-    render: lazyRender(WarningsWidget),
+    render: lazyRender('warnings', '自我警示', WarningsWidget),
   },
   {
     id: 'today-focus',
@@ -131,7 +210,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 40,
     requiresSummary: 'schedule',
-    render: lazyRender(TodayFocusWidget),
+    render: lazyRender('today-focus', '我的一天', TodayFocusWidget),
   },
   {
     id: 'weekly-review',
@@ -139,7 +218,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     icon: Sparkles,
     defaultSpan: 6,
     priority: 50,
-    render: lazyRender(WeeklyReviewWidget),
+    render: lazyRender('weekly-review', '每周回顾', WeeklyReviewWidget),
   },
   {
     id: 'schedule',
@@ -148,7 +227,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 60,
     requiresSummary: 'schedule',
-    render: lazyRender(AgendaWidget),
+    render: lazyRender('schedule', '日程', AgendaWidget),
   },
   {
     id: 'notes',
@@ -157,7 +236,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 70,
     requiresSummary: 'notes',
-    render: lazyRender(NotesWidget),
+    render: lazyRender('notes', '笔记', NotesWidget),
   },
   {
     id: 'github-trending',
@@ -165,7 +244,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     icon: Flame,
     defaultSpan: 6,
     priority: 80,
-    render: lazyRender(GitHubTrendingWidget),
+    render: lazyRender('github-trending', 'GitHub Trending', GitHubTrendingWidget),
   },
   {
     id: 'rss',
@@ -174,7 +253,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 90,
     requiresSummary: 'rss',
-    render: lazyRender(RSSWidget),
+    render: lazyRender('rss', '阅读', RSSWidget),
   },
   {
     id: 'books-reading',
@@ -183,7 +262,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 4,
     priority: 95,
     requiresSummary: 'rss',
-    render: lazyRender(BooksReadingWidget),
+    render: lazyRender('books-reading', '在读', BooksReadingWidget),
   },
   {
     id: 'highlights-review',
@@ -192,7 +271,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 4,
     priority: 100,
     requiresSummary: 'rss',
-    render: lazyRender(HighlightsReviewWidget),
+    render: lazyRender('highlights-review', '划线回顾', HighlightsReviewWidget),
   },
   {
     id: 'collect',
@@ -201,7 +280,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 4,
     priority: 110,
     requiresSummary: 'collect',
-    render: lazyRender(CollectRecentWidget),
+    render: lazyRender('collect', '最近收藏', CollectRecentWidget),
   },
   {
     id: 'collect-review',
@@ -210,7 +289,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 4,
     priority: 115,
     requiresSummary: 'collect',
-    render: lazyRender(CollectReviewWidget),
+    render: lazyRender('collect-review', '随机回顾', CollectReviewWidget),
   },
   {
     id: 'assets-recent',
@@ -219,7 +298,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 4,
     priority: 120,
     requiresSummary: 'assets',
-    render: lazyRender(AssetsRecentWidget),
+    render: lazyRender('assets-recent', '最近素材', AssetsRecentWidget),
   },
   {
     id: 'assets-overview',
@@ -228,7 +307,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 4,
     priority: 125,
     requiresSummary: 'assets',
-    render: lazyRender(AssetsOverviewWidget),
+    render: lazyRender('assets-overview', '素材存储概览', AssetsOverviewWidget),
   },
   {
     id: 'hot-rising',
@@ -237,7 +316,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 130,
     requiresSummary: 'hot',
-    render: lazyRender(HotRisingWidget),
+    render: lazyRender('hot-rising', '热点 · 正在上升', HotRisingWidget),
   },
   {
     id: 'practice-today',
@@ -246,7 +325,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 140,
     requiresSummary: 'practice',
-    render: lazyRender(PracticeTodayWidget),
+    render: lazyRender('practice-today', '今日学习', PracticeTodayWidget),
   },
   {
     id: 'practice-goals',
@@ -255,7 +334,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 141,
     requiresSummary: 'practice',
-    render: lazyRender(PracticeGoalsWidget),
+    render: lazyRender('practice-goals', '学习目标', PracticeGoalsWidget),
   },
   {
     id: 'practice-daily',
@@ -264,7 +343,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 142,
     requiresSummary: 'practice',
-    render: lazyRender(PracticeDailyWidget),
+    render: lazyRender('practice-daily', '每日一题', PracticeDailyWidget),
   },
   {
     id: 'practice-knowledge',
@@ -273,7 +352,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 143,
     requiresSummary: 'practice',
-    render: lazyRender(PracticeKnowledgeWidget),
+    render: lazyRender('practice-knowledge', '知识回顾', PracticeKnowledgeWidget),
   },
   {
     id: 'practice-quick-review',
@@ -282,7 +361,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 145,
     requiresSummary: 'practice',
-    render: lazyRender(PracticeQuickReviewWidget),
+    render: lazyRender('practice-quick-review', '快速复习', PracticeQuickReviewWidget),
   },
   {
     id: 'practice-advice',
@@ -291,7 +370,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 146,
     requiresSummary: 'practice',
-    render: lazyRender(PracticeAdviceWidget),
+    render: lazyRender('practice-advice', '导师建议', PracticeAdviceWidget),
   },
   {
     id: 'practice-heatmap',
@@ -300,7 +379,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 147,
     requiresSummary: 'practice',
-    render: lazyRender(PracticeHeatmapWidget),
+    render: lazyRender('practice-heatmap', '学习热力图', PracticeHeatmapWidget),
   },
   {
     id: 'practice-reports',
@@ -309,7 +388,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 148,
     requiresSummary: 'practice',
-    render: lazyRender(PracticeReportsWidget),
+    render: lazyRender('practice-reports', '学习报告', PracticeReportsWidget),
   },
   {
     id: 'codelab-reading',
@@ -318,7 +397,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 6,
     priority: 150,
     requiresSummary: 'codelab',
-    render: lazyRender(CodelabReadingWidget),
+    render: lazyRender('codelab-reading', '源码阅读', CodelabReadingWidget),
   },
   {
     id: 'github-inbox',
@@ -327,7 +406,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 4,
     priority: 160,
     requiresSummary: 'github',
-    render: lazyRender(GitHubInboxWidget),
+    render: lazyRender('github-inbox', 'GitHub 动态', GitHubInboxWidget),
   },
   {
     id: 'network',
@@ -336,7 +415,7 @@ const BUILTIN_REGISTRATIONS: HomeBlockRegistration[] = [
     defaultSpan: 4,
     priority: 230,
     requiresFeature: 'network',
-    render: lazyRender(NetworkWidget),
+    render: lazyRender('network', '组网', NetworkWidget),
   },
 ]
 

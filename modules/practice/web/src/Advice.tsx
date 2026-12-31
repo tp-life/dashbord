@@ -16,7 +16,7 @@ const descriptions = {
 type Rule = { mode?: keyof typeof modes | ''; level: keyof typeof levels; personalized: boolean; limit: number; from: string; until: string }
 type Policy = Pick<Rule, 'level' | 'personalized' | 'limit'> & { heads: string[]; choices: (Rule & { id: string })[]; incomplete: boolean }
 type Tip = { attempt?: string; mode: keyof typeof modes; key: string; kind: string; name?: string; concept?: string; scene?: string; reason: string; tab: 'mastery' | 'training' | 'today'; training?: boolean }
-type Advice = { policy: Policy; granted: boolean; available: boolean; zone: string; hold?: string; tips: Tip[] }
+export type Advice = { policy: Policy; granted: boolean; available: boolean; zone: string; hold?: string; tips: Tip[] }
 
 /** options 接收已保存的选项并提取用户可编辑字段。剔除旧操作号和版本，防止误将旧版本当作新修订，无异常。 */
 function options({ mode, level, personalized, limit, from, until }: Rule): Rule {
@@ -129,7 +129,7 @@ export function AdviceSettings() {
 }
 
 /** AdviceList 接收已筛选的建议和可选场景导航，返回本地可执行入口。失效引用仍可回到训练列表，无网络请求。 */
-function AdviceList({ tips, open, choose, remember }: { remember?: ReturnType<typeof useReturnPoint>['remember']; tips: Tip[]; choose?: (value: keyof typeof modes) => void; open?: (id: string, scene: string) => void }) {
+export function AdviceList({ tips, open, choose, remember }: { remember?: ReturnType<typeof useReturnPoint>['remember']; tips: Tip[]; choose?: (value: keyof typeof modes) => void; open?: (id: string, scene: string) => void }) {
   return <div className="divide-y divide-hairline">{tips.map(item => <div key={item.key} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
     <div className="min-w-0 flex-1">{(item.name || item.scene) && <p className="break-words font-medium">{[item.name, item.scene].filter(Boolean).join(' · ')}</p>}
       <p>{item.reason}</p>
@@ -143,7 +143,7 @@ function AdviceList({ tips, open, choose, remember }: { remember?: ReturnType<ty
 }
 
 /** useHomeAdvice 接收刷新序号 rev 和前台标记 active，返回首页允许显示的建议及读取状态。网络错误清空旧建议，不尝试调用模型。 */
-function useHomeAdvice(rev: number, active: boolean) {
+export function useHomeAdvice(rev: number, active: boolean) {
   const [result, setResult] = useState<{ rev: number; data?: Advice; failed?: boolean }>()
   useEffect(() => {
     if (!active) { setResult(undefined); return }
@@ -175,38 +175,6 @@ export function HomeAdvice({ rev, open }: { rev: number; open: (id: string, scen
     <button type="button" className="underline" onClick={() => refresh(n => n + 1)}>重试建议</button>
   </Notice></div>
   return tips?.length ? <Card title="学习建议" description="根据本地记录整理，未调用模型。"><div data-study-fallback="today"><AdviceList tips={tips} open={open} remember={remember} /></div></Card> : null
-}
-
-/** adviceEmpty 接收已授权的首页快照，返回当前无建议的原因。只展示策略状态，不回显已撤销授权的学习内容，无外部错误。 */
-function adviceEmpty(data: Advice) {
-  if (data.policy.incomplete) return '提醒设置正在同步，暂不展示建议。'
-  if (data.policy.level === 'silent') return '已开启静默模式，可在私人导师页手动查看。'
-  if (!data.policy.personalized) return '已关闭个性化建议，可在学习设置中调整。'
-  return data.hold ? data.hold + '，暂不展示建议。' : '当前没有需要处理的建议。'
-}
-
-/** PracticeAdviceWidget 接收首页前台标记 active，返回可选的导师建议组件。请求失败保留手动重试，点击入口仅导航。 */
-export function PracticeAdviceWidget({ active = true }: { active?: boolean }) {
-  const [rev, setRev] = useState(0)
-  const result = useHomeAdvice(rev, active)
-  /** refresh 无参数，立即撤下旧快照并安排刷新，无返回值。权限与考试状态由服务端重新核对。 */
-  function refresh() { setRev(n => n + 1) }
-  useLiveEvent(event => {
-    if (active && (event.type === 'practice.changed' || event.type === 'reset')) refresh()
-  })
-  if (!active) return null
-  const data = result?.data
-  return <Card title="导师建议" description="依据本地学习记录整理，不调用模型。"
-    actions={<a href="#practice/tutor" className="ui-btn ui-btn-sm">私人导师</a>}>
-    {result?.failed ? <Notice tone="warn">暂时无法读取建议。<button type="button" className="underline" onClick={refresh}>重试</button></Notice>
-      : !data ? <div className="ui-skeleton h-12 rounded-lg" />
-        : data.tips.length ? <AdviceList tips={data.tips.slice(0, 3)} />
-          : <p className="text-sm text-muted">{adviceEmpty(data)}</p>}
-    <div className="mt-3 flex flex-wrap justify-between gap-2 border-t border-hairline pt-2 text-xs text-muted">
-      <a href="#practice/today">今日计划</a>
-      <a href="#practice/settings">学习设置</a>
-    </div>
-  </Card>
 }
 
 /** FinishAdvice 接收已完成的训练版本号，返回本次获准显示的提示。推迟到挂载稳定后才占名额，失败不重发。 */

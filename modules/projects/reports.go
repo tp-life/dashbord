@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,7 +58,9 @@ type reportPreview struct {
 	// 故障复盘仅提供服务器算出的日期边界，脚本摘要由控制台权限下的专用入口独立获取。
 	ScriptWindow *reportScriptWindow `json:"script_window,omitempty"`
 	CIRevision   string              `json:"ci_revision,omitempty"`
-	CanPolish    bool                `json:"can_polish,omitempty"`
+	// 归档页面分开核对命令和服务。两条权限独立，仅共用当前归档预览签发的本机范围。
+	ArchiveRevision string `json:"archive_revision,omitempty"`
+	CanPolish       bool   `json:"can_polish,omitempty"`
 	// 窗口与目标只给请求内的本机来源筛选用，不能随 JSON 导出内部对象或目录。
 	window         report.Window
 	projectVersion time.Time
@@ -253,15 +256,25 @@ func (s *Store) projectReport(ctx context.Context, id string, req reportRequest)
 	return out, tx.Commit()
 }
 
+// reportVersion 接收 id、kind、revision（string，项目、证据类别和本机原始版本），返回只供原窗口回传的版本，无错误。
+// 不把身份、恢复代次或启用周期写入报告正文。缺少本机证据仍返回空串，不能凭空生成可供采纳的版本。
+func (window platformWindow) reportVersion(id, kind, revision string) string {
+	if revision == "" || window.owner == "" || window.cycle == 0 {
+		return ""
+	}
+	return projectWindowScope("report-"+kind+"/v2", id, window.owner, strconv.FormatUint(window.cycle, 10)+"/"+revision)
+}
+
 // handleProjectReport 接收 w（响应）和 r（用户选择的报告区间），无返回值。预览不缓存，失败只提示重新核对可见范围。
 func (m *Module) handleProjectReport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	owner := m.windowReader(r)
+	access := m.platformWindow(r)
+	owner := access.owner
 	var req reportRequest
 	if !decodeProjectRequest(w, r, &req) {
 		return
 	}
-	if owner == "" || owner != m.windowReader(r) {
+	if !access.current(m, r) {
 		writeErr(w, http.StatusConflict, errors.New("请重新核对报告访问身份"))
 		return
 	}
@@ -277,6 +290,10 @@ func (m *Module) handleProjectReport(w http.ResponseWriter, r *http.Request) {
 	// 月报与迭代报告已在正文事务内读取本机计划变更。其余来源等事务结束后再读取，不能跨能力持有数据库连接。
 	// 保存前跳过本机明细和外部来源。已采纳的风险摘要仅按需核对版本。
 	if !req.VerifyOnly {
+		if !access.current(m, r) {
+			writeErr(w, http.StatusConflict, errors.New("报告访问身份已变化，请重新生成"))
+			return
+		}
 		out.Local = m.reportSources(ctx, id, req, out)
 		if req.Kind == "incident" {
 			out.ScriptWindow = &reportScriptWindow{From: out.window.From.UTC(), To: out.window.To.UTC()}
@@ -287,11 +304,20 @@ func (m *Module) handleProjectReport(w http.ResponseWriter, r *http.Request) {
 	// 发布与故障核对区会在正文事务之外读取本机记录和账号状态。单次复读不能占用外部能力需要的连接。
 	// 项目已回收、主树或账号已经改绑时整份丢弃，不能把新证据和旧项目正文一同展示。
 	current, err := m.st.readNoteBinding(ctx, id)
-	if err != nil || current.root != out.Root || !current.version.Equal(out.projectVersion) || owner != m.windowReader(r) || ctx.Err() != nil {
+	if err != nil || current.root != out.Root || !current.version.Equal(out.projectVersion) || !access.current(m, r) || ctx.Err() != nil {
 		writeErr(w, 409, errors.New("报告范围已变化，请重新生成"))
 		return
 	}
 	// 同一正文可能来自不同账号或恢复代次。只向窗口返回可复核的摘要，保存时需再向目录所有者请求授权。
+	// 风险首屏、翻页和保存复核使用同一版本。CI 另设用途，防止在不同账号或恢复后复用旧运行选择。
+	if out.RiskReview != nil {
+		out.RiskReview.Revision = access.reportVersion(id, "risk", out.RiskReview.Revision)
+	}
+	out.RiskRevision = access.reportVersion(id, "risk", out.RiskRevision)
+	out.CIRevision = access.reportVersion(id, "ci", out.CIRevision)
+	if req.Kind == "archive" && !req.VerifyOnly {
+		out.ArchiveRevision = access.reportVersion(id, "archive", out.projectVersion.UTC().Format(time.RFC3339Nano))
+	}
 	out.ProjectID, out.Range = id, &req
 	out.DraftScope = projectWindowScope("report-draft/v1", id, owner, "")
 	out.TreeScope = current.windowScope(id, owner)

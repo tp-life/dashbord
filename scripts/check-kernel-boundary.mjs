@@ -16,7 +16,7 @@ const pruneBaseline = process.argv.includes('--prune-baseline')
 const SHARED_LIBS = new Set(['hostkit'])
 const CONTRACT_ALLOWED_IMPORTS = new Set(['github.com/tp-life/workbench/broker'])
 // 双向拦截已解除的契约和类型依赖。其余模块的遗留引用只作为后续整改范围，不能新增。
-const STRICT_ZERO_CROSS_MODULE = new Set(['notes', 'projects', 'deploy', 'frp', 'localsvc', 'market'])
+const STRICT_ZERO_CROSS_MODULE = new Set(['notes', 'projects', 'deploy', 'frp', 'localsvc', 'market', 'portfolio'])
 
 // 学习和相关来源的双向约束覆盖测试、转导、动态引用和清单。只允许各自定义的公开消息及通用基础库。
 for (const id of ['practice', 'codelab', 'books', 'rss', 'collect', 'hot']) STRICT_ZERO_CROSS_MODULE.add(id)

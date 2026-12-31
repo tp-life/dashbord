@@ -2,7 +2,6 @@
 package deploy
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -57,8 +56,16 @@ func (s *Server) deliveryAccess(req tasks.DeployTaskRequest) (delivery.TargetVer
 // submitDeployment 接收 w（响应）、r（参数）、preview（仅预览标记），无返回值。权限检查和请求解析统一，不允许旧端绕过确认。
 func (s *Server) submitDeployment(w http.ResponseWriter, r *http.Request, preview bool) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	var attempt tasks.ReviewAttempt
+	if preview {
+		attempt = s.DeployTasks.BeginReview()
+	}
 	var req tasks.DeployTaskRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	if !decodeDeliveryInput(http.MaxBytesReader(w, r.Body, 1<<20), &req, false) {
+		// 正文带有重复字段或尾随操作时也不能保留刚提交的确认供随后重放。
+		if !preview {
+			s.DeployTasks.DiscardReview(req.Confirmation)
+		}
 		writeErr(w, http.StatusBadRequest, errors.New("无法解析交付请求"))
 		return
 	}
@@ -76,7 +83,7 @@ func (s *Server) submitDeployment(w http.ResponseWriter, r *http.Request, previe
 		return
 	}
 	if preview {
-		review, err := s.DeployTasks.PrepareReview(r.Context(), req)
+		review, err := attempt.Prepare(r.Context(), req)
 		if err != nil {
 			writeErr(w, http.StatusConflict, err)
 			return

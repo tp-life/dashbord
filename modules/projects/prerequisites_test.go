@@ -71,7 +71,7 @@ func TestPrerequisitePages(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatal("翻页遗漏任务")
 	}
-	for term, count := range map[string]int{"#1": 1, "外部审批": prerequisitePageSize, "_1%": 1, "不得返回": 0} {
+	for term, count := range map[string]int{"#1": 1, "#01": 0, "#+1": 0, "外部审批": prerequisitePageSize, "_1%": 1, "不得返回": 0} {
 		page := readPrerequisitePage(t, st, p.ID, prerequisiteRequest{Mode: "search", Self: self.ID, Query: term})
 		if len(page.Items) != count {
 			t.Fatalf("检索 %q 返回 %d 项", term, len(page.Items))
@@ -94,6 +94,71 @@ func TestPrerequisitePages(t *testing.T) {
 	if w := taskRequest(t, st, http.MethodPost, q.ID+"/plan/prerequisites", req); w.Code != http.StatusNotFound {
 		t.Fatal("编辑来源与项目不匹配仍可读取", w.Code)
 	}
+}
+
+// TestPrerequisiteSearchUpgrade 接收 t（*testing.T），无返回值。验证旧库升级后的同号检索、
+// 字面标题、重命名和回收可见性。升级失败、遗漏有效任务或旧词仍能查到时终止。
+func TestPrerequisiteSearchUpgrade(t *testing.T) {
+	migrations := (&Module{}).Migrations()
+	wb, st := openProjectsAt(t, migrations[:39])
+	// 只使用独占的临时旧库。先提交两个项目各自的一号任务，验证迁移也为存量记录建立索引。
+	first, err := st.CreateProject(Project{Name: "发布"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.CreateProject(Project{Name: "确认"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := st.CreateTask(Task{ProjectID: first.ID, Title: "Release #01"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.CreateTask(Task{ProjectID: second.ID, Title: "核对"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = wb.MigrateModule(SyncModProjects, migrations); err != nil {
+		t.Fatal(err)
+	}
+	// 接收 term（string，查询词）和 ids（...string，期望任务标识），无返回值。顺序取决于随机标识，只核对成员。
+	check := func(term string, ids ...string) {
+		t.Helper()
+		page := readPrerequisitePage(t, st, first.ID, prerequisiteRequest{Mode: "search", Query: term})
+		if len(page.Items) != len(ids) {
+			t.Fatalf("检索 %q 返回 %d 项，期望 %d 项", term, len(page.Items), len(ids))
+		}
+		found := make(map[string]bool, len(page.Items))
+		for _, item := range page.Items {
+			found[item.ID] = true
+		}
+		for _, id := range ids {
+			if !found[id] {
+				t.Fatalf("检索 %q 遗漏预期候选", term)
+			}
+		}
+	}
+	check("#1", a.ID, b.ID)
+	check("#01", a.ID)
+	check("reLEASE", a.ID)
+	check("1", a.ID, b.ID)
+	// 使用同步入口改名，确认原事务维护索引，不依赖页面收到刷新事件或额外的本地写入。
+	b.Title = "验收"
+	if _, err = st.SyncUpsertTask(*b); err != nil {
+		t.Fatal(err)
+	}
+	check("核对")
+	check("验收", b.ID)
+	// 合入会推进本机版本，回收确认必须取自改名后的同一条记录，不能复用创建时的时间戳。
+	b, err = st.GetTask(b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.changeRecycle(t.Context(), "task", b.ID, removalVersion{second.ID, b.UpdatedAt}, ""); err != nil {
+		t.Fatal(err)
+	}
+	check("确认")
+	check("#1", a.ID)
 }
 
 // TestPrerequisiteRecheck 接收 t（测试上下文），无返回值。回收、恢复、离线合环与解除后都要重算，不能沿用旧页授权。

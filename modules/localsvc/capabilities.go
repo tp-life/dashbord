@@ -25,6 +25,17 @@ type projectDeleted struct {
 
 // Register 接收 h（host.Context），注册本机服务与项目解绑事件，成功返回 nil，缺少事件总线时不订阅。
 func (m *Module) Register(h host.Context) error {
+	// 宿主在消息到达时鉴权。检查端口、加载登记和等待退出都可能跨过权限变更，
+	// 因此给进程管理器保留实时查询入口。注册阶段只赋值一次，独立装配沿用调用方授权。
+	features, caps := h.Features(), h.Capabilities()
+	if m.sup != nil {
+		// 无参数，返回当前是否允许内置项目调用方委托本机进程，无错误。旗舰按项目开关控制入口，
+		// 独立宿主还可以单独停用提供方。两端都只读取宿主公开的开关和执行授权。
+		m.sup.workflowAllowed = func() bool {
+			return features.Enabled(m.ID()) && features.Enabled("projects") &&
+				caps.Available("local.services") && caps.Available("projects.scripts")
+		}
+	}
 	if m.Events == nil {
 		m.Events = h.Bus()
 	}

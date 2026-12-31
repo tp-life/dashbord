@@ -2,7 +2,6 @@
 package deploy
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -30,7 +29,7 @@ type controlPermit struct {
 type controlReviews struct {
 	mu       sync.Mutex
 	pending  map[string]controlPermit
-	active   map[string]bool
+	active   map[string]string
 	epoch    uint64
 	disabled bool
 }
@@ -46,6 +45,21 @@ func (b *controlReviews) setEnabled(enabled bool) {
 	b.disabled = !enabled
 	b.epoch++
 	clear(b.pending)
+	// 旧请求仍可能持有连接或正在等待恢复完成。撤销执行资格但保留实例占用，
+	// 防止刚重新启用的窗口在原命令收尾期间再次接管同一实例。
+	if !enabled {
+		for id := range b.active {
+			b.active[id] = ""
+		}
+	}
+}
+
+// current 接收 id、key（string，实例与已领取的确认号）和 expires（time.Time，原确认期限）。
+// 返回是否仍能发出操作，无错误。独立检查当前实例，其他实例的领取与释放不会使本次操作失效。
+func (b *controlReviews) current(id, key string, expires time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.disabled && key != "" && b.active[id] == key && time.Now().Before(expires)
 }
 
 // generation 无参数，返回当前手动控制代次，无错误。预览可能跨越另一窗口的整次操作，不能事后再签发旧决定。
@@ -68,12 +82,19 @@ func (b *controlReviews) issue(p controlPermit, epoch uint64, now time.Time) str
 			delete(b.pending, key)
 		}
 	}
-	if b.disabled || epoch != b.epoch || b.active[p.id] || len(b.pending) >= 512 {
+	if _, busy := b.active[p.id]; b.disabled || epoch != b.epoch || busy || len(b.pending) >= 512 {
 		return ""
 	}
 	key := uuid.NewString()
 	b.pending[key] = p
 	return key
+}
+
+// discard 接收 key（string，提交中的确认号），无返回值或错误。只撤销待用确认，不接管其他窗口已领取的操作。
+func (b *controlReviews) discard(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.pending, key)
 }
 
 // take 接收 key（单次确认）、id（路径实例）、action（动作）和 now（当前时间），返回确认范围与幂等释放函数。
@@ -83,14 +104,14 @@ func (b *controlReviews) take(key, id, action string, now time.Time) (controlPer
 	defer b.mu.Unlock()
 	p, ok := b.pending[key]
 	delete(b.pending, key)
-	if b.disabled || !ok || p.id != id || p.action != action || !now.Before(p.expires) || b.active[id] {
+	if _, busy := b.active[id]; b.disabled || !ok || p.id != id || p.action != action || !now.Before(p.expires) || busy {
 		return controlPermit{}, nil
 	}
 	if b.active == nil {
-		b.active = make(map[string]bool)
+		b.active = make(map[string]string)
 	}
 	b.epoch++
-	b.active[id] = true
+	b.active[id] = key
 	for token, other := range b.pending {
 		if other.id == id {
 			delete(b.pending, token)
@@ -144,22 +165,27 @@ func rejectUnreviewedControl(w http.ResponseWriter, _ *http.Request) {
 // handleControlPreview 接收 w（响应）和 r（预览请求），无返回值。只读取本机已登记的信息，不拨号、不启动或撤销恢复。
 // 客户端必须带上列表版本。环境、版本和巡检状态均由服务端重新返回，避免把整份含配置的实例发送给确认窗口。
 func (s *Server) handleControlPreview(w http.ResponseWriter, r *http.Request) {
+	// 读取正文也可能跨越停用，必须在等待客户端之前固定本次预览的代次。
+	epoch := s.controls.generation()
 	w.Header().Set("Cache-Control", "no-store")
 	var body struct {
 		Action  string    `json:"action"`
 		Updated time.Time `json:"updated_at"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) != nil || body.Updated.IsZero() {
+	if !decodeDeliveryInput(http.MaxBytesReader(w, r.Body, 4096), &body, false) || body.Updated.IsZero() {
 		writeErr(w, 400, errors.New("请从最新的实例列表重新选择操作"))
 		return
 	}
-	epoch := s.controls.generation()
 	d, h, binding, err := s.controlTarget(chi.URLParam(r, "id"), body.Action)
 	if err != nil || !body.Updated.Equal(d.UpdatedAt) || r.Context().Err() != nil {
 		writeErr(w, 409, delivery.ErrTargetChanged)
 		return
 	}
 	if !s.checkLocalHostAllowed(w, d.HostID) {
+		return
+	}
+	if r.Context().Err() != nil {
+		writeErr(w, 409, delivery.ErrTargetChanged)
 		return
 	}
 	now := time.Now()
@@ -187,7 +213,8 @@ func (s *Server) handleControlDeployment(w http.ResponseWriter, r *http.Request)
 		Action       string `json:"action"`
 		Confirmation string `json:"confirmation"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) != nil {
+	if !decodeDeliveryInput(http.MaxBytesReader(w, r.Body, 4096), &body, false) {
+		s.controls.discard(body.Confirmation)
 		writeErr(w, 400, errors.New("无效的控制请求"))
 		return
 	}
@@ -203,16 +230,24 @@ func (s *Server) handleControlDeployment(w http.ResponseWriter, r *http.Request)
 	}
 	defer finish()
 	d, h, binding, err := s.controlTarget(id, p.action)
-	if err != nil || binding != p.binding || d.RuntimeStatus != p.status || r.Context().Err() != nil || !time.Now().Before(p.expires) {
+	if err != nil || binding != p.binding || d.RuntimeStatus != p.status || r.Context().Err() != nil || !s.controls.current(id, body.Confirmation, p.expires) {
 		writeErr(w, 409, delivery.ErrTargetChanged)
 		return
 	}
 	if !s.checkLocalHostAllowed(w, d.HostID) {
 		return
 	}
+	// authorized 无参数，返回请求及已领取的许可是否仍有效，无错误。只核对本机内存，允许在恢复名册锁内调用。
+	authorized := func() bool {
+		return r.Context().Err() == nil && s.controls.current(id, body.Confirmation, p.expires)
+	}
 	// 先让已启动的恢复任务收尾，再占用发布调度名额。反向获取会造成手动停止与自动恢复互相等待。
 	if p.action == "stop" || p.action == "restart" {
-		done := s.recovery.interrupt(id, recoveryUnit{d.HostID, strings.TrimSuffix(d.ServiceName, ".service")})
+		done := s.recovery.interruptIf(id, recoveryUnit{d.HostID, strings.TrimSuffix(d.ServiceName, ".service")}, authorized)
+		if done == nil {
+			writeErr(w, 409, delivery.ErrTargetChanged)
+			return
+		}
 		defer done()
 	}
 	defer s.notifyInspection()
@@ -226,6 +261,9 @@ func (s *Server) handleControlDeployment(w http.ResponseWriter, r *http.Request)
 	}
 	// valid 无参数，返回当前请求是否仍匹配已展示的目标。等候恢复或建立连接期间的配置变化一律终止。
 	valid := func() bool {
+		if !authorized() {
+			return false
+		}
 		current, _, actual, err := s.controlTarget(id, p.action)
 		if err != nil || actual != p.binding || current.RuntimeStatus != p.status {
 			return false
@@ -233,7 +271,7 @@ func (s *Server) handleControlDeployment(w http.ResponseWriter, r *http.Request)
 		if guard := s.effectiveLocalGuard(); model.IsLocalHostID(d.HostID) && guard != nil && guard() != nil {
 			return false
 		}
-		return r.Context().Err() == nil && time.Now().Before(p.expires)
+		return authorized()
 	}
 	updated, err := monitor.ControlReviewedTarget(r.Context(), s.Store, s.processCtrl(), d, h, p.action, valid)
 	if errors.Is(err, delivery.ErrTargetChanged) {
@@ -241,7 +279,7 @@ func (s *Server) handleControlDeployment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// 采样结束后仓储会重新读取实例。操作期间若已改绑，禁止将新目标的运行状态作为旧操作的成功回执。
-	if err != nil || updated == nil || updated.ID != id || updated.HostID != d.HostID || updated.ProjectID != d.ProjectID ||
+	if err != nil || !s.controls.current(id, body.Confirmation, p.expires) || updated == nil || updated.ID != id || updated.HostID != d.HostID || updated.ProjectID != d.ProjectID ||
 		updated.ProcessMode != d.ProcessMode || updated.ServiceName != d.ServiceName || updated.EnvironmentID != d.EnvironmentID ||
 		updated.CurrentRelease != d.CurrentRelease || updated.CurrentArtifactSHA256 != d.CurrentArtifactSHA256 {
 		writeErr(w, 502, errors.New("未能核实控制结果，请重新巡检后再决定是否操作"))

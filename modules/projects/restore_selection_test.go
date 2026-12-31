@@ -93,3 +93,20 @@ func TestSelectiveRestoreHistory(t *testing.T) {
 		t.Fatal("拒绝恢复后不应暂停同步", err)
 	}
 }
+
+// TestSelectiveRestoreMixedCaseHistory 接收 t（*testing.T，纯载荷测试），无返回值。
+// 历史设备可能使用不同大小写的字段名。正文可以回退，来源中的回收批次和创建时间不能取代本机历史。
+func TestSelectiveRestoreMixedCaseHistory(t *testing.T) {
+	source := syncer.ChangeRecord{EntityType: "milestone", EntityID: "m", Payload: json.RawMessage(
+		`{"project_id":"p","title":"原文","Lifecycle":{"version":1,"revision":2,"batch":"old"},"Created_At":"2020-01-01T00:00:00Z"}`)}
+	local := syncer.ChangeRecord{EntityType: "milestone", EntityID: "m", Payload: json.RawMessage(
+		`{"project_id":"p","title":"本机","CREATED_AT":"2026-01-01T00:00:00Z"}`)}
+	selected, err := keepLocalHistory(source, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := snapshotMilestone(selected)
+	if err != nil || m.Title != "原文" || m.Lifecycle != nil || m.CreatedAt.Year() != 2026 {
+		t.Fatal("局部恢复接受了来源的回收批次或创建时间", err)
+	}
+}

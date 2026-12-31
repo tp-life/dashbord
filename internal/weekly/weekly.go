@@ -46,7 +46,22 @@ type Module struct {
 	weeklyMu   sync.Mutex
 	weeklyStop chan struct{}
 	weeklyDone chan struct{}
+
+	// sectionsCache caches handleWeeklyCurrent's aggregated metrics per (window + authorized sources)
+	// so repeated home loads avoid re-running ~15 module queries on every mount.
+	secCacheMu  sync.Mutex
+	secCacheKey string
+	secCacheAt  time.Time
+	secCacheVal []module.WeeklySection
+	secInflight map[string]*weeklySectionsCall
 }
+
+type weeklySectionsCall struct {
+	done chan struct{}
+	val  []module.WeeklySection
+}
+
+const weeklySectionsCacheTTL = 60 * time.Second
 
 // Repository 是周报所需的宿主端口，只能读取设置、本机状态和活动数量，不提供业务仓储或原始数据库。
 type Repository interface {
@@ -274,44 +289,173 @@ func (w *Module) CollectWeeklySections(ctx context.Context, from, to time.Time) 
 }
 
 // collectSources 接收 ctx（context.Context）、from、to（time.Time）和 cfg（preferences.WeeklyReviewSettings）。
-// 返回授权来源按登记次序排列的统计。取消后停止读取，单个来源失败仅暴露脱敏提示。
+// 返回同一套选择下的区间结果。各来源并发采集以缩短等待时间，结果保持原有顺序，单个来源错误以脱敏分区返回。
 func (w *Module) collectSources(ctx context.Context, from, to time.Time, cfg preferences.WeeklyReviewSettings) []module.WeeklySection {
+	type task struct {
+		id  string
+		run func(context.Context) (module.WeeklySection, error)
+	}
 	seen := map[string]bool{}
-	sections := make([]module.WeeklySection, 0, len(w.reporters)+2)
-	// 接收来源标识、统计分区和读取错误，无返回值。丢弃错误明细和身份不符的数据，避免污染其他来源。
-	appendSection := func(id string, sec module.WeeklySection, err error) {
+	tasks := make([]task, 0, len(w.reporters)+2)
+	for _, owner := range w.reporters {
+		rep, ok := owner.(module.WeeklyReporter)
+		if !ok || seen[owner.ID()] || !w.includeSource(owner.ID(), module.LifecycleFeatureOf(owner), cfg) {
+			continue
+		}
+		id := owner.ID()
+		seen[id] = true
+		r := rep
+		tasks = append(tasks, task{id: id, run: func(c context.Context) (module.WeeklySection, error) {
+			return r.WeeklyStats(c, from, to)
+		}})
+	}
+	// 本机活动是宿主自身的运行记录。外部行情连接器只通过已登记的读取能力贡献数量。
+	if !seen["activity"] && w.includeSource("activity", "activity", cfg) {
+		seen["activity"] = true
+		tasks = append(tasks, task{id: "activity", run: func(c context.Context) (module.WeeklySection, error) {
+			return w.weeklyActivityStats(c, from, to)
+		}})
+	}
+	includeMarket := !seen["market"] && w.includeSource("market", "market", cfg) && w.Broker != nil
+	if includeMarket {
+		seen["market"] = true
+	}
+
+	type slot struct {
+		ok  bool
+		sec module.WeeklySection
+	}
+	slots := make([]slot, len(tasks))
+	var marketSlot slot
+	var wg sync.WaitGroup
+
+	normalize := func(id string, sec module.WeeklySection, err error) module.WeeklySection {
 		if err != nil || sec.Error != "" || sec.Module != id {
 			title := id
 			if sec.Module == id && sec.Title != "" {
 				title = sec.Title
 			}
-			sec = module.WeeklySection{Module: id, Title: title, Error: "暂时无法读取该来源的统计"}
+			return module.WeeklySection{Module: id, Title: title, Error: "暂时无法读取该来源的统计"}
 		}
-		sections = append(sections, sec)
+		return sec
 	}
-	for _, owner := range w.reporters {
+
+	for i, t := range tasks {
 		if ctx.Err() != nil {
-			return sections
+			break
 		}
-		rep, ok := owner.(module.WeeklyReporter)
-		if !ok || seen[owner.ID()] || !w.includeSource(owner.ID(), module.LifecycleFeatureOf(owner), cfg) {
-			continue
-		}
-		seen[owner.ID()] = true
-		sec, err := rep.WeeklyStats(ctx, from, to)
-		appendSection(owner.ID(), sec, err)
+		wg.Add(1)
+		go func(i int, t task) {
+			defer wg.Done()
+			if ctx.Err() != nil {
+				return
+			}
+			sec, err := t.run(ctx)
+			slots[i] = slot{ok: true, sec: normalize(t.id, sec, err)}
+		}(i, t)
 	}
-	// 本机活动由宿主提供，外部行情只通过登记的能力加入，避免覆盖模块已公开的同名统计。
-	if ctx.Err() == nil && !seen["activity"] && w.includeSource("activity", "activity", cfg) {
-		sec, err := w.weeklyActivityStats(ctx, from, to)
-		appendSection("activity", sec, err)
+	if includeMarket && ctx.Err() == nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ctx.Err() != nil {
+				return
+			}
+			if sec, ok := w.marketActivity(ctx, from, to); ok {
+				marketSlot = slot{ok: true, sec: normalize("market", sec, nil)}
+			}
+		}()
 	}
-	if ctx.Err() == nil && !seen["market"] && w.includeSource("market", "market", cfg) && w.Broker != nil {
-		if sec, ok := w.marketActivity(ctx, from, to); ok {
-			appendSection("market", sec, nil)
+	wg.Wait()
+
+	sections := make([]module.WeeklySection, 0, len(tasks)+1)
+	for _, s := range slots {
+		if s.ok {
+			sections = append(sections, s.sec)
 		}
+	}
+	if marketSlot.ok {
+		sections = append(sections, marketSlot.sec)
 	}
 	return sections
+}
+
+// InvalidateSectionsCache clears the short-TTL home metrics cache (called on settings change or report generation).
+func (w *Module) InvalidateSectionsCache() {
+	w.secCacheMu.Lock()
+	w.secCacheKey = ""
+	w.secCacheAt = time.Time{}
+	w.secCacheVal = nil
+	w.secCacheMu.Unlock()
+}
+
+// sectionsCacheKey encodes the time window and the exact currently-authorized source IDs so any
+// feature toggle or settings change bypasses stale entries immediately.
+func (w *Module) sectionsCacheKey(from, to time.Time, cfg preferences.WeeklyReviewSettings) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%d:%d|", from.Unix(), to.Unix())
+	seen := map[string]bool{}
+	for _, owner := range w.reporters {
+		if _, ok := owner.(module.WeeklyReporter); !ok || seen[owner.ID()] {
+			continue
+		}
+		if w.includeSource(owner.ID(), module.LifecycleFeatureOf(owner), cfg) {
+			seen[owner.ID()] = true
+			sb.WriteString(owner.ID())
+			sb.WriteByte(',')
+		}
+	}
+	if !seen["activity"] && w.includeSource("activity", "activity", cfg) {
+		sb.WriteString("activity,")
+	}
+	if !seen["market"] && w.includeSource("market", "market", cfg) && w.Broker != nil {
+		sb.WriteString("market,")
+	}
+	return sb.String()
+}
+
+func (w *Module) cachedSections(ctx context.Context, from, to time.Time, cfg preferences.WeeklyReviewSettings) []module.WeeklySection {
+	key := w.sectionsCacheKey(from, to, cfg)
+	now := w.weeklyNow()
+
+	w.secCacheMu.Lock()
+	if w.secCacheKey == key && !w.secCacheAt.IsZero() && now.Sub(w.secCacheAt) >= 0 && now.Sub(w.secCacheAt) < weeklySectionsCacheTTL && w.secCacheVal != nil {
+		val := slices.Clone(w.secCacheVal)
+		w.secCacheMu.Unlock()
+		return val
+	}
+	if w.secInflight == nil {
+		w.secInflight = map[string]*weeklySectionsCall{}
+	}
+	if call, ok := w.secInflight[key]; ok {
+		w.secCacheMu.Unlock()
+		select {
+		case <-call.done:
+			return slices.Clone(call.val)
+		case <-ctx.Done():
+			return nil
+		}
+	}
+	call := &weeklySectionsCall{done: make(chan struct{})}
+	w.secInflight[key] = call
+	w.secCacheMu.Unlock()
+
+	// Decouple from a single caller's cancellation so coalesced readers share the completed result.
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	sections := w.collectSources(cctx, from, to, cfg)
+	call.val = sections
+
+	w.secCacheMu.Lock()
+	delete(w.secInflight, key)
+	if cctx.Err() == nil {
+		w.secCacheKey = key
+		w.secCacheAt = w.weeklyNow()
+		w.secCacheVal = sections
+	}
+	w.secCacheMu.Unlock()
+	close(call.done)
+	return slices.Clone(sections)
 }
 
 // weeklyActivityStats 接收 ctx（context.Context）、from 与 to（time.Time，统计区间），返回本机活动统计或读取错误。
@@ -709,7 +853,7 @@ func (w *Module) handleWeeklyCurrent(rw http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(rw, http.StatusInternalServerError, errors.New("无法读取周报设置"))
 		return
 	}
-	sections := w.collectSources(r.Context(), from, to, cfg)
+	sections := w.cachedSections(r.Context(), from, to, cfg)
 	httpx.WriteJSON(rw, http.StatusOK, map[string]any{
 		"week":        isoWeek,
 		"from":        from.Format("2006-01-02"),
@@ -732,6 +876,7 @@ func (w *Module) handleWeeklyGenerate(rw http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(rw, http.StatusInternalServerError, err)
 		return
 	}
+	w.InvalidateSectionsCache()
 	httpx.WriteJSON(rw, http.StatusOK, rep)
 }
 
@@ -769,5 +914,6 @@ func (w *Module) handleWeeklyPutSettings(rw http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	w.InvalidateSectionsCache()
 	w.handleWeeklyGetSettings(rw, r)
 }

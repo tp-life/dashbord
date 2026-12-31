@@ -183,7 +183,8 @@ func (s *Server) handleCopyConfiguration(w http.ResponseWriter, r *http.Request)
 		Confirm      bool      `json:"confirm"`
 		Confirmation string    `json:"confirmation"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) != nil || in.Revision == "" || in.Draft.IsZero() || !in.Confirm {
+	if !decodeDeliveryInput(http.MaxBytesReader(w, r.Body, 4096), &in, false) || in.Revision == "" || in.Draft.IsZero() || !in.Confirm {
+		s.copies.discard(in.Confirmation)
 		writeErr(w, 400, errors.New("请明确确认要复制的版本和当前草稿"))
 		return
 	}
@@ -224,6 +225,14 @@ func (s *Server) handleCopyConfiguration(w http.ResponseWriter, r *http.Request)
 	}
 	if !previous.HasDraftChanges(records.CaptureConfiguration("", d, p)) {
 		writeErr(w, 409, errors.New("草稿中的变量与文件已经相同"))
+		return
+	}
+	// 读取历史、连接投影和差异期间可能发生停用。原确认已领取，不能仅依赖清空待用名册。
+	if !s.checkLocalHostAllowed(w, d.HostID) {
+		return
+	}
+	if r.Context().Err() != nil || !s.copies.current(d.ID, in.Confirmation, permit.expires) {
+		writeErr(w, 409, delivery.ErrTargetChanged)
 		return
 	}
 	saved, err := s.Store.CopyConfigurationDraft(*d, previous)

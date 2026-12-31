@@ -2,7 +2,6 @@
 package deploy
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -53,7 +52,7 @@ func (s *Server) handleEnvironments(w http.ResponseWriter, r *http.Request) {
 		Risk     string `json:"risk"`
 		Previous string `json:"previous"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in) != nil {
+	if !decodeDeliveryInput(http.MaxBytesReader(w, r.Body, 8192), &in, false) {
 		writeErr(w, 400, errors.New("环境输入无效"))
 		return
 	}
@@ -91,9 +90,7 @@ func readEnvironmentAssignment(body io.Reader) (environmentAssignment, delivery.
 	var in environmentAssignment
 	var target delivery.Environment
 	invalid := errors.New("请刷新实例并明确确认要分配或解除的环境")
-	decoder := json.NewDecoder(body)
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&in) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
+	if !decodeDeliveryInput(body, &in, true) ||
 		in.Project == "" || in.Host == "" || in.UpdatedAt.IsZero() || in.Previous == nil || in.PreviousName == nil ||
 		in.PreviousRisk == nil || in.Clear == nil || in.Environment.ID == nil {
 		return in, target, invalid

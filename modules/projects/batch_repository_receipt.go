@@ -70,7 +70,7 @@ func (l *repoBatchLedger) setEnabled(enabled bool) {
 // batchAccess 无参数，返回当前本机授权周期字符串，拒绝时返回空串。独立装配未提供宿主查询时仍遵守模块停用。
 // 先读宿主以避免锁反转。即使没有模块停用事件，观察到命令权限撤回也要作废全部未使用的批准。
 func (m *Module) batchAccess() string {
-	allowed := m.hostAllows == nil || m.hostAllows("projects.scripts")
+	allowed := m.scriptAccessAllowed()
 	l := &m.repoBatches
 	l.mu.Lock()
 	defer l.mu.Unlock()

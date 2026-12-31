@@ -1,6 +1,7 @@
 import { EmptyState } from '@workbench/ui'
 import { shellApi, useSlotPanels, type ShellApiInit } from '@workbench/shell'
 import type { PracticeCodelabPayload } from './contract'
+import { getPracticeContext } from './setup'
 
 /*
  * The practice module's view of the shell (module contract v2, docs/plans/shell-convergence.md C4):
@@ -77,7 +78,6 @@ export interface CodelabRepo {
 /** listRepos 无参数，异步返回继续阅读列表。宿主未装配、无权访问或读取失败时返回空列表。 */
 export const codelabApi = {
   listRepos: async (): Promise<{ items: CodelabRepo[] }> => {
-    const { getPracticeContext } = await import('./setup')
     const ctx = getPracticeContext()
     if (!ctx) return { items: [] }
     return ctx.capabilities.call<Record<string, never>, { items: CodelabRepo[] }>('codelab.list_repos.v1', {}).catch(() => ({ items: [] }))

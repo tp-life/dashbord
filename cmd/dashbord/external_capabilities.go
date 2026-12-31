@@ -45,6 +45,7 @@ func marketConnectorReads(m *connectors.Module) *externalReads {
 			{ID: "market-v2.references.v1", Title: "读取笔记关联标识", Effect: "read", Visibility: "public"},
 			{ID: "market-v2.activity.v1", Title: "读取区间触发次数", Effect: "read", Visibility: "public"},
 			{ID: "market-v2.history.v1", Title: "读取行情走势", Effect: "read", Visibility: "public"},
+			{ID: "market-v2.dataset.v1", Title: "读取本地历史数据集、公司事件与动态成分池", Effect: "read", Visibility: "public"},
 			{ID: "market-v2.note_snapshot.v1", Title: "读取单标的行情快照", Effect: "read", Visibility: "public"},
 			{ID: "market-v2.watchlist.v1", Title: "读取跨市场自选与分组", Effect: "read", Visibility: "public"},
 			{ID: "market-v2.quotes.v1", Title: "批量读取自选报价与质量", Effect: "read", Visibility: "public"},

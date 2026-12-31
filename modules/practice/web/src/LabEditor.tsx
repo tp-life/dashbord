@@ -1,5 +1,5 @@
-/** 编程工作区只处理纯文本与光标。前端不动态加载或执行提交的程序，文件名由服务端再次核对。 */
-import { useEffect, useRef, useState } from 'react'
+/** 实验源码以纯文本为准，高亮仅用于本次显示，不进入版本、同步或备份。前端不动态加载或执行提交的程序，文件名由服务端再次核对。 */
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { languages, testFile, type Source } from './labModel'
 import { formatLabFile } from './labFormat'
 import { errText } from './shared'
@@ -12,9 +12,31 @@ export function LabEditor({ source, update, reservedEntry }: { reservedEntry?: b
   const [error, fail] = useState('')
   const [choices, suggest] = useState<string[]>([])
   const area = useRef<HTMLTextAreaElement>(null)
+  const backdrop = useRef<HTMLPreElement>(null)
+  const [markdown, setMarkdown] = useState<typeof import('@workbench/ui/markdown')>()
   const index = Math.min(active, source.files.length - 1)
   const file = source.files[index]
   const spec = languages[source.language]
+  // 只在打开实验室时加载通用语法库。离线首次加载失败时继续显示原生文本，避免透明输入框变成空白。
+  useEffect(() => {
+    let active = true
+    import('@workbench/ui/markdown').then(lib => { if (active) setMarkdown(lib) }).catch(() => {})
+    return () => { active = false }
+  }, [])
+  // Shell 源文件使用 Bash 语法。通用渲染器会转义源码，解析失败也只返回转义后的纯文本。
+  const highlighted = useMemo(() => markdown?.highlightCode(file.text, source.language === 'shell' ? 'bash' : source.language),
+    [markdown, file.text, source.language])
+
+  /** syncScroll 无参数，将输入框的双向滚动位置同步给着色层，无返回值。切换文件期间节点缺失时跳过。 */
+  function syncScroll() {
+    const input = area.current
+    const layer = backdrop.current
+    if (!input || !layer) return
+    layer.scrollLeft = input.scrollLeft
+    layer.scrollTop = input.scrollTop
+  }
+  // 替换文件或格式化也可能改变可滚动范围，浏览器不一定派发滚动事件。
+  useLayoutEffect(syncScroll, [highlighted, file.name])
   // 与服务端文件规则一致。入口不能由用户切换，C++ 仅增加头文件许可。
   const suffix=spec.entry.slice(spec.entry.lastIndexOf('.'))
   const extensions=source.language==='cpp'?[suffix,'.h','.hpp']:[suffix]
@@ -97,7 +119,15 @@ export function LabEditor({ source, update, reservedEntry }: { reservedEntry?: b
       }}>移除当前文件</button>}
     </div>
     {error && <Notice tone="warn">{error}</Notice>}
-    <textarea key={file.name} ref={area} className="block min-h-72 w-full resize-y rounded-xl border border-hairline bg-surface-subtle p-3 font-mono text-[13px] leading-6 tabular-nums" style={{ tabSize: 4 }}
+    {/* 只有原生输入框处理输入法、选区和复制。两层共享字形、缩进和行距，末尾补换行以对齐最后一行空行。 */}
+    <div className="ui-code-editor relative overflow-hidden rounded-xl border border-hairline bg-surface-subtle font-mono text-[13px] leading-6 tabular-nums">
+      {highlighted !== undefined && <pre ref={backdrop} aria-hidden="true"
+        className="pointer-events-none absolute inset-0 m-0 select-none overflow-hidden whitespace-pre p-3 text-ink forced-colors:hidden"
+        style={{ tabSize: 4, font: 'inherit' }} dangerouslySetInnerHTML={{ __html: highlighted + '\n' }} />}
+      <textarea key={file.name} ref={area} onScroll={syncScroll}
+        className={'relative block min-h-72 w-full resize-y whitespace-pre bg-transparent p-3 caret-[var(--color-ink)] focus:outline-offset-[-2px] ' +
+          (highlighted === undefined ? 'text-ink' : 'text-transparent forced-colors:text-[CanvasText]')}
+        style={{ tabSize: 4, font: 'inherit' }}
       aria-label="实验源码" rows={15} wrap="off" spellCheck={false} autoCapitalize="off" autoCorrect="off" value={file.text} onChange={e => edit(e.target.value)}
       onKeyDown={e => {
         if (e.nativeEvent.isComposing) return
@@ -108,6 +138,7 @@ export function LabEditor({ source, update, reservedEntry }: { reservedEntry?: b
           e.preventDefault(); insert('\n' + (line.match(/^\s*/)?.[0] ?? '') + extra)
         } else suggest([])
       }} />
+    </div>
     {choices.length > 0 && <div className="flex flex-wrap gap-1">{choices.map(t => <button className="ui-btn ui-btn-sm font-mono" key={t} onClick={() => insert(t, prefix().length)}>{t}</button>)}</div>}
     <div className="flex flex-wrap items-center gap-2">
       <button className="ui-btn ui-btn-sm" onClick={complete}>补全 · Ctrl 空格</button>

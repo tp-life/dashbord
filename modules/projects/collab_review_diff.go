@@ -50,7 +50,7 @@ type reviewPatch struct {
 func (m *Module) handleReviewRead(w http.ResponseWriter, r *http.Request, id string, n int, step string) {
 	// 差异、账号可见的保护规则及失败响应都只在当前授权窗口使用，禁止代理或浏览器缓存后跨身份展示。
 	w.Header().Set("Cache-Control", "private, no-store")
-	owner := m.windowReader(r)
+	window := m.platformWindow(r)
 	var in struct {
 		repository.ReviewIntent
 		Page int `json:"page"`
@@ -58,7 +58,7 @@ func (m *Module) handleReviewRead(w http.ResponseWriter, r *http.Request, id str
 	if !decodeProjectRequest(w, r, &in) {
 		return
 	}
-	if owner == "" || owner != m.windowReader(r) || r.Context().Err() != nil {
+	if !window.current(m, r) {
 		writeErr(w, 409, errors.New("评审访问范围已变化，请刷新列表"))
 		return
 	}
@@ -69,6 +69,7 @@ func (m *Module) handleReviewRead(w http.ResponseWriter, r *http.Request, id str
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
+	ctx = window.guard(ctx, m, r, p, time.Time{}, nil)
 	plan, err := m.reviewAccount(ctx, p, in.Source)
 	var d reviewDetail
 	if err == nil {
@@ -90,7 +91,7 @@ func (m *Module) handleReviewRead(w http.ResponseWriter, r *http.Request, id str
 		writeErr(w, 409, err)
 		return
 	}
-	if !m.reviewBindingCurrent(ctx, p, plan.remote) || ctx.Err() != nil || owner != m.windowReader(r) {
+	if !m.reviewBindingCurrent(ctx, p, plan.remote) || !window.current(m, r) {
 		writeErr(w, 409, errors.New("项目或平台账号已变化，请刷新列表"))
 		return
 	}

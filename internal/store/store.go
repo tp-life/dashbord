@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -72,15 +74,65 @@ type Store struct {
 	wbCached *wbstore.Store
 }
 
+const (
+	sqliteWALMinOpenConns    = 32
+	sqliteWALMaxOpenConns    = 64
+	sqliteWALMaxIdleConns    = 16
+	sqliteWALConnMaxIdleTime = 2 * time.Minute
+)
+
+func isMemorySQLitePath(p string) bool {
+	return p == "" || p == ":memory:" || strings.HasPrefix(p, "file::memory:")
+}
+
+func sqliteWALPoolSize() int {
+	if raw := strings.TrimSpace(os.Getenv("DASHBORD_DB_MAX_OPEN_CONNS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			if n > 256 {
+				return 256
+			}
+			return n
+		}
+	}
+	n := runtime.NumCPU() * 8
+	if n < sqliteWALMinOpenConns {
+		n = sqliteWALMinOpenConns
+	}
+	if n > sqliteWALMaxOpenConns {
+		n = sqliteWALMaxOpenConns
+	}
+	return n
+}
+
+func configureSQLiteWALPool(db *sql.DB) {
+	maxOpen := sqliteWALPoolSize()
+	maxIdle := sqliteWALMaxIdleConns
+	if maxIdle > maxOpen {
+		maxIdle = maxOpen
+	}
+	db.SetMaxOpenConns(maxOpen)
+	db.SetMaxIdleConns(maxIdle)
+	db.SetConnMaxIdleTime(sqliteWALConnMaxIdleTime)
+}
+
 // Open 接收 dbPath（string，本机数据库路径）及 cipher（*crypto.Cipher，本机密钥），返回宿主仓储。
 // 启动期串行升级旧库，不提前初始化未注册的业务模块。连接或迁移失败时关闭已打开的数据库并返回错误。
 func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)&_pragma=secure_delete(1)", dbPath)
+	// Keep journal_mode=WAL out of the per-connection DSN so newly dialed pool connections do not
+	// re-run PRAGMA journal_mode(WAL) and contend with active writers; WAL is enabled once below.
+	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(15000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)&_pragma=secure_delete(1)&_txlock=immediate", dbPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	db.SetMaxOpenConns(1) // SQLite single-writer stability
+	// Keep migrations strictly single-connection (startup migrations toggle PRAGMA foreign_keys).
+	db.SetMaxOpenConns(1)
+	if !isMemorySQLitePath(dbPath) {
+		if _, err := db.Exec(`PRAGMA journal_mode = WAL`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("enable wal mode: %w", err)
+		}
+	}
 
 	cachePath := cachePathFor(dbPath)
 	cacheDB, err := openCacheDB(cachePath)
@@ -116,7 +168,12 @@ func Open(dbPath string, cipher *crypto.Cipher) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("record schema version: %w", err)
 	}
-	_ = os.Chmod(dbPath, 0o600)
+	if !isMemorySQLitePath(dbPath) {
+		// WAL + _txlock=immediate + busy_timeout allows high-concurrency reads across connections
+		// while serializing writers cleanly without SHARED->RESERVED upgrade SQLITE_BUSY errors.
+		configureSQLiteWALPool(db)
+		_ = os.Chmod(dbPath, 0o600)
+	}
 	return s, nil
 }
 

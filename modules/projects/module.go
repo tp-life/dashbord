@@ -246,6 +246,9 @@ func (m *Module) Start() {
 	runCtx, runCancel := context.WithCancel(context.Background())
 	m.stop, m.done = stop, done
 	m.setExecutionEnabled(true)
+	if m.st != nil {
+		m.st.aiRuns.setEnabled(true)
+	}
 	m.stopMu.Unlock()
 	// 无参监听协程在模块关闭时撤销所有后台订阅，无返回值或错误。
 	go func() {
@@ -296,10 +299,11 @@ func (m *Module) SetRepoRefreshMinutes(minutes int) {
 
 // Stop 无参数、返回值或错误，取消模型调用和工作流调度并等待轮询退出。重复调用安全，重新启动不复用旧批准。
 func (m *Module) Stop() {
-	if m.st != nil {
-		m.st.aiRuns.cancel("")
-	}
 	m.stopMu.Lock()
+	// 与启动串行切换。仅撤销在途请求会留下停用期间新登记的读取，必须同时关闭登记入口。
+	if m.st != nil {
+		m.st.aiRuns.setEnabled(false)
+	}
 	m.setExecutionEnabled(false)
 	stop, done := m.stop, m.done
 	m.stop, m.done = nil, nil
@@ -1193,7 +1197,8 @@ func (m *Module) handleRemoteOp(w http.ResponseWriter, r *http.Request) {
 	var out string
 	var err error
 	if push.LocalCI != "" {
-		out, err = m.pushWithLocalCI(opCtx, p, string(push.LocalCI))
+		// 只在本次受检推送期间传递原身份，用于远端探测前后核对。已发出的操作仍按原超时收尾。
+		out, err = m.pushWithLocalCI(context.WithValue(opCtx, localCIReaderKey{}, r), p, string(push.LocalCI))
 	} else if p.GitAccountID != "" {
 		viaProxy := false
 		if p.GitAccountID != BuiltinGitHubAccountID {

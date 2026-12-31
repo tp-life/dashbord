@@ -21,7 +21,11 @@ func (m *Module) readAssistantRequest(w http.ResponseWriter, r *http.Request, in
 	w.Header().Set("Cache-Control", "private, no-store")
 	id := chi.URLParam(r, "id")
 	// 先固定停止代次，再解析身份和读取规则。只读查询无需写锁，慢请求上传期间不持有事务、数据库连接或运行表锁。
-	generation := m.st.aiRuns.generation(id)
+	generation, enabled := m.st.aiRuns.begin(id)
+	if !enabled {
+		writeErr(w, http.StatusConflict, errAIContext)
+		return r, nil
+	}
 	owner := m.aiOwner(r)
 	policy, err := m.st.aiPolicy(r.Context(), id)
 	if owner == "" || err != nil || !disclosure.Reviewable(policy.Policy) {

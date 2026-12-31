@@ -299,6 +299,12 @@ func (m *Module) pruneRuns(projectID string) {
 // startScript 接收 p（项目快照）、dir（工作目录）及 sc（脚本），返回独立进程组的运行记录或启动错误。
 // 使用登录环境解析命令，停止时可同时终止子进程。与回收提交共享启动锁，任务入册后立即释放。
 func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, error) {
+	return m.startScriptForRequest(p, dir, sc, nil)
+}
+
+// startScriptForRequest 接收 p（*Project）、dir（string，根目录）、sc（Script，已核对命令）和 request（*http.Request，仅本地检查需要）。
+// 返回运行记录或授权、目录及进程错误。只在启动前使用原请求验证身份，避免后台协程或运行记录持有请求头。
+func (m *Module) startScriptForRequest(p *Project, dir string, sc Script, request *http.Request) (*ScriptRun, error) {
 	baseDir := dir
 	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
 		baseDir = filepath.Dir(dir)
@@ -385,7 +391,8 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 		// 目录可能被同路径的新目录替换。核对刚取得的句柄身份与批准时的物理目录，等待期间过期也必须重新预览。
 		current, statErr := os.Stat(wd)
 		if e != nil || latest.Archived || latest.LocalDir != p.LocalDir || !latest.UpdatedAt.Equal(p.UpdatedAt) || pathErr != nil || actual != wd ||
-			statErr != nil || !os.SameFile(directory, current) || workflowIdentity(current) != sc.ci.workdir || !time.Now().Before(sc.ci.expires) {
+			statErr != nil || !os.SameFile(directory, current) || workflowIdentity(current) != sc.ci.workdir ||
+			request == nil || !sc.ci.window.current(m, request) || !time.Now().Before(sc.ci.expires) {
 			m.opMu.Unlock()
 			cancel()
 			return nil, errScriptChanged
@@ -441,6 +448,12 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 		m.opMu.Unlock()
 		cancel()
 		return nil, errBatchRevoked
+	}
+	// 工作流排队、重试及单项运行都可能跨过宿主撤权。批量入口已随授权周期检查同一权限。
+	if sc.batchAccess == "" && !m.scriptAccessAllowed() {
+		m.opMu.Unlock()
+		cancel()
+		return nil, errors.New("命令执行权限已撤回，请重新核对")
 	}
 	if err := cmd.Start(); err != nil {
 		m.opMu.Unlock()
@@ -862,4 +875,10 @@ func (m *Module) handleStopScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// scriptAccessAllowed 无参数，返回宿主当前是否允许本项目模块派发命令，不产生错误。
+// 独立装配没有宿主权限查询时沿用原有入口检查。模块自身的启用周期、票据和目录仍由各执行入口核对。
+func (m *Module) scriptAccessAllowed() bool {
+	return m.hostAllows == nil || m.hostAllows("projects.scripts")
 }

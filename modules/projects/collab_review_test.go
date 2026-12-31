@@ -2,12 +2,15 @@
 package projects
 
 import (
-	"dashbord/modules/projects/domain/repository"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
+
+	"dashbord/modules/projects/domain/repository"
 )
 
 // TestReviewConfirmation 接收 t（测试上下文），无返回值。对同一无本地目录的项目模拟预览、版本漂移、断线和回执查询。
@@ -36,6 +39,10 @@ func TestReviewConfirmation(t *testing.T) {
 		case "GET /api/v1/user":
 			if change == "before" {
 				owner = "workbench-B"
+			} else if change == "restart" {
+				// 在确认的两次平台读取之间停用再恢复。项目版本、账号及分支均未变，只有启用周期变化。
+				m.setExecutionEnabled(false)
+				m.setExecutionEnabled(true)
 			}
 			return jsonResp(200, map[string]any{"id": actor, "login": "tester"}), nil
 		case "GET /api/v1/repos/team/demo":
@@ -43,6 +50,9 @@ func TestReviewConfirmation(t *testing.T) {
 		case "GET /api/v1/repos/team/demo/branches/main":
 			return jsonResp(200, map[string]any{"name": "main", "commit": map[string]string{"id": target}}), nil
 		case "GET /api/v1/repos/team/demo/pulls/12":
+			if change == "restart" {
+				t.Fatal("启停后仍在用旧批准读取评审")
+			}
 			return jsonResp(200, map[string]any{"id": int64(9007199254740993), "number": 12, "title": "验证来源", "state": "open", "user": map[string]int{"id": 16},
 				"head": map[string]string{"sha": head, "ref": "feature"}, "base": map[string]string{"ref": "main"}}), nil
 		case "POST /api/v1/repos/team/demo/issues/12/comments":
@@ -57,7 +67,12 @@ func TestReviewConfirmation(t *testing.T) {
 			if lost {
 				return nil, errors.New("模拟响应中断")
 			}
-			return jsonResp(201, map[string]any{"id": 88, "user": map[string]int{"id": actor}, "body": in.Body}), nil
+			reply := jsonResp(201, map[string]any{"id": 88, "user": map[string]int{"id": actor}, "body": in.Body})
+			if change == "truncated" {
+				// 已收到完整 JSON 前缀，但后续传输意外中断。不能按可解析的前缀报告成功。
+				reply.Body = io.NopCloser(io.MultiReader(reply.Body, iotest.ErrReader(io.ErrUnexpectedEOF)))
+			}
+			return reply, nil
 		default:
 			t.Fatal(r.Method, r.URL)
 			return nil, errors.New("不允许访问其他端点")
@@ -149,6 +164,28 @@ func TestReviewConfirmation(t *testing.T) {
 	owner, change = "workbench-A", ""
 	check("receipt", "done", 3)
 	check("confirm", "done", 3)
+	// 未认领的票据在恢复后不能继续使用，已完成的评论仍可按原票据查询。
+	completed := in.Ticket
+	preview()
+	m.setExecutionEnabled(false)
+	m.setExecutionEnabled(true)
+	if code := repoBatchRequest(t, m, p.ID, route+"confirm", in, nil); code != 409 || writes != 3 {
+		t.Fatal(code, writes)
+	}
+	in.Ticket = completed
+	check("receipt", "done", 3)
+	preview()
+	change = "restart"
+	if code := repoBatchRequest(t, m, p.ID, route+"confirm", in, nil); code != 409 || writes != 3 {
+		t.Fatal(code, writes)
+	}
+	change = ""
+	check("receipt", "rejected", 3)
+	preview()
+	change = "truncated"
+	check("confirm", "unknown", 4)
+	check("receipt", "unknown", 4)
+	check("confirm", "unknown", 4)
 }
 
 // TestReviewPlatformVersions 接收 t（测试上下文），无返回值。逐平台断言批准、合并精确绑定源提交，禁止强制合并或跳过草稿保护。

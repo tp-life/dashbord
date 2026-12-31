@@ -27,6 +27,9 @@ func TestEnvironmentAssignmentInput(t *testing.T) {
 		strings.Replace(assign, `"clear":false,`, "", 1),
 		strings.Replace(assign, `"project_id":"p"`, `"project_id":"q"`, 1),
 		strings.Replace(assign, "production", "other", 1),
+		strings.Replace(clear, `"clear":true`, `"clear":false,"CLEAR":true`, 1),
+		strings.Replace(assign, `"risk":"production"`, `"risk":"test","risk":"production"`, 1),
+		strings.Replace(assign, `"name":"主站"`, `"name":"主站","unknown":true`, 1),
 		assign + clear,
 	} {
 		if _, _, err := readEnvironmentAssignment(strings.NewReader(body)); err == nil {

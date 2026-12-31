@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -127,8 +128,9 @@ func (s *Store) prerequisites(ctx context.Context, project string, req prerequis
 // prerequisiteRows 接收 ctx（请求上下文）、tx（来源已核对的只读事务）与 req（查询条件），返回单页或查询、解码错误。
 // 按稳定任务标识切页，避免重排和编号变更造成重复。可见视图排除已回收项目与任务，归档项目仍可提供前置证明。
 func prerequisiteRows(ctx context.Context, tx *sql.Tx, req prerequisiteRequest) (prerequisitePage, error) {
+	// 先按任务标识找候选，再按项目主键回读显示名。固定驱动表，避免按项目逐个取任务并全量排序。
 	statement := `SELECT t.id,p.name,t.number,t.title,t.status,t.end_reason
- FROM projects_live_tasks t JOIN projects_live_items p ON p.id=t.project_id WHERE t.id<>?1`
+ FROM projects_live_tasks t CROSS JOIN projects_live_items p ON p.id=t.project_id WHERE t.id<>?1`
 	args := []any{req.Self}
 	if req.Mode == "selected" {
 		raw, err := json.Marshal(req.IDs)
@@ -141,10 +143,22 @@ func prerequisiteRows(ctx context.Context, tx *sql.Tx, req prerequisiteRequest) 
 		statement += " AND t.id>?2"
 		args = append(args, req.After)
 		if term := strings.TrimSpace(req.Query); term != "" {
-			// 使用字面子串，百分号和下划线没有通配含义。编号带井号时精确匹配，跨项目同号仍逐项显示。
-			statement += ` AND (instr(lower(t.title),lower(?3))>0 OR instr(lower(p.name),lower(?3))>0
- OR '#'||t.number=?3 OR instr(CAST(t.number AS TEXT),?3)>0)`
+			// 项目名的匹配集合只算一次。标题使用与部分索引一致的表达式，百分号和下划线按字面匹配。
+			// 仍在调用方的只读快照中检索，任何命中都要经过可见视图，不能由索引推断项目是否可用。
+			statement += ` AND (instr(lower(t.title),lower(?3))>0 OR t.project_id IN
+ (SELECT id FROM projects_live_items WHERE instr(lower(name),lower(?3))>0)`
 			args = append(args, term)
+			// 带井号的编号只接受十进制原文，避免把 #01 或 #+1 扩大为 #1。其他文本仍可命中标题或项目名。
+			// 普通编号保留子串匹配。确定不可能出现在十进制整数中的文字无需逐条转换编号。
+			if digits, ok := strings.CutPrefix(term, "#"); ok {
+				if n, err := strconv.ParseInt(digits, 10, 64); err == nil && strconv.FormatInt(n, 10) == digits {
+					statement += " OR t.number=?4"
+					args = append(args, n)
+				}
+			} else if strings.Trim(term, "-0123456789") == "" {
+				statement += " OR instr(CAST(t.number AS TEXT),?3)>0"
+			}
+			statement += ")"
 		}
 	}
 	statement += " ORDER BY t.id LIMIT ?"

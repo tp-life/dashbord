@@ -37,6 +37,9 @@ type Manager struct {
 	probe   RuntimeProbe
 	control ServiceController
 
+	rtMu    sync.Mutex
+	rtCache map[string]*runtimeCacheEntry
+
 	jobMu sync.Mutex
 	jobs  map[string]*installJob
 
@@ -49,8 +52,10 @@ type Manager struct {
 func NewManager(st *store.Store, bus *events.Bus, integrations ...Integration) *Manager {
 	m := &Manager{
 		st: st, bus: bus, byID: map[string]Integration{},
-		enabled: map[string]bool{}, status: map[string]Status{}, stop: make(chan struct{}),
-		jobs: map[string]*installJob{},
+		enabled: map[string]bool{}, status: map[string]Status{},
+		rtCache: map[string]*runtimeCacheEntry{},
+		stop:    make(chan struct{}),
+		jobs:    map[string]*installJob{},
 	}
 	for _, in := range integrations {
 		if _, dup := m.byID[in.ID()]; dup {
@@ -76,6 +81,8 @@ func (m *Manager) Start() {
 			if cfg.Enabled {
 				go m.check(in)
 			}
+			// Pre-warm runtime probe cache in background so the first /api/workspace/summary does not block.
+			go m.warmRuntime(in.ID())
 		}
 		m.wg.Add(1)
 		go m.healthLoop()
@@ -100,6 +107,7 @@ func (m *Manager) apply(in Integration, cfg Config) {
 		m.status[in.ID()] = Status{State: StateUnknown, CheckedAt: time.Now()}
 	}
 	m.mu.Unlock()
+	m.invalidateRuntime(in.ID())
 }
 
 func (m *Manager) healthLoop() {

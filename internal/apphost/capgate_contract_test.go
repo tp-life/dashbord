@@ -145,6 +145,8 @@ func TestServerModeCapGateContract403(t *testing.T) {
 		{"POST", "/projects-hub/demo/release/v2"},
 		{"GET", "/projects/demo/ws/build"},
 		{"POST", "/practice/problems/demo/run"},
+		// 实验室不可绕过宿主的服务端运行开关。
+		{"POST", "/practice/lab/run"},
 		{"GET", "/x/proxyd/remote/terminal"},
 		{"PUT", "/settings/autostart"},
 	} {

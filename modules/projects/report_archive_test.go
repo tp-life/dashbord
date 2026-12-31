@@ -43,16 +43,28 @@ func TestArchiveReadScopes(t *testing.T) {
 	add("owned").WorkflowOwner = p.ID
 	add("delegated").WorkflowOwner = "private-project"
 	m.workflows.jobs = map[string]workflowJob{"private-job": {owner: p.ID}, "private-other": {owner: "private-project"}}
+	owner := "reader-A"
+	// 接收本次请求（*http.Request），返回模拟工作台身份。身份变化只发生在串行请求之间，无错误。
+	m.DraftOwner = func(*http.Request) string { return owner }
+	reportRange := reportRequest{Kind: "archive", Zone: "UTC", Day: "2026-12-29", End: "2026-12-30"}
+	version := readReportPreview(t, m, p.ID, reportRange).ArchiveRevision
 	router := chi.NewRouter()
 	m.Mount(router)
 	// read 接收 source（受限路由后缀）、want（预期状态），返回只读样本，错误返回空样本。泄露标识、名称或命令即失败。
 	read := func(source string, want int) archiveObservation {
 		t.Helper()
 		w := httptest.NewRecorder()
-		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/projects-hub/"+p.ID+"/reports/"+source, nil))
+		request := httptest.NewRequest(http.MethodGet, "/projects-hub/"+p.ID+"/reports/"+source, nil)
+		if version != "" {
+			request.Header.Set("X-Project-Archive", version)
+		}
+		router.ServeHTTP(w, request)
 		var sample archiveObservation
 		if w.Code != want || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") || strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), p.LocalDir) {
 			t.Fatal(w.Code, w.Body.String())
+		}
+		if want != 200 && (strings.Contains(w.Body.String(), `"commands"`) || strings.Contains(w.Body.String(), `"services"`)) {
+			t.Fatal("失效窗口收到设备统计", w.Body.String())
 		}
 		if want == 200 && (json.Unmarshal(w.Body.Bytes(), &sample) != nil || sample.Project != p.ID || sample.Observed.IsZero()) {
 			t.Fatal(w.Body.String())
@@ -73,11 +85,15 @@ func TestArchiveReadScopes(t *testing.T) {
 	read("services", 409)
 	m.Broker = broker.New(func(string) bool { return true }, func() bool { return false })
 	var calls atomic.Int32
-	var revoked atomic.Bool
+	var revoked, restore atomic.Bool
 	// 模拟能力接收调用上下文、内置调用身份和原生请求，返回计数或拒绝。原子标识让能力线程安全读取撤权状态。
 	err = m.Broker.ProvideWithLocal("local", module.CapabilitySpec{ID: localProjectImpactV1, Visibility: "compiled_only", Effect: "read"}, nil,
 		func(_ context.Context, caller broker.Caller, arg any) (any, error) {
 			calls.Add(1)
+			// 能力返回前完成一次恢复。原工作台即使仍有权限也不能采纳旧统计。
+			if restore.Load() {
+				st.restoreEpoch.Add(2)
+			}
 			raw, ok := arg.(json.RawMessage)
 			var req struct {
 				ID string `json:"project_id"`
@@ -96,13 +112,28 @@ func TestArchiveReadScopes(t *testing.T) {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
+	owner = "reader-B"
+	read("active", 409)
+	read("services", 409)
+	owner = "reader-A"
+	version = ""
+	read("services", 409)
+	version = readReportPreview(t, m, p.ID, reportRange).ArchiveRevision
+	if calls.Load() != 0 {
+		t.Fatal("失效窗口触发了服务采样")
+	}
 	services := read("services", 200)
 	if services.Services == nil || services.Services.Unknown != 1 || services.Services.Building != 1 || services.Commands != nil {
 		t.Fatal(services)
 	}
+	restore.Store(true)
+	read("services", 409)
+	read("active", 409)
+	restore.Store(false)
+	version = readReportPreview(t, m, p.ID, reportRange).ArchiveRevision
 	revoked.Store(true)
 	read("services", 409)
-	if calls.Load() != 2 {
+	if calls.Load() != 3 {
 		t.Fatal("发生隐式探测或重试", calls.Load())
 	}
 }

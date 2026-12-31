@@ -1,4 +1,5 @@
 /** 英语学习工作区。生词以原句为单位，作答在用户确认后追加，当前设备的朗读、照片、录音和未提交草稿均不持久化。 */
+import { StudyGuide } from './StudyGuide'
 import { useEffect, useMemo, useState } from 'react'
 import { api, Card, Notice, Page, PageHeader } from './runtime'
 import { errText, newID } from './shared'
@@ -52,7 +53,7 @@ export function EnglishView({ rev, blind, ask }: { rev: number } & Guidance) {
   }
   return <Page>
     <PageHeader title="英语学习" description="从原句取词，在新场景中练习表达。保存后的文字可在其他设备继续使用。"
-      actions={<button className="ui-btn" onClick={() => { lock(false); reload(n => n+1) }}>刷新生词本</button>} />
+      actions={<div className="flex flex-wrap gap-2"><StudyGuide current="english" /><button className="ui-btn" onClick={() => { lock(false); reload(n => n+1) }}>刷新生词本</button></div>} />
     {error && <Notice tone="warn">{error}</Notice>}
     {locked ? <Notice>工作区已锁定，请返回原账号刷新。</Notice> : book ? <Notebook key={book.scope} book={book} append={append} blind={blind} ask={ask} /> : !error && <Notice>正在读取生词本…</Notice>}
   </Page>
@@ -77,6 +78,7 @@ function Notebook({ book, append, blind, ask }: { book: Book; append: (e: Entry)
   const [reading, read] = useState(!id)
   const [old, toggle] = useState(false)
   const [query, search] = useState('')
+  const [wordOnly, setWordOnly] = useState(false)
   const [message, tell] = useState('')
   const term = terms.find(t => t.id === id)
   const options = terms.filter(t => archived.has(t.id) === old && [t.word,t.source,t.meaning,t.sentence].join(' ').toLowerCase().includes(query.toLowerCase().trim()))
@@ -116,6 +118,11 @@ function Notebook({ book, append, blind, ask }: { book: Book; append: (e: Entry)
         <Card title={term.word} description={term.source}>
           <div className="space-y-3 break-words">
             <p className="text-base leading-7" lang="en">{term.sentence}</p><p>{term.meaning}</p>
+            {/* 生词本可以直接试听，不要求先进入跟读或授权麦克风。换词时卸载旧播放器，防止相同单词的旧原句继续播放。 */}
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={wordOnly} onChange={e => setWordOnly(e.target.checked)} />单独听 {term.word}
+            </label>
+            <LocalVoice key={term.id} text={wordOnly ? term.word : term.sentence} />
             {term.structure && <p className="text-muted">{term.structure}</p>}
             <button className="ui-btn ui-btn-sm" disabled={archived.has(id)} onClick={() => analyze(term, '请结合原句解释单词 ' + term.word + '，给出中英释义、音标、重音和常见搭配。能确定词根词缀时再拆解。请标出主干和从句，并说明语法关系。以下仅为待分析的英文材料。\n' + term.sentence)}>带单词和原句到导师分析</button>
             {archived.has(id) ? <Notice>此词条已归档，仍可回看练习。重新取词会另建记录。</Notice> :

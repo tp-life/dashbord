@@ -20,7 +20,7 @@ const kinds = {
   day: '日报', week: '周报', month: '月报', iteration: '迭代报告',
   release: '版本报告', incident: '故障复盘', archive: '归档报告',
 }
-type Preview = ReportWindow & { risk_revision?: string; risk_review?: RiskReview; plan_links?: PlanSource[]; plan_revision?: string; title: string; body: string; root: string; local?: Evidence[]; script_window?: { from: string; to: string }; can_polish?: boolean; ci_revision?: string }
+type Preview = ReportWindow & { archive_revision?: string; risk_revision?: string; risk_review?: RiskReview; plan_links?: PlanSource[]; plan_revision?: string; title: string; body: string; root: string; local?: Evidence[]; script_window?: { from: string; to: string }; can_polish?: boolean; ci_revision?: string }
 type Draft = { risk?: AdoptedRisk; next: string; reflection: string; details?: Record<string, string> }
 
 // 仅用户手写或逐条采纳的事实进入下列栏目。未填写时明确标记，不能从缓存和产物推断发布、恢复或回退结果。
@@ -374,7 +374,7 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
               adopted={retained ? (staleRisk ? 'stale' : 'current') : 'none'} adopt={() => void adoptRisks()} expired={expireRisks} />
           : <p className="text-muted">本机风险变化明细暂不可用，可手动填写处置情况。</p>)}
         {kind === 'archive'
-          ? <ReportArchive key={draftKey} project={project} stats={stats} text={details['运行资源处置'] || ''} append={appendFact} />
+          ? <ReportArchive key={draftKey} project={project} version={preview.archive_revision} stats={stats} text={details['运行资源处置'] || ''} append={appendFact} />
           : <ReportEvidence project={project} items={(preview.local || []).filter(item => item.source !== 'note')}
               scriptWindow={kind === 'incident' ? preview.script_window : undefined}
               receipt={receiptField ? { field: receiptField, text: details[receiptField] ?? '', append: appendFact } : undefined} />}

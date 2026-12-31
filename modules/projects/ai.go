@@ -357,7 +357,7 @@ func (m *Module) handleAIDecomposePlan(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	result, err := completedAIText(ctx, client, req, 64000)
-	if (scope.recheck != nil && !scope.recheck(ctx)) || !permit.current(r, m) {
+	if errors.Is(err, errAIContext) || !scope.canDeliver(ctx, r, m) {
 		writeErr(w, http.StatusConflict, errAIContext)
 		return
 	}

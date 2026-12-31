@@ -47,6 +47,8 @@ func (s *Server) handleWSDeployBatch(w http.ResponseWriter, r *http.Request) {
 // reviewSocket 接收 w（响应）、r（升级请求）、batch（是否按项目批量发布），无返回值。
 // 第一帧只申请预览，第二帧回传确认号和警告确认，不接受替换计划。旧客户端仅发送第一帧时绝不会启动构建或连接主机。
 func (s *Server) reviewSocket(w http.ResponseWriter, r *http.Request, batch bool) {
+	// 升级握手和首帧均可能等待用户，不能让停用前建立的连接借用重启后的许可。
+	attempt := s.DeployTasks.BeginReview()
 	id := chi.URLParam(r, "id")
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -61,7 +63,8 @@ func (s *Server) reviewSocket(w http.ResponseWriter, r *http.Request, batch bool
 		tasks.DeployTaskRequest
 		ExpectedUpdatedAt time.Time `json:"expected_updated_at"`
 	}
-	if err := conn.ReadJSON(&first); err != nil {
+	_, message, err := conn.NextReader()
+	if err != nil || !decodeDeliveryInput(message, &first, false) {
 		fail(delivery.ErrReviewRequired)
 		return
 	}
@@ -88,7 +91,7 @@ func (s *Server) reviewSocket(w http.ResponseWriter, r *http.Request, batch bool
 		fail(err)
 		return
 	}
-	review, err := s.DeployTasks.PrepareReview(r.Context(), req)
+	review, err := attempt.Prepare(r.Context(), req)
 	if err != nil {
 		fail(err)
 		return
@@ -107,7 +110,9 @@ func (s *Server) reviewSocket(w http.ResponseWriter, r *http.Request, batch bool
 		Confirmation        string `json:"confirmation"`
 		RequestID           string `json:"request_id"`
 	}
-	if err = conn.ReadJSON(&next); err != nil || next.Confirmation != review.Confirmation || next.RequestID != review.RequestID {
+	// 第二帧只允许声明已核对的任务号、确认号和警告选择，不允许夹带替换后的计划。
+	_, message, err = conn.NextReader()
+	if err != nil || !decodeDeliveryInput(message, &next, true) || next.Confirmation != review.Confirmation || next.RequestID != review.RequestID {
 		fail(delivery.ErrReviewRequired)
 		return
 	}

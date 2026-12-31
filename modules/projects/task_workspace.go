@@ -337,8 +337,21 @@ func (m *Module) handleTaskWorkspace(w http.ResponseWriter, r *http.Request) {
 	if handoff {
 		epoch := m.st.restoreEpoch.Load()
 		access.project, access.task = chi.URLParam(r, "id"), chi.URLParam(r, "tid")
-		access.generation = m.st.aiRuns.generation(access.project)
+		// 只给交接读取登记可撤销上下文。停用或用户停止助手时中断 Git 子进程，普通工作区不受影响。
+		var enabled bool
+		access.generation, enabled = m.st.aiRuns.begin(access.project)
+		if !enabled {
+			writeErr(w, http.StatusConflict, errAIContext)
+			return
+		}
+		var release func()
+		ctx, release = m.st.aiRuns.register(ctx, access.project)
+		defer release()
 		access.owner = m.aiOwner(r)
+		if ctx.Err() != nil || access.generation != m.st.aiRuns.generation(access.project) {
+			writeErr(w, http.StatusConflict, errAIContext)
+			return
+		}
 		templateWindow = confirmationForOwner(access.owner, epoch)
 	}
 	p, _, ok := m.project(w, r)
@@ -398,7 +411,7 @@ func (m *Module) handleTaskWorkspace(w http.ResponseWriter, r *http.Request) {
 			}
 			// Git 查询可能耗时较长，复核身份、停止代次与任务归属后才能将签名交给窗口。签名不是导出许可。
 			if !m.st.aiSessionCurrent(ctx, p.ID, t.ID, p.UpdatedAt, t.UpdatedAt) || access.owner != m.aiOwner(r) ||
-				access.generation != m.st.aiRuns.generation(p.ID) || !templateWindow.current(m.st) {
+				ctx.Err() != nil || access.generation != m.st.aiRuns.generation(p.ID) || !templateWindow.current(m.st) {
 				writeErr(w, http.StatusConflict, errAIContext)
 				return
 			}

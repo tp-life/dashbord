@@ -123,7 +123,15 @@ func (m *Module) publishVersion(ctx context.Context, proof releaseProof, key str
 			body = map[string]any{"tag_name": p.Version, "name": p.Version, "description": p.Notes}
 		}
 		// 即使返回成功也重新读取平台事实。可明确判定未受理的请求才解除占用，其余情况保留待核实状态。
-		_, code, _ := m.platformRequest(ctx, rr, http.MethodPost, base, body, true)
+		_, code, sendErr := m.platformRequest(ctx, rr, http.MethodPost, base, body, true)
+		if sendErr == errPlatformDispatchDenied {
+			// 请求在进入传输层之前被拦截。按原回执条件撤销刚登记的占位，不能覆盖并发核对的结果。
+			// 传输层报错时不能走这条路径，平台可能已经创建了版本。
+			if err := m.st.recordReleaseReceipt(key, pending, before); err != nil {
+				return "", false, err
+			}
+			return "", false, errPlatformDispatchDenied
+		}
 		link, found, err = m.lookupRelease(ctx, rr, base, p)
 		if !found || err != nil {
 			switch code {

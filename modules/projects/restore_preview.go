@@ -21,11 +21,12 @@ type deploymentComparisonV1 interface {
 // 预览与写入使用同一组版本及字段规则。任何不认识的类型都停止处理，不以忽略未知记录的方式缩小恢复范围。
 func (a *ProjectsAdapter) restoreItems(ctx context.Context, records []syncer.ChangeRecord) ([]recovery.Item, error) {
 	items := make([]recovery.Item, 0, len(records))
+	identities := make(snapshotIndex, len(records))
 	for _, r := range records {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := checkSnapshotRecord(r); err != nil {
+		if err := identities.check(r, false); err != nil {
 			return nil, err
 		}
 		it := recovery.Item{Key: recovery.Key{Kind: r.EntityType, ID: r.EntityID}, Skip: r.Deleted || r.EntityType == "git_account"}
@@ -33,24 +34,17 @@ func (a *ProjectsAdapter) restoreItems(ctx context.Context, records []syncer.Cha
 			items = append(items, it)
 			continue
 		}
-		hash, err := syncer.CanonicalHash(r.Payload)
-		if err != nil || hash != r.Hash {
-			return nil, errors.New("项目记录内容与摘要不一致")
-		}
-		it.Full, it.Public = hash, hash
+		var err error
+		it.Full, it.Public = r.Hash, r.Hash
 		switch r.EntityType {
 		case "group":
 			if _, err := decodePlan("group", r.EntityID, r.Payload); err != nil {
 				return nil, err
 			}
 		case "project":
-			var p projectPayload
-			if decodePortable(r.Payload, &p) != nil || strings.TrimSpace(p.Name) == "" || p.Recycle.Validate() != nil || p.Columns.Validate() != nil {
-				return nil, errors.New("项目内容或回收批次无效")
-			}
-			// 预览和实际写入采用同一身份规则，不让重复脚本在恢复时覆盖同一组本机凭据。
-			if _, err := scriptProjection(r.EntityID, p.Scripts); err != nil {
-				return nil, err
+			p, decodeErr := snapshotProject(r)
+			if decodeErr != nil {
+				return nil, decodeErr
 			}
 			it.Group = p.GroupID
 			it.Slug = normalizeSlug(p.Slug, p.Name)
@@ -63,9 +57,9 @@ func (a *ProjectsAdapter) restoreItems(ctx context.Context, records []syncer.Cha
 			}
 			it.Project = p.project
 		case "milestone":
-			var m projectMilestonePayload
-			if decodePortable(r.Payload, &m) != nil || m.ProjectID == "" || strings.TrimSpace(m.Title) == "" || m.Lifecycle.Validate() != nil {
-				return nil, errors.New("里程碑内容或回收版本无效")
+			m, decodeErr := snapshotMilestone(r)
+			if decodeErr != nil {
+				return nil, decodeErr
 			}
 			it.Project = m.ProjectID
 		case projectDeletionKind:

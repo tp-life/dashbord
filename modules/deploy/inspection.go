@@ -3,7 +3,6 @@ package deploy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -33,7 +32,7 @@ func (s *Server) handleInspectHealth(w http.ResponseWriter, r *http.Request) {
 		Project string    `json:"project_id"`
 		Updated time.Time `json:"updated_at"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) != nil || in.Project == "" || in.Updated.IsZero() {
+	if !decodeDeliveryInput(http.MaxBytesReader(w, r.Body, 4096), &in, false) || in.Project == "" || in.Updated.IsZero() {
 		writeErr(w, 400, errors.New("请核对项目和实例版本"))
 		return
 	}

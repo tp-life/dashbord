@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/tp-life/workbench/module"
+
+	"dashbord/internal/connector"
 )
 
 var backendLabel = map[string]string{
@@ -18,9 +20,72 @@ var backendLabel = map[string]string{
 	"NoState":          "未初始化",
 }
 
-// Summary implements connector.Summarizer using only `tailscale status --json` (no prefs call).
+const (
+	summaryFreshTTL = 20 * time.Second
+	summaryStaleTTL = 2 * time.Minute
+)
+
+// Summary implements connector.Summarizer with a stale-while-revalidate cache so home summaries
+// avoid blocking synchronously on `tailscale status --json`.
 func (t *Integration) Summary(ctx context.Context) (module.Summary, error) {
-	c, err := t.cliFor(t.config())
+	cfg := t.config()
+	key := cfg.Settings["target"] + "|" + cfg.Settings["binary"] + "|" + cfg.Settings["privilege"]
+
+	t.sumMu.Lock()
+	gen := t.sumGen
+	if !t.sumAt.IsZero() && t.sumKey == key {
+		age := time.Since(t.sumAt)
+		if age < summaryFreshTTL {
+			val := t.sumVal
+			t.sumMu.Unlock()
+			return val, nil
+		}
+		if age < summaryStaleTTL {
+			val := t.sumVal
+			shouldRefresh := !t.sumRefreshing
+			if shouldRefresh {
+				t.sumRefreshing = true
+			}
+			t.sumMu.Unlock()
+			if shouldRefresh {
+				go func() {
+					bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					s, err := t.computeSummary(bgCtx, cfg)
+					t.sumMu.Lock()
+					if t.sumGen == gen {
+						if err == nil {
+							t.sumVal = s
+							t.sumAt = time.Now()
+							t.sumKey = key
+						}
+						t.sumRefreshing = false
+					}
+					t.sumMu.Unlock()
+				}()
+			}
+			return val, nil
+		}
+	}
+	t.sumMu.Unlock()
+
+	s, err := t.computeSummary(ctx, cfg)
+	if err != nil {
+		return module.Summary{}, err
+	}
+	t.sumMu.Lock()
+	if t.sumGen == gen {
+		t.sumVal = s
+		t.sumAt = time.Now()
+		t.sumKey = key
+		t.sumRefreshing = false
+	}
+	t.sumMu.Unlock()
+	return s, nil
+}
+
+func (t *Integration) computeSummary(ctx context.Context, cfg connector.Config) (module.Summary, error) {
+	c, err := t.cliFor(cfg)
 	if err != nil {
 		return module.Summary{}, err
 	}

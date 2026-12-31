@@ -18,7 +18,7 @@
 | `hot` | 热点 | 2 | 0 | 1 | 4 | `ai`, `proxy` | 24 | 1 | `hot` | [README](../../modules/hot/README.md) |
 | `local` | 本机服务 | 5 | 0 | 0 | 2 | `exec` | 22 | 1 | - | [README](../../modules/localsvc/README.md) |
 | `notes` | 笔记 | 13 | 2 | 5 | 18 | `ai`, `objstore`, `net.private` | 100 | 1 | `notes` | [README](../../modules/notes/README.md) |
-| `practice` | 学习 | 4 | 1 | 1 | 3 | `ai`, `practice.run` | 48 | 1 | `practice` | [README](../../modules/practice/README.md) |
+| `practice` | 学习 | 4 | 1 | 1 | 5 | `ai`, `practice.run` | 75 | 3 | `practice` | [README](../../modules/practice/README.md) |
 | `projects` | 项目 | 11 | 9 | 5 | 10 | `ai`, `proxy` | 101 | 1 | `projects` | [README](../../modules/projects/README.md) |
 | `push` | 提醒推送 | 0 | 0 | 0 | 0 | - | 12 | 0 | - | [README](../../modules/push/README.md) |
 | `rss` | 阅读 | 13 | 4 | 3 | 12 | `ai`, `ai.asr`, `tokens`, `proxy`, `net.private` | 57 | 2 | `rss` | [README](../../modules/rss/README.md) |
@@ -85,6 +85,7 @@ flowchart LR
   practice -.-> codelab
   practice -.-> hot
   practice -.-> notes
+  practice -.-> schedule
   projects -.-> deploy
   projects -.-> notes
   projects -.-> schedule

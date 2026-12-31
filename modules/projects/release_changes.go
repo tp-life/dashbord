@@ -109,12 +109,14 @@ func releaseHints(tasks []Task, commits []Commit) []releaseTaskHint {
 // 先读 Git，再由项目仓储短事务获取可见任务。二者不共享锁，候选只作说明参考，不赋予写入、关单或发布权限。
 func (m *Module) handleReleaseChanges(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	window := m.platformWindow(r)
 	p, dir, ok := m.project(w, r)
 	if !ok {
 		return
 	}
 	q := r.URL.Query()
 	in := releaseRequest{Source: q.Get("source_key"), Plan: release.Plan{Target: q.Get("target"), ProjectID: p.ID}}
+	in.access = releaseAccess{window: window, request: r, previewOnly: true}
 	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 	defer cancel()
 	if _, _, err := m.verifyReleaseTarget(ctx, dir, p, in); err != nil {

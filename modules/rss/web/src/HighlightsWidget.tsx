@@ -1,23 +1,47 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Highlighter } from 'lucide-react'
+import { authLostEvent } from '@workbench/shell'
 import { useLiveEvent } from './runtime'
 import { Widget } from './runtime'
 import { annColor } from './books/api'
 import { openHighlight } from './HighlightsView'
 import { readingApi, type Highlight } from './reading'
 
+let highlightsCache: { day: string; list: Highlight[]; at: number } | null = null
+let highlightsAuthBound = false
+function ensureHighlightsAuthReset() {
+  if (highlightsAuthBound || typeof window === 'undefined') return
+  highlightsAuthBound = true
+  window.addEventListener(authLostEvent(), () => {
+    highlightsCache = null
+  })
+}
+
 /** 首页 · 划线回顾: five highlights a day, the same on every synced device. */
 export function HighlightsReviewWidget({ active }: { active: boolean }) {
-  const [list, setList] = useState<Highlight[] | null>(null)
-  const load = useCallback(() => {
+  ensureHighlightsAuthReset()
+  const todayKey = new Date().toLocaleDateString('sv')
+  const [list, setList] = useState<Highlight[] | null>(() => (highlightsCache?.day === todayKey ? highlightsCache.list : null))
+  const load = useCallback((force = false) => {
     // "sv" formats as YYYY-MM-DD in local time.
-    readingApi.review(new Date().toLocaleDateString('sv')).then(setList, () => setList([]))
+    const day = new Date().toLocaleDateString('sv')
+    if (!force && highlightsCache && highlightsCache.day === day && Date.now() - highlightsCache.at < 3_000) return
+    readingApi.review(day).then(
+      (next) => {
+        highlightsCache = { day, list: next, at: Date.now() }
+        setList(next)
+      },
+      () => setList((p) => p ?? []),
+    )
   }, [])
   useEffect(() => {
-    if (active) load()
+    if (active) load(false)
   }, [active, load])
   useLiveEvent((m) => {
-    if (active && (m.type === 'rss.changed' || m.type === 'books.changed' || m.type === 'reset')) load()
+    if (m.type === 'rss.changed' || m.type === 'books.changed' || m.type === 'reset') {
+      highlightsCache = null
+      if (active) load(true)
+    }
   })
   return (
     <Widget title="划线回顾" icon={Highlighter} iconTone="text-tone-warn bg-tone-warn-soft border-tone-warn-line" href="#rss/highlights" linkLabel="全部划线">

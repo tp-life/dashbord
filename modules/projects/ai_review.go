@@ -30,7 +30,7 @@ func (a *aiReviews) issue(runs *aiRunBook, project string, generation uint64, di
 	defer a.mu.Unlock()
 	runs.mu.Lock()
 	defer runs.mu.Unlock()
-	if runs.generationLocked(project) != generation {
+	if runs.disabled || runs.generationLocked(project) != generation {
 		return ""
 	}
 	for token, entry := range a.pending {
@@ -56,6 +56,18 @@ type aiScope struct {
 	taskID   string
 	// 仅在当前请求内保留资料复核函数。短期确认表只保存摘要，不持有正文或回调。
 	recheck func(context.Context) bool
+}
+
+// canDeliver 接收 ctx（context.Context，结果复核时限）、r（*http.Request，已授权请求）及 m（*Module，项目模块）。
+// 返回能否交付本轮候选或成功结束流，任何复核错误都拒绝。外部取材前后检查身份，避免旧请求越权访问新账号的来源。
+func (scope aiScope) canDeliver(ctx context.Context, r *http.Request, m *Module) bool {
+	if ctx.Err() != nil || !scope.current(r, m) {
+		return false
+	}
+	if scope.recheck == nil {
+		return true
+	}
+	return scope.recheck(ctx) && ctx.Err() == nil && scope.current(r, m)
 }
 
 // boundedAIText 接收原文（string）、字节上限（int）和是否保留尾部（bool），返回已过滤且标记截断的文本，无异常。
@@ -184,21 +196,10 @@ func (m *Module) streamAI(w http.ResponseWriter, r *http.Request, id string, sco
 	if sse == nil {
 		return
 	}
-	// 模型按顺序回调。每段只核对内存中的身份与撤权代次，项目变更由取消信号中断，避免逐字访问数据库。
-	// 一旦发现身份变化就取消上游，即使同一身份随后重新登录，也不能接着写入旧会话。
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	// relay 接收 text（string，提供方增量），无返回值。撤权后丢弃本段及迟到的所有增量。
-	relay := func(text string) {
-		if !scope.valid(ctx, m, m.aiOwner(r), id, scope.policy) {
-			cancel()
-			return
-		}
-		sse.Delta(text)
-	}
-	res, err := client.Stream(ctx, req, relay)
-	// 流已开始，不能再返回 HTTP 409。仅核对成功才发送完成事件，客户端据此决定能否保存或提交。
-	if ctx.Err() != nil || (scope.recheck != nil && !scope.recheck(ctx)) || !scope.current(r, m) {
+	// approvedAI 统一核对每段增量并取消失效的提供方请求。流已开始，最后还要核对来源才能发送完成事件。
+	ctx := r.Context()
+	res, err := client.Stream(ctx, req, sse.Delta)
+	if errors.Is(err, errAIContext) || !scope.canDeliver(ctx, r, m) {
 		err = errAIContext
 	}
 	sse.Finish(res, err)

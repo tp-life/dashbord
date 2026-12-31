@@ -35,6 +35,9 @@ func ciRevision(source string, run WorkflowRun) string {
 // 固定身份禁止切换令牌和跟随重定向。原始平台错误可能含授权头、日志或签名地址，不能直接转发。
 func (m *Module) ciRequest(ctx context.Context, rr ResolvedRemote, method, endpoint string) ([]byte, error) {
 	data, code, err := m.platformRequest(ctx, rr, method, endpoint, nil, true)
+	if errors.Is(err, errPlatformDispatchDenied) {
+		return nil, errPlatformDispatchDenied
+	}
 	if err == nil && code >= 200 && code < 300 {
 		return data, nil
 	}
@@ -139,31 +142,47 @@ type ciCommand struct {
 	Approval string `json:"approval,omitempty"`
 }
 
-// claimCI 接收 token（预览票据）与 now（当前时间），返回本次独占的批准及是否有效。空票据表示只读预览。
+// ciBinding 接收 project、purpose（string，项目与操作入口），返回本机授权范围摘要，无错误。
+// 在读取仓库和命令前就能拒绝从其他工作台身份、恢复代次或启用周期带来的确认。
+func (window platformWindow) ciBinding(project, purpose string) [32]byte {
+	return sha256.Sum256([]byte(releaseDigest("projects.ci.binding.v1", project, purpose, window.owner, fmt.Sprint(window.cycle))))
+}
+
+// issueCI 接收 binding、digest（[32]byte，授权范围与实际操作摘要）和 now（time.Time，签发时刻）。
+// 返回一次性票据，容量不足返回空串。只在锁内写入摘要，不保存输入、用户身份或平台凭据。
+func (a *actionApprovals) issueCI(binding, digest [32]byte, now time.Time) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.issueLocked(actionApproval{binding: binding, fingerprint: digest}, now)
+}
+
+// claimCI 接收 token（string，预览票据）、binding（[32]byte，授权范围）与 now（time.Time，当前时间），返回本次独占的批准及是否有效。空票据表示只读预览。
 // 只在确认表锁内取走一次，之后即使仓库失联、账号被撤销或运行状态变化，恢复后也必须重新预览。
-func (a *actionApprovals) claimCI(token string, now time.Time) (actionApproval, bool) {
+func (a *actionApprovals) claimCI(token string, binding [32]byte, now time.Time) (actionApproval, bool) {
 	if token == "" {
 		return actionApproval{}, true
 	}
-	return a.claim(token, [32]byte{}, now)
+	return a.claim(token, binding, now)
 }
 
 // handleCICommand 接收响应 w 和请求 r，无返回值。任一前置条件变化即停止；互斥只覆盖当前项目，不在网络等待期间持有数据库事务。
 func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
+	window := m.platformWindow(r)
 	w.Header().Set("Cache-Control", "no-store")
 	var in ciCommand
-	if !decode(w, r, &in) {
+	if !decodeProjectRequest(w, r, &in) {
 		return
 	}
 	step := chi.URLParam(r, "step")
 	// 只要请求携带已签发的票据，就先原子领取。即使运行号损坏或步骤错位，修正参数也不能复用旧确认。
-	approval, ok := m.ciApprovals.claimCI(in.Approval, time.Now())
+	binding := window.ciBinding(chi.URLParam(r, "id"), "command")
+	approval, ok := m.ciApprovals.claimCI(in.Approval, binding, time.Now())
 	id, err := idParam(r, "rid")
 	if err != nil || step != "preview" && step != "confirm" || (step == "confirm") != (in.Approval != "") {
 		writeErr(w, 400, errors.New("需要明确的运行及确认步骤"))
 		return
 	}
-	if !ok {
+	if !ok || !window.current(m, r) || !m.scriptAccessAllowed() {
 		writeErr(w, 409, errors.New("操作确认已失效，请重新预览"))
 		return
 	}
@@ -186,6 +205,8 @@ func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
 	// 预览和确认各自限定总时长。写请求只发送一次，超时后必须查询平台事实再决定下一步。
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
+	// 不跨网络持锁。仓库、运行详情和最终写入逐次复核原窗口，预览没有写入期限，不能派发写操作。
+	ctx = window.guard(ctx, m, r, p, approval.expires, m.scriptAccessAllowed)
 	rr, err := m.ciTarget(ctx, p, in.Source)
 	if err != nil {
 		writeErr(w, 409, err)
@@ -197,6 +218,10 @@ func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, path, err := m.readCIRun(ctx, rr, base, id)
+	if errors.Is(err, errPlatformDispatchDenied) {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, 502, err)
 		return
@@ -212,12 +237,12 @@ func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
 	// 票据绑定数字仓库、当前密钥、项目和操作。凭据只参与内存摘要计算，不写回响应或持久化。
 	digest := sha256.Sum256([]byte(releaseDigest("projects.ci.command.v3", fmt.Sprint(repoID), rr.Token, rr.TokenSource, fmt.Sprint(rr.ViaProxy), in.Source, in.Action, in.Revision)))
 	// 预览也会等待平台，不能在账号已切换后再向浏览器签发原账号的确认。
-	if !m.currentCISource(ctx, p.ID, in.Source, rr, true) {
+	if !m.currentCISource(ctx, p.ID, in.Source, rr, true) || !window.current(m, r) || !m.scriptAccessAllowed() {
 		writeErr(w, 409, errors.New("仓库或账号已变化，请刷新运行记录"))
 		return
 	}
 	if step == "preview" {
-		token := m.ciApprovals.check("", digest, time.Now())
+		token := m.ciApprovals.issueCI(binding, digest, time.Now())
 		if token == "" {
 			writeErr(w, 429, errors.New("未完成的 CI 确认较多，请稍后再试"))
 			return
@@ -243,6 +268,10 @@ func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if _, err = m.ciRequest(ctx, rr, http.MethodPost, path+"/"+action); err != nil {
+		if errors.Is(err, errPlatformDispatchDenied) {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
 		writeErr(w, 502, err)
 		return
 	}

@@ -49,6 +49,7 @@ func (in ciDispatch) target(provider, base string) (string, map[string]any, erro
 // handleDispatch 接收 w（响应写入器）和 r（带阶段、来源、引用与输入的请求），无返回值。
 // 缺少来源或阶段参数返回 400，仓库或确认变化返回 409。远端结果不明时不重试，也不返回上游正文。
 func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
+	window := m.platformWindow(r)
 	w.Header().Set("Cache-Control", "private, no-store")
 	var in ciDispatch
 	if !decode(w, r, &in) {
@@ -56,13 +57,14 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	step := chi.URLParam(r, "step")
 	// 校验引用和来源前先取走请求携带的票据。输入清空或引用无效也属于一次确认，恢复旧值后必须重新预览。
-	approval, ok := m.ciApprovals.claimCI(in.Approval, time.Now())
+	binding := window.ciBinding(chi.URLParam(r, "id"), "dispatch")
+	approval, ok := m.ciApprovals.claimCI(in.Approval, binding, time.Now())
 	if in.Source == "" || validRef(in.Ref) != nil || (step != "preview" && step != "confirm") || (step == "confirm") != (in.Approval != "") {
 		writeErr(w, 400, errors.New("需要明确的 CI 来源、引用和确认步骤"))
 		return
 	}
 
-	if !ok {
+	if !ok || !window.current(m, r) || !m.scriptAccessAllowed() {
 		writeErr(w, 409, errors.New("运行确认已失效，请重新预览"))
 		return
 	}
@@ -86,6 +88,8 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 	// 核对和受理共用时限。固定凭据、代理和目标，任何重定向或授权失败都不得切换账号补发。
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
+	// 不跨网络持锁。仓库、运行详情和最终写入逐次复核原窗口，预览没有写入期限，不能派发写操作。
+	ctx = window.guard(ctx, m, r, p, approval.expires, m.scriptAccessAllowed)
 	rr, err := m.ciTarget(ctx, p, in.Source)
 	if err != nil {
 		writeErr(w, 409, err)
@@ -109,12 +113,12 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	digest := sha256.Sum256([]byte(releaseDigest("projects.ci.dispatch.v2", in.Source, fmt.Sprint(repoID), rr.Token, rr.TokenSource, fmt.Sprint(rr.ViaProxy), endpoint, string(payload))))
 	// 仓库查询返回时，页面所见账号可能已经撤权。预览与确认均复核一次，不在读取期间持有写锁。
-	if !m.currentCISource(ctx, p.ID, in.Source, rr, true) {
+	if !m.currentCISource(ctx, p.ID, in.Source, rr, true) || !window.current(m, r) || !m.scriptAccessAllowed() {
 		writeErr(w, 409, errors.New("仓库或账号已变化，请重新核对运行目标"))
 		return
 	}
 	if step == "preview" {
-		token := m.ciApprovals.check("", digest, time.Now())
+		token := m.ciApprovals.issueCI(binding, digest, time.Now())
 		if token == "" {
 			writeErr(w, 429, errors.New("未完成的 CI 确认较多，请稍后再试"))
 			return
@@ -132,6 +136,10 @@ func (m *Module) handleDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, code, err := m.platformRequest(ctx, rr, http.MethodPost, endpoint, body, true)
+	if errors.Is(err, errPlatformDispatchDenied) {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil || code < 200 || code >= 300 {
 		writeErr(w, 502, errors.New("未确认平台是否受理，请先到平台核对，未自动重试"))
 		return

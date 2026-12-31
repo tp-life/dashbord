@@ -67,8 +67,17 @@ func TestCICommandScope(t *testing.T) {
 		reply.Source != source || reply.Revision != command.Revision || reply.Action != command.Action {
 		t.Fatal("预览与选定运行不一致", err)
 	}
-	// 编号无法解析也会消耗票据，不能在修正路径后重放。
 	command.Approval = reply.Approval
+	// 已发给浏览器的确认不能在停用后恢复。新预览应再次核对同一条运行，避免把拒绝误归因于尝试变化。
+	m.setExecutionEnabled(false)
+	m.setExecutionEnabled(true)
+	send("actions/confirm", 409)
+	command.Approval = ""
+	if err := json.Unmarshal(send("actions/preview", 200), &reply); err != nil {
+		t.Fatal(err)
+	}
+	command.Approval = reply.Approval
+	// 编号无法解析也会消耗票据，不能在修正路径后重放。
 	runID = "invalid"
 	send("actions/confirm", 400)
 	runID = "42"
@@ -121,9 +130,15 @@ func TestCIReadScope(t *testing.T) {
 			t.Fatal("非预期的平台读取", req.URL.Path)
 		}
 		reads++
-		account.Token = "rotated-private"
-		if _, err := st.UpdateGitAccount(p.GitAccountID, account); err != nil {
-			t.Fatal(err)
+		if reads == 1 {
+			// 只改变启用周期，保证同一个账号、同一个运行号也不能取回停用前的作业。
+			m.setExecutionEnabled(false)
+			m.setExecutionEnabled(true)
+		} else {
+			account.Token = "rotated-private"
+			if _, err := st.UpdateGitAccount(p.GitAccountID, account); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return jsonResp(200, []map[string]any{{"id": 3, "name": "旧账号作业", "status": "success"}}), nil
 	})
@@ -135,7 +150,7 @@ func TestCIReadScope(t *testing.T) {
 			t.Fatalf("无效运行筛选未被拒绝，状态 %d", w.Code)
 		}
 	}
-	for i, suffix := range []string{"&source=" + source, ""} {
+	for i, suffix := range []string{"&source=" + source, "", ""} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path+suffix, nil))
 		if w.Code != http.StatusConflict || reads != i || strings.Contains(w.Body.String(), "旧账号作业") || strings.Contains(w.Body.String(), "private") {

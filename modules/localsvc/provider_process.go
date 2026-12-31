@@ -1,3 +1,4 @@
+// 本机进程托管按独立进程组处理启动、退出和重启接管。进程号文件仅用于本机核对，不参与同步或备份。
 package localsvc
 
 import (
@@ -26,16 +27,15 @@ const (
 	stableUptime    = 60 * time.Second
 )
 
-// supervisor spawns and watches dashbord-managed processes (kind "process", and "attach" services that
-// define a start command). Children run in their own process group and write straight into a log file,
-// so they survive a dashbord restart and are re-adopted via pidfiles.
+// supervisor 管理独立进程组。宿主重启后按进程文件核对实例，工作流授权只在当前进程内有效。
 type supervisor struct {
-	col    *collector
-	failed func(*LocalService, string)
-	runDir string
-	logDir string
-	r      Runner
-	lookup func(id string) (*LocalService, error)
+	workflowAllowed func() bool
+	col             *collector
+	failed          func(*LocalService, string)
+	runDir          string
+	logDir          string
+	r               Runner
+	lookup          func(id string) (*LocalService, error)
 
 	mu       sync.Mutex
 	procs    map[string]*superProc
@@ -50,7 +50,8 @@ type superProc struct {
 	version  time.Time
 	lease    string
 	pid      int
-	created  int64 // process create time (ms), guards against pid reuse
+	created  int64 // 创建时间（毫秒），用于识别进程号复用。
+	residual bool  // 组长已退出但尚未确认整组消失，禁止借历史进程号重新取得控制权。
 	started  time.Time
 	done     chan struct{}
 	adopted  bool
@@ -108,7 +109,14 @@ func processCreated(pid int) (int64, bool) {
 	return ct, true
 }
 
-// Adopt re-attaches to processes left running by a previous dashbord instance, then autostarts the rest.
+// processGroupGone 接收 pid（int，原组长进程号），返回系统是否确认整组退出，无错误。
+// 零信号只查询进程组。无效编号、权限不足和其他查询失败都不能证明现场已清空。
+func processGroupGone(pid int) bool {
+	return pid > 1 && syscall.Kill(-pid, 0) == syscall.ESRCH
+}
+
+// Adopt 接收 services（[]LocalService，本机登记），无返回值。核实进程身份后接管，启动错误写入日志。
+// 若只剩子进程，保留已退出的实例占位，避免自动启动第二组，也不向旧进程组补发停止信号。
 func (s *supervisor) Adopt(services []LocalService) {
 	for i := range services {
 		svc := &services[i]
@@ -117,14 +125,22 @@ func (s *supervisor) Adopt(services []LocalService) {
 		}
 		if b, err := os.ReadFile(s.pidPath(svc.ID)); err == nil {
 			var pf pidFile
-			if json.Unmarshal(b, &pf) == nil && pf.PID > 0 {
-				if ct, ok := processCreated(pf.PID); ok && ct == pf.Created {
+			if json.Unmarshal(b, &pf) == nil && pf.PID > 1 {
+				if ct, ok := processCreated(pf.PID); ok && ct > 0 && ct == pf.Created {
 					sp := &superProc{instance: uuid.NewString(), version: pf.Version, pid: pf.PID, created: pf.Created, started: time.UnixMilli(pf.Started), done: make(chan struct{}), adopted: true, backoff: time.Second}
 					s.mu.Lock()
 					s.procs[svc.ID] = sp
 					s.mu.Unlock()
 					go s.watchAdopted(svc.ID, sp)
 					log.Printf("[local] 已接管运行中的进程 %s (pid %d)", svc.Name, pf.PID)
+					continue
+				}
+				if !processGroupGone(pf.PID) {
+					sp := &superProc{pid: pf.PID, created: pf.Created, residual: true, done: make(chan struct{}), backoff: time.Second}
+					close(sp.done)
+					s.mu.Lock()
+					s.procs[svc.ID] = sp
+					s.mu.Unlock()
 					continue
 				}
 			}
@@ -189,12 +205,16 @@ func buildEnv(vars []EnvVar) []string {
 
 // Start 为 svc（*LocalService）启动受管进程。返回重复启动、配置、端口或进程启动错误。
 func (s *supervisor) Start(svc *LocalService) error {
-	return s.startProcess(context.Background(), svc, "", "")
+	return s.startProcess(context.Background(), svc, "", "", "")
 }
 
-// startProcess 接收 ctx（启动时限）、svc（只读服务快照）、instance（指定实例身份）、lease（工作流临时停止权），返回启动错误。
+// startProcess 接收 ctx（context.Context，启动时限）、svc（*LocalService，只读快照）、
+// instance、lease 和 target（string，实例身份、停止权和批准的目录命令摘要），返回启动错误。
 // 启动登记与普通服务共用互斥。已经在运行或处于自动重启间隔的服务不可被工作流接管。
-func (s *supervisor) startProcess(ctx context.Context, svc *LocalService, instance, lease string) error {
+func (s *supervisor) startProcess(ctx context.Context, svc *LocalService, instance, lease, target string) error {
+	if lease != "" && (target == "" || !s.canRunWorkflow(ctx)) {
+		return errServiceChanged
+	}
 	if instance == "" {
 		instance = uuid.NewString()
 	}
@@ -210,6 +230,11 @@ func (s *supervisor) startProcess(ctx context.Context, svc *LocalService, instan
 	if sp := s.procs[svc.ID]; sp != nil && sp.pid != 0 {
 		select {
 		case <-sp.done:
+			// 从预检到取得启动槽之间也可能有别的实例启动并退出。再查一次旧组，只读探测不发送终止信号。
+			if (lease != "" || sp.residual) && !processGroupGone(sp.pid) {
+				s.mu.Unlock()
+				return errServiceChanged
+			}
 		default:
 			s.mu.Unlock()
 			return errors.New("进程已在运行中")
@@ -262,7 +287,9 @@ func (s *supervisor) startProcess(ctx context.Context, svc *LocalService, instan
 	// 启动前再次核对归属和版本。读取失败时不得回退到旧命令，也不能在取消后新建进程。
 	if lease != "" {
 		current, err := s.lookup(svc.ID)
-		if err != nil || current.ProjectID != svc.ProjectID || !current.UpdatedAt.Equal(svc.UpdatedAt) || ctx.Err() != nil {
+		// 目录链接可能在端口检查时改向，单看数据库更新时间无法证明仍是用户批准的目录。
+		if err != nil || current == nil || current.ProjectID != svc.ProjectID || !current.UpdatedAt.Equal(svc.UpdatedAt) ||
+			workflowTarget(current) != target || !s.canRunWorkflow(ctx) {
 			lf.Close()
 			return errServiceChanged
 		}
@@ -319,7 +346,14 @@ func (s *supervisor) onExit(id string, sp *superProc, code *int, err error) {
 	default:
 	}
 	close(sp.done)
-	_ = os.Remove(s.pidPath(id))
+	// 旧实例晚到的退出通知不得删除新实例的接管文件。组长退出后若仍有成员，保留原记录供重启时核对。
+	if s.procs[id] != sp {
+		return
+	}
+	sp.residual = !processGroupGone(sp.pid)
+	if !sp.residual {
+		_ = os.Remove(s.pidPath(id))
+	}
 	sp.lastExit = code
 	if err != nil {
 		sp.lastErr = err.Error()
@@ -332,7 +366,7 @@ func (s *supervisor) onExit(id string, sp *superProc, code *int, err error) {
 		fmt.Fprintf(lf, "===== [dashbord] %s 进程退出，退出码 %s =====\n", time.Now().Format(time.RFC3339), c)
 		lf.Close()
 	}
-	if sp.stopping || s.procs[id] != sp {
+	if sp.stopping {
 		return
 	}
 	svc, lerr := s.lookup(id)
@@ -344,7 +378,7 @@ func (s *supervisor) onExit(id string, sp *superProc, code *int, err error) {
 		failure = svc
 	}
 	// 临时服务退出后不启动新实例，否则原回执无法管理自动拉起的替代进程。显式保留并交还服务后恢复原策略。
-	if sp.lease != "" {
+	if sp.lease != "" || sp.residual {
 		return
 	}
 	policy := svc.Spec.Restart
@@ -420,6 +454,7 @@ func signalGroup(pid int, sig syscall.Signal) error {
 	return syscall.Kill(pid, sig)
 }
 
+// Status 接收 id（string，服务编号），返回 *Status 快照，无错误。无法证明旧进程组退出时提示人工核对。
 func (s *supervisor) Status(id string) *Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -438,6 +473,9 @@ func (s *supervisor) Status(id string) *Status {
 			st.SubState = fmt.Sprintf("已自动重启 %d 次", sp.restarts)
 		}
 		return st
+	}
+	if sp.residual && !processGroupGone(sp.pid) {
+		return &Status{State: StateFailed, Error: "无法确认原进程组已退出，请核对本机服务后再启动"}
 	}
 	if !sp.restartAt.IsZero() && sp.timer != nil {
 		return &Status{State: StateStarting, SubState: fmt.Sprintf("%s 后自动重启（第 %d 次）", time.Until(sp.restartAt).Round(time.Second), sp.restarts), ExitCode: sp.lastExit, Error: sp.lastErr}

@@ -227,6 +227,7 @@ func (m *Module) releasePlan(ctx context.Context, dir string, ghRepo, defBranch 
 // 无返回值。读取历史失败时不能把未完成的发布显示为空，目标不唯一时仅允许本地建标签。
 func (m *Module) handleReleasePlan(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	window := m.platformWindow(r)
 	p, dir, ok := m.project(w, r)
 	if !ok {
 		return
@@ -256,11 +257,15 @@ func (m *Module) handleReleasePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	plan.ProjectID = p.ID
 	plan.Remote = info.RemoteName
-	plan.Source, plan.Target, plan.Destination, plan.PushError = dest.source, dest.target, info.Remote, dest.problem
+	plan.Source, plan.Target, plan.Destination, plan.PushError = window.releaseSource(p.ID, dest.source), dest.target, info.Remote, dest.problem
 	plan.CanRelease = rr.Capabilities().Releases && matchesReviewRemote(rr, info.Remote) && dest.problem == ""
 	plan.History, err = m.st.releasePlans(p.ID)
 	if err != nil {
 		storeErr(w, err)
+		return
+	}
+	if !m.collabConnectionCurrent(r.Context(), p, rr) || !window.current(m, r) {
+		writeErr(w, http.StatusConflict, errPlatformDispatchDenied)
 		return
 	}
 	writeJSON(w, http.StatusOK, plan)

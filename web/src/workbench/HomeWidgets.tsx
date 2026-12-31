@@ -23,6 +23,7 @@ import { OccurrenceRow, ProjectChip } from '@workbench-modules/schedule/views'
 import { notesApi, noteTitle, type Note } from '@workbench-modules/notes/api'
 import { QuickNote } from '@workbench-modules/notes/QuickNote'
 import { articleTitle, rssApi, type Article } from '@workbench-modules/rss/api'
+import { invalidateWidgetCache, isWidgetCacheFresh, readWidgetCache, writeWidgetCache } from './widgetCache'
 
 // Dialogs only open on click: keep them out of the entry bundle.
 const TaskDialog = lazy(() => import('@workbench-modules/projects/PlanDialogs').then((m) => ({ default: m.TaskDialog })))
@@ -41,41 +42,82 @@ type HomeTodoEntry =
   | { kind: 'todo'; id: string; overdue: boolean; dueMs: number; priority: number; sortOrder: number; todo: ScheduleTodo }
   | { kind: 'task'; id: string; overdue: boolean; dueMs: number; priority: number; sortOrder: number; task: AggregatedProjectTask }
 
+type AgendaCache = {
+  items: Occurrence[] | null
+  todos: ScheduleTodo[] | null
+  projectTasks: AggregatedProjectTask[]
+  todoLists: TodoList[]
+  counts: TodoCounts
+}
+const DEFAULT_TODO_COUNTS: TodoCounts = { inbox: 0, today: 0, overdue: 0, upcoming: 0, all: 0, done: 0 }
+
 /** Today and the next days + GTD personal todos & project tasks, with quick add and direct check-off. */
 export function AgendaWidget({ active }: { active: boolean }) {
   const { notify } = useShellChrome()
+  const initial = readWidgetCache<AgendaCache>('agenda')
   const [view, setView] = useState<'agenda' | 'todos'>('agenda')
-  const [items, setItems] = useState<Occurrence[] | null>(null)
-  const [todos, setTodos] = useState<ScheduleTodo[] | null>(null)
-  const [projectTasks, setProjectTasks] = useState<AggregatedProjectTask[]>([])
-  const [todoLists, setTodoLists] = useState<TodoList[]>([])
-  const [counts, setCounts] = useState<TodoCounts>({ inbox: 0, today: 0, overdue: 0, upcoming: 0, all: 0, done: 0 })
+  const [items, setItems] = useState<Occurrence[] | null>(() => initial?.items ?? null)
+  const [todos, setTodos] = useState<ScheduleTodo[] | null>(() => initial?.todos ?? null)
+  const [projectTasks, setProjectTasks] = useState<AggregatedProjectTask[]>(() => initial?.projectTasks ?? [])
+  const [todoLists, setTodoLists] = useState<TodoList[]>(() => initial?.todoLists ?? [])
+  const [counts, setCounts] = useState<TodoCounts>(() => initial?.counts ?? DEFAULT_TODO_COUNTS)
   const [dialog, setDialog] = useState<{ event?: ScheduleEvent; initial?: EventInput } | null>(null)
   const [todoDlg, setTodoDlg] = useState<{ todo?: ScheduleTodo; initial?: Partial<TodoInput>; asProjectTask?: boolean } | null>(null)
   const [editingTask, setEditingTask] = useState<AggregatedProjectTask | null>(null)
   const [promoteTodo, setPromoteTodo] = useState<ScheduleTodo | null>(null)
 
+  const patchAgendaCache = useCallback((patch: Partial<AgendaCache>) => {
+    const prev = readWidgetCache<AgendaCache>('agenda') ?? {
+      items: null,
+      todos: null,
+      projectTasks: [],
+      todoLists: [],
+      counts: DEFAULT_TODO_COUNTS,
+    }
+    writeWidgetCache<AgendaCache>('agenda', { ...prev, ...patch })
+  }, [])
+
   const load = useCallback(() => {
     scheduleApi.upcoming(7).then(
-      (list) => setItems(list.filter((o) => !o.done && (new Date(o.end) > new Date() || o.all_day))),
+      (list) => {
+        const next = list.filter((o) => !o.done && (new Date(o.end) > new Date() || o.all_day))
+        patchAgendaCache({ items: next })
+        setItems(next)
+      },
       () => setItems((p) => p ?? []),
     )
-    todoApi.list({ view: 'all' }).then(setTodos, () => setTodos((p) => p ?? []))
-    todoApi.projectTasks({ status: 'open' }).then(setProjectTasks, () => {})
+    todoApi.list({ view: 'all' }).then(
+      (next) => {
+        patchAgendaCache({ todos: next })
+        setTodos(next)
+      },
+      () => setTodos((p) => p ?? []),
+    )
+    todoApi.projectTasks({ status: 'open' }).then(
+      (next) => {
+        patchAgendaCache({ projectTasks: next })
+        setProjectTasks(next)
+      },
+      () => {},
+    )
     todoApi.lists().then(
       (r) => {
+        patchAgendaCache({ todoLists: r.lists, counts: r.counts })
         setTodoLists(r.lists)
         setCounts(r.counts)
       },
       () => {},
     )
-  }, [])
+  }, [patchAgendaCache])
   useEffect(() => {
     if (!active) return
     return startPolling(load, 60000) // drop finished events as time passes
   }, [active, load])
   useLiveEvent((m) => {
-    if (m.type === 'schedule.changed' || m.type === 'projects.changed' || m.type === 'reset') load()
+    if (m.type === 'schedule.changed' || m.type === 'projects.changed' || m.type === 'reset') {
+      invalidateWidgetCache('agenda')
+      if (active) load()
+    }
   })
 
   const today = new Date().toDateString()
@@ -351,15 +393,25 @@ export function AgendaWidget({ active }: { active: boolean }) {
 
 /** Quick capture plus pinned and recently edited notes. */
 export function NotesWidget({ active }: { active: boolean }) {
-  const [notes, setNotes] = useState<Note[] | null>(null)
-  const load = useCallback(() => {
-    notesApi.list().then(setNotes, () => setNotes((p) => p ?? []))
+  const [notes, setNotes] = useState<Note[] | null>(() => readWidgetCache<Note[]>('notes') ?? null)
+  const load = useCallback((force = false) => {
+    if (!force && isWidgetCacheFresh('notes', 3_000)) return
+    notesApi.list().then(
+      (next) => {
+        writeWidgetCache('notes', next)
+        setNotes(next)
+      },
+      () => setNotes((p) => p ?? []),
+    )
   }, [])
   useEffect(() => {
-    if (active) load()
+    if (active) load(false)
   }, [active, load])
   useLiveEvent((m) => {
-    if (m.type === 'notes.changed' || m.type === 'reset') load()
+    if (m.type === 'notes.changed' || m.type === 'reset') {
+      invalidateWidgetCache('notes')
+      if (active) load(true)
+    }
   })
   const pinned = (notes || []).filter((n) => n.pinned)
   const recent = (notes || []).filter((n) => !n.pinned).slice(0, Math.max(0, 6 - pinned.length))
@@ -374,7 +426,7 @@ export function NotesWidget({ active }: { active: boolean }) {
       meta={notes && <span className="font-mono text-[12px] font-normal text-muted">{notes.length}</span>}
     >
       <div className="border-b border-hairline-soft px-4 py-3">
-        <QuickNote onCreated={load} compact />
+        <QuickNote onCreated={() => load(true)} compact />
       </div>
       <div className="max-h-[300px] flex-1 overflow-y-auto p-1">
         {notes === null ? (
@@ -404,24 +456,46 @@ export function NotesWidget({ active }: { active: boolean }) {
   )
 }
 
+type RssCache = { items: Article[] | null; unread: number }
+
 /** Latest unread articles. */
 export function RSSWidget({ active }: { active: boolean }) {
-  const [items, setItems] = useState<Article[] | null>(null)
-  const [unread, setUnread] = useState(0)
-  const load = useCallback(() => {
+  const initial = readWidgetCache<RssCache>('rss')
+  const [items, setItems] = useState<Article[] | null>(() => initial?.items ?? null)
+  const [unread, setUnread] = useState(() => initial?.unread ?? 0)
+  const load = useCallback((force = false) => {
+    if (!force && isWidgetCacheFresh('rss', 3_000)) return
     rssApi
       .articles({ selection: { kind: 'unread' }, unreadOnly: true, q: '' }, undefined, 8)
-      .then((r) => setItems(r.articles), () => setItems((p) => p ?? []))
-    rssApi.feeds().then((f) => setUnread(f.reduce((s, x) => s + x.unread, 0)), () => {})
+      .then(
+        (r) => {
+          const prev = readWidgetCache<RssCache>('rss') ?? { items: null, unread: 0 }
+          writeWidgetCache<RssCache>('rss', { ...prev, items: r.articles })
+          setItems(r.articles)
+        },
+        () => setItems((p) => p ?? []),
+      )
+    rssApi.feeds().then(
+      (f) => {
+        const nextUnread = f.reduce((s, x) => s + x.unread, 0)
+        const prev = readWidgetCache<RssCache>('rss') ?? { items: null, unread: 0 }
+        writeWidgetCache<RssCache>('rss', { ...prev, unread: nextUnread })
+        setUnread(nextUnread)
+      },
+      () => {},
+    )
   }, [])
   useEffect(() => {
-    if (active) load()
+    if (active) load(false)
   }, [active, load])
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
   useLiveEvent((m) => {
     if (m.type !== 'rss.changed' && m.type !== 'reset') return
+    invalidateWidgetCache('rss')
+    if (!active) return
     if (timer.current) clearTimeout(timer.current)
-    timer.current = setTimeout(load, 800)
+    timer.current = setTimeout(() => load(true), 800)
   })
 
   return (
@@ -589,7 +663,7 @@ export function CompactTabs<T extends string>({
 /** GitHub Trending repositories with daily / weekly / monthly switcher. */
 export function GitHubTrendingWidget({ active }: { active: boolean }) {
   const [since, setSince] = useState<TrendingSince>(readSavedSince)
-  const [cache, setCache] = useState<Partial<Record<TrendingSince, TrendingResponse>>>({})
+  const [cache, setCache] = useState<Partial<Record<TrendingSince, TrendingResponse>>>(() => readWidgetCache<Partial<Record<TrendingSince, TrendingResponse>>>('github-trending') ?? {})
   const [errors, setErrors] = useState<Partial<Record<TrendingSince, string>>>({})
   const [loading, setLoading] = useState(false)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -606,7 +680,11 @@ export function GitHubTrendingWidget({ active }: { active: boolean }) {
       const qs = new URLSearchParams({ since: target })
       if (fresh) qs.set('fresh', '1')
       const res = await api<TrendingResponse>(`/api/workspace/github-trending?${qs.toString()}`)
-      setCache((prev) => ({ ...prev, [target]: res }))
+      setCache((prev) => {
+        const next = { ...prev, [target]: res }
+        writeWidgetCache('github-trending', next)
+        return next
+      })
       setErrors((prev) => ({ ...prev, [target]: undefined }))
     } catch (e: any) {
       setErrors((prev) => ({ ...prev, [target]: e?.message || '请求失败' }))
