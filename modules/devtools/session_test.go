@@ -1,8 +1,10 @@
+// 通过本机测试服务器验证调试面板的流式响应、WebSocket 会话和请求转换。
 package devtools
 
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,7 +18,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
-
 )
 
 func newPanel(t *testing.T) (*Module, *httptest.Server) {
@@ -131,9 +132,13 @@ func dialSession(t *testing.T, panel *httptest.Server, req DevtoolsRequest, env 
 	}
 }
 
+// TestWSSession 使用 t（*testing.T）验证握手、双向帧顺序、关闭与访问限制，无返回值。
+// 读写失败、回显先于发送记录、载荷不符或连接未及时关闭时终止测试。
 func TestWSSession(t *testing.T) {
 	up := websocket.Upgrader{Subprotocols: []string{"chat.v2"}}
 	gone := make(chan int, 4)
+	// 回显服务接收 w（http.ResponseWriter）和 r（*http.Request），无返回值。
+	// 握手失败直接返回，连接结束时将关闭码交给主测试协程检查。
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok" {
 			http.Error(w, "need token", http.StatusUnauthorized)
@@ -162,7 +167,7 @@ func TestWSSession(t *testing.T) {
 	env, _ := m.Store.SaveDevtoolsEnv(DevtoolsEnv{Name: "e"})
 	_, _ = m.Store.SaveDevtoolsVar(DevtoolsVar{Scope: "env", ScopeID: env.ID, Key: "name", Value: "Bob", Enabled: true})
 	req, err := m.Store.SaveDevtoolsRequest(DevtoolsRequest{
-		Kind: "ws", Name: "Echo", URL: target.URL, // http:// is accepted and mapped to ws://
+		Kind: "ws", Name: "Echo", URL: target.URL, // 验证面板可将 HTTP 地址转换为 WebSocket 地址。
 		Params:  []DevtoolsKV{{Key: "q", Value: "{{name}}", Enabled: true}},
 		Headers: []DevtoolsKV{{Key: "Upgrade", Value: "nope", Enabled: true}},
 		Auth:    DevtoolsAuth{Type: "bearer", Secret: "tok"},
@@ -171,27 +176,63 @@ func TestWSSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Auth.Secret, req.Auth.HasSecret = "", true // as the browser sends it
+	req.Auth.Secret, req.Auth.HasSecret = "", true // 模拟浏览器只提交已保存凭据的标记。
 
 	c, next := dialSession(t, panel, *req, env.ID)
 	if ev := next(); ev.Type != "open" || ev.Subprotocol != "chat.v2" {
 		t.Fatalf("open: %+v", ev)
 	}
-	send := func(format, data string) { _ = c.WriteJSON(wsCommand{Type: "send", Format: format, Data: data}) }
+	// send 发送 format（string，编码格式）和 data（string，消息文本），无返回值，写入失败立即中止。
+	send := func(format, data string) {
+		t.Helper()
+		if err := c.WriteJSON(wsCommand{Type: "send", Format: format, Data: data}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	send("json", `{"hi":"{{name}}"}`)
-	if o, i := next(), next(); o.Dir != "out" || o.Data != `{"hi":"Bob"}` || i.Data != `q=Bob:{"hi":"Bob"}` || i.Binary {
+	if o, i := next(), next(); o.Type != "message" || o.Dir != "out" || o.Binary || o.Data != `{"hi":"Bob"}` ||
+		i.Type != "message" || i.Dir != "in" || i.Binary || i.Data != `q=Bob:{"hi":"Bob"}` {
 		t.Fatalf("text: %+v %+v", o, i)
 	}
-	send("hex", "00 ff")
-	if o, i := next(), next(); !o.Binary || o.Size != 2 || !i.Binary || i.Size != 8 {
-		t.Fatalf("binary: %+v %+v", o, i)
+	// 连续发送不同的帧，让目标回显与后续命令并发到达。只要求每次回显晚于对应的发送，
+	// 不强制两者相邻，也不能依靠同一毫秒内的时间戳判断顺序。
+	const frames = 16
+	for n := 0; n < frames; n++ {
+		send("hex", fmt.Sprintf("%02x ff", n))
+	}
+	sent, received := 0, 0
+	for range 2 * frames {
+		ev := next()
+		if ev.Type != "message" || !ev.Binary {
+			t.Fatalf("binary: %+v", ev)
+		}
+		var want []byte
+		switch ev.Dir {
+		case "out":
+			want = []byte{byte(sent), 0xff}
+			sent++
+		case "in":
+			if received >= sent {
+				t.Fatalf("第 %d 帧的回显先于发送记录：%+v", received, ev)
+			}
+			want = append([]byte("q=Bob:"), byte(received), 0xff)
+			received++
+		default:
+			t.Fatalf("未知帧方向：%+v", ev)
+		}
+		if ev.Size != len(want) || ev.Data != base64.StdEncoding.EncodeToString(want) {
+			t.Fatalf("binary: %+v, want %x", ev, want)
+		}
+	}
+	if sent != frames || received != frames {
+		t.Fatalf("发送 %d 帧，收到 %d 帧，预期各 %d 帧", sent, received, frames)
 	}
 	send("json", `{bad`)
 	if ev := next(); ev.Type != "error" {
 		t.Fatalf("bad JSON: %+v", ev)
 	}
 	_ = c.WriteJSON(wsCommand{Type: "ping"})
-	if a, b := next(), next(); a.Type == b.Type || (a.Type != "ping" && a.Type != "pong") {
+	if a, b := next(), next(); a.Type != "ping" || a.Dir != "out" || b.Type != "pong" || b.Dir != "in" {
 		t.Fatalf("ping: %+v %+v", a, b)
 	}
 	_ = c.WriteJSON(wsCommand{Type: "close", Code: 1006})
@@ -202,11 +243,16 @@ func TestWSSession(t *testing.T) {
 	if ev := next(); ev.Type != "closed" || ev.Code != 4001 {
 		t.Fatalf("closed: %+v", ev)
 	}
-	if code := <-gone; code != 4001 {
-		t.Fatalf("target saw close code %d", code)
+	select {
+	case code := <-gone:
+		if code != 4001 {
+			t.Fatalf("target saw close code %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待目标确认关闭超时")
 	}
 
-	// The browser going away closes the target connection.
+	// 浏览器主动离开时，面板必须同步释放目标连接。
 	c, next = dialSession(t, panel, *req, env.ID)
 	next()
 	_ = c.Close()
@@ -216,7 +262,7 @@ func TestWSSession(t *testing.T) {
 		t.Fatal("target connection leaked")
 	}
 
-	// A refused handshake shows why.
+	// 拒绝握手时需要保留响应原因和缺失的变量名。
 	bad := *req
 	bad.ID, bad.Auth = "", DevtoolsAuth{Type: "none"}
 	_, next = dialSession(t, panel, bad, "")

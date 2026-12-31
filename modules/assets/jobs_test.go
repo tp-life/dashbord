@@ -1,3 +1,4 @@
+// 资产后台任务测试通过本机路由和事件总线验证任务状态、并发限制和通知。
 package assets
 
 import (
@@ -49,6 +50,8 @@ func waitForJobDone(t *testing.T, r chi.Router, jobID string) AssetJob {
 	return AssetJob{}
 }
 
+// TestJobsScanEmitsTaskEventsAndPreventsConcurrentSameSource 使用 t（*testing.T）验证扫描互斥与事件顺序。
+// 无返回值，同源扫描未被拒绝、任务失败或结束事件缺失时终止测试。
 func TestJobsScanEmitsTaskEventsAndPreventsConcurrentSameSource(t *testing.T) {
 	wb, st := openTestAssetsStore(t)
 	mod := New(wb, t.TempDir())
@@ -57,11 +60,20 @@ func TestJobsScanEmitsTaskEventsAndPreventsConcurrentSameSource(t *testing.T) {
 
 	var taskTypes []string
 	var evMu sync.Mutex
+	finishedEvent := make(chan events.Event, 1)
+	// 接收 ev（events.Event）并按顺序记录任务类型，无返回值。先记录再通知，
+	// 缓冲允许任务早于请求返回完成，重复通知也不能阻塞发布协程。
 	bus.Tap(func(ev events.Event) {
 		if ev.Type == events.TypeTaskStarted || ev.Type == events.TypeTaskProgress || ev.Type == events.TypeTaskFinished {
 			evMu.Lock()
 			taskTypes = append(taskTypes, ev.Type)
 			evMu.Unlock()
+			if ev.Type == events.TypeTaskFinished {
+				select {
+				case finishedEvent <- ev:
+				default:
+				}
+			}
 		}
 	})
 
@@ -72,7 +84,7 @@ func TestJobsScanEmitsTaskEventsAndPreventsConcurrentSameSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reserve scan lock manually to verify concurrent scan rejection returns 409.
+	// 先持有扫描锁，确保同一来源的第二次请求会被拒绝。
 	rel, ok := mod.acquireSourceScan(src.ID)
 	if !ok {
 		t.Fatal("expected initial scan lock")
@@ -86,7 +98,7 @@ func TestJobsScanEmitsTaskEventsAndPreventsConcurrentSameSource(t *testing.T) {
 	}
 	rel()
 
-	// Now start real background scan job.
+	// 释放锁后启动真实扫描，单独验证接口状态与任务事件。
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/assets/jobs/scan", strings.NewReader(`{"source_id":"`+src.ID+`"}`)))
 	if rec.Code != http.StatusAccepted {
@@ -98,7 +110,15 @@ func TestJobsScanEmitsTaskEventsAndPreventsConcurrentSameSource(t *testing.T) {
 	if finished.Status != "success" {
 		t.Fatalf("scan job status = %q err=%q", finished.Status, finished.Error)
 	}
-	time.Sleep(30 * time.Millisecond)
+	// 扫描状态在发布事件前就已可见。等待本次任务的结束通知，超时才判定事件缺失。
+	select {
+	case ev := <-finishedEvent:
+		if task, ok := ev.Payload.(events.Task); !ok || task.ID != "assets-job-"+started.ID {
+			t.Fatalf("扫描结束事件与任务不匹配：%s", started.ID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("未收到扫描任务 %s 的结束事件", started.ID)
+	}
 	evMu.Lock()
 	gotTypes := append([]string(nil), taskTypes...)
 	evMu.Unlock()

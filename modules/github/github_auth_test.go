@@ -1,3 +1,4 @@
+// GitHub 模块的认证和异步刷新测试使用本地替身，避免依赖开发机的登录状态。
 package github
 
 import (
@@ -226,6 +227,8 @@ func TestSyncStarsDetachedFromRequestCancelAndNoStickyCancelError(t *testing.T) 
 	}
 }
 
+// TestHandleInboxNonBlockingAndNoEventLoopOnMissingAuth 使用 t（*testing.T）验证缺少凭据时的收件箱刷新。
+// 无返回值，请求阻塞、首次通知超时、重复刷新或重复查询凭据时终止测试。
 func TestHandleInboxNonBlockingAndNoEventLoopOnMissingAuth(t *testing.T) {
 	_, st := openTestGitHubStore(t)
 	m := NewWithStore(st)
@@ -234,6 +237,7 @@ func TestHandleInboxNonBlockingAndNoEventLoopOnMissingAuth(t *testing.T) {
 
 	var ghCalls atomic.Int32
 	auth := NewAuth(st)
+	// 接收调用上下文（context.Context），计数后返回空令牌和 ErrNoAuth，模拟未登录的命令行。
 	auth.GHToken = func(context.Context) (string, error) {
 		ghCalls.Add(1)
 		return "", ErrNoAuth
@@ -241,16 +245,19 @@ func TestHandleInboxNonBlockingAndNoEventLoopOnMissingAuth(t *testing.T) {
 	m.GH = NewClient(auth)
 
 	var changedCount atomic.Int32
+	firstChange := make(chan struct{})
+	// 监听 ev（events.Event），无返回值或错误。只由首次通知关闭通道，
+	// 后续通知继续计数以检测事件循环，避免重复关闭通道。
 	bus.Tap(func(ev events.Event) {
-		if ev.Type == TypeGitHubChanged {
-			changedCount.Add(1)
+		if ev.Type == TypeGitHubChanged && changedCount.Add(1) == 1 {
+			close(firstChange)
 		}
 	})
 
 	r := chi.NewRouter()
 	m.Mount(r)
 
-	// Cold GET /github/inbox must return immediately and trigger a single background check.
+	// 首次请求须立即返回，并在后台检查一次认证状态。
 	start := time.Now()
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/github/inbox", nil))
@@ -261,23 +268,17 @@ func TestHandleInboxNonBlockingAndNoEventLoopOnMissingAuth(t *testing.T) {
 		t.Fatalf("GET /github/inbox blocked: %v", time.Since(start))
 	}
 
-	// Wait briefly for the single background refresh to settle.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		m.inboxRefreshMu.Lock()
-		done := !m.inboxRefreshing && !m.inboxLastAttemptAt.IsZero()
-		m.inboxRefreshMu.Unlock()
-		if done {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// 后台先清除刷新标记再发通知。直接等待通知，避免在两步之间误判事件丢失。
+	select {
+	case <-firstChange:
+	case <-time.After(2 * time.Second):
+		t.Fatal("首次认证失败后未收到 github.changed")
 	}
-	if got := changedCount.Load(); got != 1 {
-		t.Fatalf("expected at most 1 github.changed event on initial error transition, got %d", got)
-	}
+	m.inboxRefreshMu.Lock()
+	firstAttempt := m.inboxLastAttemptAt
+	m.inboxRefreshMu.Unlock()
 
-	// Subsequent GET /github/inbox calls (e.g. triggered by the widget reacting to github.changed)
-	// must NOT trigger another refresh or emit another github.changed event.
+	// 模拟组件收到通知后连续读取缓存，退避期内不应再次触发刷新。
 	for i := 0; i < 5; i++ {
 		rec2 := httptest.NewRecorder()
 		r.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/github/inbox", nil))
@@ -292,7 +293,14 @@ func TestHandleInboxNonBlockingAndNoEventLoopOnMissingAuth(t *testing.T) {
 			t.Fatalf("repeat %d: expected cached error message, got empty", i)
 		}
 	}
-	time.Sleep(50 * time.Millisecond)
+	// 请求返回前会同步设置刷新标记，刷新结束前又会更新尝试时间。
+	// 在同一把锁下检查两者，同时覆盖仍在执行和已完成的重复刷新。
+	m.inboxRefreshMu.Lock()
+	retried := m.inboxRefreshing || !m.inboxLastAttemptAt.Equal(firstAttempt)
+	m.inboxRefreshMu.Unlock()
+	if firstAttempt.IsZero() || retried {
+		t.Fatal("首次刷新未记录或缓存读取触发了重复刷新")
+	}
 	if got := changedCount.Load(); got != 1 {
 		t.Fatalf("event storm detected: github.changed count grew to %d", got)
 	}

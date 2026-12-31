@@ -1,3 +1,4 @@
+// WebSocket 调试会话只转发当前连接的运行态事件，不写入同步或备份。
 package devtools
 
 import (
@@ -10,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -28,13 +28,13 @@ const (
 // wsCommand is what the browser sends over the session socket. The first one must be "connect";
 // the request travels in it rather than in the URL so that secrets stay out of logs.
 type wsCommand struct {
-	Type    string                `json:"type"` // connect | send | ping | close
+	Type    string          `json:"type"` // connect | send | ping | close
 	Request DevtoolsRequest `json:"request"`
-	EnvID   string                `json:"env_id"`
-	Format  string                `json:"format"` // text | json | hex | base64
-	Data    string                `json:"data"`
-	Code    int                   `json:"code"`
-	Reason  string                `json:"reason"`
+	EnvID   string          `json:"env_id"`
+	Format  string          `json:"format"` // text | json | hex | base64
+	Data    string          `json:"data"`
+	Code    int             `json:"code"`
+	Reason  string          `json:"reason"`
 }
 
 // wsEvent is what the browser receives. Type: open | message | ping | pong | closed | error.
@@ -63,22 +63,8 @@ var wsUpgrader = websocket.Upgrader{
 	CheckOrigin: httpx.CheckSameOrigin,
 }
 
-type wsWriter struct {
-	conn *websocket.Conn
-	mu   sync.Mutex
-}
-
-func newWSWriter(c *websocket.Conn) *wsWriter { return &wsWriter{conn: c} }
-
-func (w *wsWriter) SendJSON(v any) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	_ = w.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	return w.conn.WriteJSON(v)
-}
-
-// handleWSSession relays one WebSocket connection. The panel connects to the target instead of the
-// browser, which can set neither headers nor a proxy and cannot skip certificate checks.
+// handleWSSession 在浏览器和目标之间中继一个调试会话。w（http.ResponseWriter）用于升级连接，
+// r（*http.Request）携带握手请求。无返回值，握手或命令错误通过事件报告，断开时释放两端连接。
 func (m *Module) handleWSSession(w http.ResponseWriter, r *http.Request) {
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -86,10 +72,12 @@ func (m *Module) handleWSSession(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	conn.SetReadLimit(2 * wsMaxMessage)
-	out := newWSWriter(conn)
+	// emit 将 ev（wsEvent）写入面板，返回写入错误。只有会话主协程能调用它，
+	// 这样发送成功和记录出站事件之间不会插入目标的快速回显。限时写入避免慢客户端永久占用会话。
 	emit := func(ev wsEvent) error {
 		ev.At = time.Now().UnixMilli()
-		return out.SendJSON(ev)
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return conn.WriteJSON(ev)
 	}
 
 	var first wsCommand
@@ -100,10 +88,11 @@ func (m *Module) handleWSSession(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 
-	// The browser leaving (or a failed read) ends the session, also while still connecting.
+	// 连接目标期间也要感知面板断开，以便取消正在进行的握手。
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmds := make(chan wsCommand)
+	// 命令读取协程无参数、无返回值。读取失败时取消会话，主协程退出时放弃尚未交付的命令。
 	go func() {
 		defer cancel()
 		for {
@@ -151,25 +140,39 @@ func (m *Module) handleWSSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Control frames are handled while reading; WriteControl may run next to other writes.
-	target.SetReadLimit(wsMaxMessage)
-	target.SetPingHandler(func(data string) error {
-		_ = emit(wsEvent{Type: "ping", Dir: "in", Data: data})
-		err := target.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(5*time.Second))
-		if errors.Is(err, websocket.ErrCloseSent) {
+	// 目标读取协程只提交事件，由主循环按顺序写入面板。无缓冲通道限制大帧积压，
+	// 主循环退出时通过 ctx 解除等待，避免关闭连接后读取协程仍阻塞在发送上。
+	incoming := make(chan wsEvent)
+	// forward 投递 ev（wsEvent），成功返回 nil，会话已结束时返回取消原因。
+	forward := func(ev wsEvent) error {
+		select {
+		case incoming <- ev:
 			return nil
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		return err
+	}
+	target.SetReadLimit(wsMaxMessage)
+	// 目标发来 ping 时用原始 data（string）限时应答，返回控制帧写入或事件投递错误。
+	// 已发送关闭帧时不再需要应答。先回复目标，避免面板背压拖延心跳。
+	target.SetPingHandler(func(data string) error {
+		err := target.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(5*time.Second))
+		if err != nil && !errors.Is(err, websocket.ErrCloseSent) {
+			return err
+		}
+		return forward(wsEvent{Type: "ping", Dir: "in", Data: data})
 	})
-	target.SetPongHandler(func(data string) error { return emit(wsEvent{Type: "pong", Dir: "in", Data: data}) })
+	// 将目标的 pong 载荷 data（string）交给主循环，会话结束时返回取消错误。
+	target.SetPongHandler(func(data string) error {
+		return forward(wsEvent{Type: "pong", Dir: "in", Data: data})
+	})
 
-	read := make(chan struct{})
+	// 目标读取协程无参数、无返回值。读失败时将关闭原因作为最后一个事件交给主循环。
 	go func() {
-		defer close(read)
 		for {
 			mt, data, err := target.ReadMessage()
 			if err != nil {
-				_ = emit(closeEvent(err))
+				_ = forward(closeEvent(err))
 				return
 			}
 			ev := wsEvent{Type: "message", Dir: "in", Size: len(data)}
@@ -178,7 +181,7 @@ func (m *Module) handleWSSession(w http.ResponseWriter, r *http.Request) {
 			} else {
 				ev.Data = string(data)
 			}
-			if emit(ev) != nil {
+			if forward(ev) != nil {
 				return
 			}
 		}
@@ -190,6 +193,7 @@ func (m *Module) handleWSSession(w http.ResponseWriter, r *http.Request) {
 		defer t.Stop()
 		tick = t.C
 	}
+	// ping 无参数、无返回值。自动和手动心跳共用五秒写入上限，仅在目标写入成功后记录发送。
 	ping := func() {
 		if err := target.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err == nil {
 			_ = emit(wsEvent{Type: "ping", Dir: "out"})
@@ -200,8 +204,11 @@ func (m *Module) handleWSSession(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			_ = target.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, ""), time.Now().Add(time.Second))
 			return
-		case <-read:
-			return
+		case ev := <-incoming:
+			// 关闭原因必须先送达面板，再退出会话并释放连接。
+			if emit(ev) != nil || ev.Type == "closed" {
+				return
+			}
 		case <-tick:
 			ping()
 		case c := <-cmds:
@@ -215,7 +222,7 @@ func (m *Module) handleWSSession(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				_ = target.WriteControl(websocket.CloseMessage, msg, time.Now().Add(wsCloseWait))
-				// The peer answers with its own close frame; do not wait for it forever.
+				// 等待对端返回关闭帧，超过握手时限由读取协程报告关闭原因。
 				_ = target.SetReadDeadline(time.Now().Add(wsCloseWait))
 			case "send":
 				ev, mt, data, err := encodeWSMessage(c, sc.vars)
@@ -227,7 +234,10 @@ func (m *Module) handleWSSession(w http.ResponseWriter, r *http.Request) {
 					_ = emit(wsEvent{Type: "error", Error: "发送失败：" + err.Error()})
 					continue
 				}
-				_ = emit(ev)
+				// 仅记录已写入目标的消息。返回主循环前先交付发送记录，回显才有机会出队。
+				if emit(ev) != nil {
+					return
+				}
 			}
 		}
 	}
