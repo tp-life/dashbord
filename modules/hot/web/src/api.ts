@@ -189,14 +189,14 @@ export function webUrl(url?: string): string | undefined {
 }
 
 export const hotApi = {
-  aggregate: (params?: { category?: string; rising?: boolean; matched?: boolean; unseen?: boolean }) => {
+  aggregate: (params?: { category?: string; rising?: boolean; matched?: boolean; unseen?: boolean }, signal?: AbortSignal) => {
     const q = new URLSearchParams()
     if (params?.category && params.category !== 'all') q.set('category', params.category)
     if (params?.rising) q.set('rising', '1')
     if (params?.matched) q.set('matched', '1')
     if (params?.unseen) q.set('unseen', '1')
     const qs = q.toString()
-    return api<HotAggregate>(`/api/hot/aggregate${qs ? '?' + qs : ''}`)
+    return api<HotAggregate>(`/api/hot/aggregate${qs ? '?' + qs : ''}`, { signal })
   },
   bySource: () => api<{ cards: { source: HotSourceView; items: HotListItem[] }[] }>('/api/hot/by-source'),
   cluster: (id: string) => api<{ cluster: HotCluster; why?: HotAIEntry; comments?: HotAIEntry }>(`/api/hot/cluster/${encodeURIComponent(id)}`),

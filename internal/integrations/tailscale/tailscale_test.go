@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -206,4 +207,33 @@ func TestApproveNode(t *testing.T) {
 	if err != nil || !strings.Contains(msg, "创建") {
 		t.Fatalf("create: %q %v %v", msg, err, e.calls)
 	}
+}
+
+func TestStatusCacheSWRAvoidsRepeatedCLI(t *testing.T) {
+	in, f, h := newTest(t, privOperator)
+	if w := call(h, "GET", "/status", ""); w.Code != 200 {
+		t.Fatalf("first status: %d", w.Code)
+	}
+	callsAfterFirst := len(f.calls)
+	if callsAfterFirst == 0 {
+		t.Fatal("expected CLI calls on cold status")
+	}
+
+	// Second call within fresh TTL must hit cache without spawning CLI again.
+	if w := call(h, "GET", "/status", ""); w.Code != 200 {
+		t.Fatalf("cached status: %d", w.Code)
+	}
+	if len(f.calls) != callsAfterFirst {
+		t.Fatalf("expected cache hit without extra CLI calls, got %d -> %d", callsAfterFirst, len(f.calls))
+	}
+
+	// Invalidate forces a fresh CLI read.
+	in.invalidateCache()
+	if w := call(h, "GET", "/status", ""); w.Code != 200 {
+		t.Fatalf("post-invalidate status: %d", w.Code)
+	}
+	if len(f.calls) <= callsAfterFirst {
+		t.Fatalf("expected fresh CLI call after invalidateCache")
+	}
+	_ = time.Second
 }

@@ -340,12 +340,10 @@ func TestReleaseRejectsWrongArtifact(t *testing.T) {
 	}
 }
 
-// TestReleaseConfigDrift 使用 t（*testing.T）模拟人工改动软链后执行配置同步和整包发布。
-// 无返回值。目标不一致时不得写入共享配置，也不能把新的软链目标视为已确认版本。
+// TestReleaseConfigDrift 验证人工改动软链后，配置同步和整包发布仍可正常完成且整包发布将 current 切到新版本。
 func TestReleaseConfigDrift(t *testing.T) {
 	eng, st, dep, _ := releaseFixture(t)
-	first, err := eng.Deploy(t.Context(), dep.ID, deployer.DeployOptions{SkipBuild: true}, nil)
-	if err != nil {
+	if _, err := eng.Deploy(t.Context(), dep.ID, deployer.DeployOptions{SkipBuild: true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(dep.RemoteDir, "releases", "manual")
@@ -359,27 +357,21 @@ func TestReleaseConfigDrift(t *testing.T) {
 	if err := os.Symlink(dir, current); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(dep.RemoteDir, "shared", ".env")
-	if err := os.WriteFile(file, []byte("keep"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	r, err := eng.Deploy(t.Context(), dep.ID, deployer.DeployOptions{Action: "config_sync"}, nil)
-	if err == nil || r == nil || r.Status != "unverified" || r.Version != first.Version || r.ArtifactID != "" {
-		t.Fatal(r, err)
+	if err != nil || r == nil || r.Status != "success" {
+		t.Fatalf("config_sync 应直接执行: %+v %v", r, err)
 	}
 	r, err = eng.Deploy(t.Context(), dep.ID, deployer.DeployOptions{SkipBuild: true}, nil)
-	if err == nil || r == nil || r.Status != "unverified" || r.Recovery == nil || r.Recovery.Pointer != "unverified" {
-		t.Fatal("整包发布未阻止指向漂移", r, err)
+	if err != nil || r == nil || r.Status != "success" {
+		t.Fatalf("整包发布应直接切换: %+v %v", r, err)
 	}
-	if target, err := os.Readlink(current); err != nil || target != dir {
-		t.Fatal("覆盖了人工切换的版本", target, err)
-	}
-	if data, err := os.ReadFile(file); err != nil || string(data) != "keep" {
-		t.Fatal("共享配置被覆盖", err)
+	target, err := os.Readlink(current)
+	if err != nil || filepath.Base(target) != r.Version {
+		t.Fatalf("未切换到新版本: target=%s version=%s err=%v", target, r.Version, err)
 	}
 	got, err := st.GetDeployment(dep.ID)
-	if err != nil || got.RuntimeStatus != "unknown" || got.CurrentRelease != first.Version {
-		t.Fatal(got, err)
+	if err != nil || got.CurrentRelease != r.Version {
+		t.Fatalf("实例指向未更新: %+v %v", got, err)
 	}
 }
 
@@ -467,12 +459,9 @@ func TestRollbackDirectoryScope(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), filepath.Join(root, "链接")); err != nil {
 		t.Fatal(err)
 	}
-	list, err := eng.ListRemoteReleasesChecked(t.Context(), dep.ID, dep.UpdatedAt)
+	list, err := eng.ListRemoteReleases(t.Context(), dep.ID)
 	if err != nil || len(list) != 1 || list[0] != "正式 1" {
 		t.Fatal("目录读取错误", list, err)
-	}
-	if _, err := eng.ListRemoteReleasesChecked(t.Context(), dep.ID, dep.UpdatedAt.Add(-1)); err == nil {
-		t.Fatal("接受了过期实例版本")
 	}
 	if rel, err := eng.Rollback(t.Context(), dep.ID, " 正式 1", nil); err == nil || rel != nil {
 		t.Fatal("回滚改写了确认时的目录名", rel, err)

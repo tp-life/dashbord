@@ -11,7 +11,7 @@ interface LocalSettings {
 }
 
 const REPO_OPTIONS = [0, 1, 5, 10, 30, 60]
-const INSPECT_OPTIONS = [0, 3, 5, 10, 30]
+const INSPECT_OPTIONS = [0, 2, 3, 4, 5, 10, 30]
 
 /**
  * 设置中心 › 项目: this machine's background work for the 项目 module: repository status checks,
@@ -97,7 +97,7 @@ export function ProjectsSettingsPane() {
             >
               {INSPECT_OPTIONS.map((m) => (
                 <option key={m} value={m}>
-                  {m === 0 ? '关闭' : `每 ${m} 分钟`}
+                  {m === 0 ? '关闭' : m > 5 ? `每 ${m} 分钟（状态 5 分钟过期）` : `每 ${m} 分钟`}
                 </option>
               ))}
             </select>

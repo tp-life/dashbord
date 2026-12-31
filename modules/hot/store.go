@@ -689,8 +689,13 @@ func (s *Store) SetHotClusterIDs(byItem map[string]string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`UPDATE hot_items SET cluster_id=? WHERE id=? AND cluster_id!=?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 	for id, cid := range byItem {
-		if _, err := tx.Exec(`UPDATE hot_items SET cluster_id=? WHERE id=?`, cid, id); err != nil {
+		if _, err := stmt.Exec(cid, id, cid); err != nil {
 			return err
 		}
 	}

@@ -17,12 +17,30 @@ import (
 	"github.com/tp-life/workbench/objstore"
 )
 
+const storageAnalyticsCacheTTL = 30 * time.Second
+
 func (m *Module) handleAnalyticsStorage(w http.ResponseWriter, r *http.Request) {
+	m.analyticsMu.Lock()
+	gen := m.analyticsGen
+	if !m.analyticsAt.IsZero() && time.Since(m.analyticsAt) < storageAnalyticsCacheTTL {
+		stats := m.analyticsVal
+		m.analyticsMu.Unlock()
+		httpx.WriteJSON(w, http.StatusOK, stats)
+		return
+	}
+	m.analyticsMu.Unlock()
+
 	stats, err := m.st.GetAssetStorageAnalytics()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	m.analyticsMu.Lock()
+	if m.analyticsGen == gen {
+		m.analyticsVal = stats
+		m.analyticsAt = time.Now()
+	}
+	m.analyticsMu.Unlock()
 	httpx.WriteJSON(w, http.StatusOK, stats)
 }
 

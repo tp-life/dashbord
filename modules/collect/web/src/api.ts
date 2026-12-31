@@ -261,7 +261,7 @@ function qs(f: CollectFilter): string {
 const J = (body: unknown) => ({ body: JSON.stringify(body) })
 
 export const collectApi = {
-  list: (f: CollectFilter) => api<{ items: CollectItem[]; next: string }>(`/api/collect/items${qs(f)}`),
+  list: (f: CollectFilter, signal?: AbortSignal) => api<{ items: CollectItem[]; next: string }>(`/api/collect/items${qs(f)}`, { signal }),
   get: (id: string) => api<CollectItem>(`/api/collect/items/${encodeURIComponent(id)}`),
   create: (input: CollectInput & { snapshot?: boolean; fetch_meta?: boolean; allow_dup?: boolean; remove_later?: boolean }) =>
     /** snapshot_error: the item was saved but its page body was not. */
@@ -297,7 +297,8 @@ export const collectApi = {
   synthesizeNote: (url: string, parentId = '') =>
     api<{ note: { id: string; title: string }; count: number }>('/api/collect/synthesize-note', { method: 'POST', ...J({ url, parent_id: parentId }) }),
   counts: () => api<CollectCounts>('/api/collect/counts'),
-  review: (shuffle = false, exclude = '') => api<{ item: CollectItem | null }>(`/api/collect/review${shuffle ? `?shuffle=1&exclude=${encodeURIComponent(exclude)}` : ''}`),
+  review: (shuffle = false, exclude = '', signal?: AbortSignal) =>
+    api<{ item: CollectItem | null }>(`/api/collect/review${shuffle ? `?shuffle=1&exclude=${encodeURIComponent(exclude)}` : ''}`, { signal }),
   lookupURL: (url: string) => api<{ items: CollectItem[] }>(`/api/collect/lookup?url=${encodeURIComponent(url)}`),
   lookupSources: (sources: string[]) => api<{ found: Record<string, string> }>('/api/collect/lookup', { method: 'POST', ...J({ sources }) }),
   lookupRSS: (ids: string[]) => api<{ found: Record<string, string> }>('/api/collect/lookup/rss', { method: 'POST', ...J({ article_ids: ids }) }),
@@ -317,7 +318,8 @@ export const collectApi = {
       ...J({ url }),
       timeoutMs: 20_000,
     }),
-  settings: () => api<{ settings: CollectLocalSettings; sync_available: boolean; sync_unavailable_reason: string }>('/api/collect/settings'),
+  settings: (signal?: AbortSignal) =>
+    api<{ settings: CollectLocalSettings; sync_available: boolean; sync_unavailable_reason: string }>('/api/collect/settings', { signal }),
   saveSettings: (s: CollectLocalSettings) =>
     api<{ settings: CollectLocalSettings; sync_available: boolean; sync_unavailable_reason: string }>('/api/collect/settings', { method: 'PUT', ...J(s) }),
   filesStatus: () => api<{ local: number; local_bytes: number; remote: number; metadata_only: number }>('/api/collect/files/status'),

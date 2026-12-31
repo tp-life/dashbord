@@ -251,3 +251,116 @@ func TestDialContextThroughJumpHostChain(t *testing.T) {
 		t.Fatalf("expected TOFU mismatch error, got: %v", err)
 	}
 }
+
+func TestDialContextHonorsCancelDuringStalledHandshake(t *testing.T) {
+	origDial := dialRawTCP
+	t.Cleanup(func() { dialRawTCP = origDial })
+
+	// 模拟已建立 TCP 连接但远端不回任何 SSH 握手字节的场景。
+	dialRawTCP = func(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
+		clientEnd, serverEnd := bufferedPipe()
+		t.Cleanup(func() { _ = serverEnd.Close() })
+		return clientEnd, nil
+	}
+
+	host := &model.Host{
+		ID:       "stall-1",
+		Name:     "Stalled-Host",
+		Host:     "192.0.2.10",
+		Port:     22,
+		Username: "root",
+		AuthType: "password",
+		Password: "secret",
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	if _, err := DialContext(ctx, host, 15*time.Second); err == nil {
+		t.Fatal("expected stalled handshake to fail on context timeout")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("DialContext took too long to abort stalled handshake: %v", elapsed)
+	}
+}
+
+func TestRunContextAndRunSudoStreamUnblockOnCancel(t *testing.T) {
+	serverCfg := newTestSSHServerConfig(t, "root", "secret")
+	origDial := dialRawTCP
+	t.Cleanup(func() { dialRawTCP = origDial })
+
+	// 模拟 SSH 会话接受 exec 但远端命令永久阻塞（既不输出也不返回 exit-status）的场景。
+	blockExec := make(chan struct{})
+	t.Cleanup(func() { close(blockExec) })
+
+	dialRawTCP = func(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
+		clientEnd, serverEnd := bufferedPipe()
+		go func() {
+			defer serverEnd.Close()
+			_, chans, reqs, err := ssh.NewServerConn(serverEnd, serverCfg)
+			if err != nil {
+				return
+			}
+			go ssh.DiscardRequests(reqs)
+			for newCh := range chans {
+				if newCh.ChannelType() != "session" {
+					_ = newCh.Reject(ssh.UnknownChannelType, "unsupported")
+					continue
+				}
+				ch, chReqs, err := newCh.Accept()
+				if err != nil {
+					continue
+				}
+				go func() {
+					defer ch.Close()
+					for req := range chReqs {
+						if req.Type == "exec" {
+							_ = req.Reply(true, nil)
+							<-blockExec
+							return
+						}
+						_ = req.Reply(false, nil)
+					}
+				}()
+			}
+		}()
+		return clientEnd, nil
+	}
+
+	host := &model.Host{
+		ID:       "hang-cmd",
+		Name:     "Hang-Cmd",
+		Host:     "192.0.2.11",
+		Port:     22,
+		Username: "root",
+		AuthType: "password",
+		Password: "secret",
+	}
+
+	cl, err := DialContext(context.Background(), host, 5*time.Second)
+	if err != nil {
+		t.Fatalf("DialContext: %v", err)
+	}
+	defer cl.Close()
+
+	runCtx, cancelRun := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancelRun()
+	start := time.Now()
+	if _, err := cl.RunContext(runCtx, "sleep 60"); err == nil {
+		t.Fatal("expected RunContext to abort on timeout")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("RunContext blocked too long after cancel: %v", elapsed)
+	}
+
+	sudoCtx, cancelSudo := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancelSudo()
+	start = time.Now()
+	if _, err := cl.RunSudoStream(sudoCtx, "sleep 60", nil); err == nil {
+		t.Fatal("expected RunSudoStream to abort when staging or remote command stalls")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("RunSudoStream blocked too long after cancel: %v", elapsed)
+	}
+}

@@ -21,7 +21,7 @@ func TestRecoveryAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = m.admit(DeployTaskRequest{}, job); !errors.Is(err, deployer.ErrDeploymentBusy) {
+	if err = m.register(job); !errors.Is(err, deployer.ErrDeploymentBusy) {
 		t.Fatal("恢复中受理了批次", err)
 	}
 	if _, err = m.deployer.ReserveRecovery("two"); !errors.Is(err, deployer.ErrDeploymentBusy) {

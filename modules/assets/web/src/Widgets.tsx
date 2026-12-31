@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { BarChart3, Cloud, Copy, File as FileIcon, Film, HardDrive, Image as ImageIcon, Images, Music } from 'lucide-react'
 import { authLostEvent } from '@workbench/shell'
 import { formatBytes } from './runtime'
@@ -25,22 +25,34 @@ export function AssetsRecentWidget({ active }: { active: boolean }) {
   ensureAssetsAuthReset()
   const { notify } = useShell()
   const [items, setItems] = useState<AssetView[] | null>(() => recentAssetsCache?.items ?? null)
+  const abortRef = useRef<AbortController | null>(null)
 
   const load = useCallback((force = false) => {
-    if (!force && recentAssetsCache && Date.now() - recentAssetsCache.at < 3_000) return
+    if (!force && recentAssetsCache && Date.now() - recentAssetsCache.at < 15_000) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
     assetsApi
-      .listItems({ limit: 8, sort: 'created_desc' })
+      .listItems({ limit: 8, sort: 'created_desc' }, ctl.signal)
       .then(
         (r) => {
+          if (ctl.signal.aborted) return
           recentAssetsCache = { items: r.items, at: Date.now() }
           setItems(r.items)
         },
-        () => setItems((p) => p ?? []),
+        () => {
+          if (!ctl.signal.aborted) setItems((p) => p ?? [])
+        },
       )
   }, [])
 
   useEffect(() => {
-    if (active) load(false)
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    load(false)
+    return () => abortRef.current?.abort()
   }, [active, load])
 
   useLiveEvent((m) => {
@@ -126,20 +138,32 @@ export function AssetsRecentWidget({ active }: { active: boolean }) {
 export function AssetsOverviewWidget({ active }: { active: boolean }) {
   ensureAssetsAuthReset()
   const [stats, setStats] = useState<AssetStorageAnalytics | null>(() => overviewAssetsCache?.stats ?? null)
+  const abortRef = useRef<AbortController | null>(null)
 
   const load = useCallback((force = false) => {
-    if (!force && overviewAssetsCache && Date.now() - overviewAssetsCache.at < 3_000) return
-    assetsApi.storageAnalytics().then(
+    if (!force && overviewAssetsCache && Date.now() - overviewAssetsCache.at < 15_000) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    assetsApi.storageAnalytics(ctl.signal).then(
       (next) => {
+        if (ctl.signal.aborted) return
         overviewAssetsCache = { stats: next, at: Date.now() }
         setStats(next)
       },
-      () => setStats((p) => p ?? null),
+      () => {
+        if (!ctl.signal.aborted) setStats((p) => p ?? null)
+      },
     )
   }, [])
 
   useEffect(() => {
-    if (active) load(false)
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    load(false)
+    return () => abortRef.current?.abort()
   }, [active, load])
 
   useLiveEvent((m) => {

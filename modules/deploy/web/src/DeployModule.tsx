@@ -261,7 +261,7 @@ export function useDeployController(
         if (prevRunning.has(t.id) && t.status !== 'running') {
           anyJustCompleted = true
           if (t.status === 'success') notify(`发布完成：${t.title}`)
-          else if (t.status === 'unverified') notify('发布结果待核实，请用原任务号核对回执 · ' + t.id, true)
+          else if (t.status === 'unverified') notify(`发布结果待确认：${t.title}`, true)
           else if (t.status === 'error') notify(`发布失败：${t.title} (${t.error || '请查看日志'})`, true)
         }
       }

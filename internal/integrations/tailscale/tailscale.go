@@ -29,6 +29,7 @@ import (
 	"dashbord/internal/events"
 	"dashbord/internal/store"
 	"dashbord/modules/hostkit/cmdkit"
+	"dashbord/modules/hostkit/headscale"
 )
 
 // ID is the integration identifier and route prefix (/api/x/tailscale).
@@ -63,14 +64,24 @@ type Integration struct {
 	mu  sync.RWMutex
 	cfg connector.Config
 
-	// Short-TTL status cache & singleflight dedup to avoid SSH polling storms on remote targets.
-	cacheMu    sync.Mutex
-	cachedSt   *Status
-	cachedAt   time.Time
-	cachedKey  string
-	inflightCh chan struct{}
-	inflightSt *Status
-	inflightEr error
+	// Short-TTL SWR status cache & singleflight dedup to avoid CLI/SSH polling storms on Home & Network views.
+	cacheMu         sync.Mutex
+	cachedSt        *Status
+	cachedAt        time.Time
+	cachedKey       string
+	cacheGen        uint64
+	cacheRefreshing bool
+	inflightCh      chan struct{}
+	inflightSt      *Status
+	inflightEr      error
+
+	// Short-TTL SWR cache for CurrentHeadscaleNodes so /api/remote-access/devices does not block on HTTP.
+	hsNodesMu         sync.Mutex
+	hsNodesKey        string
+	hsNodesAt         time.Time
+	hsNodesVal        []headscale.Node
+	hsNodesGen        uint64
+	hsNodesRefreshing bool
 
 	// Stale-while-revalidate cache for home Summary() so /api/workspace/summary does not block on CLI execution.
 	sumMu         sync.Mutex
@@ -133,7 +144,17 @@ func (t *Integration) invalidateCache() {
 	t.cacheMu.Lock()
 	t.cachedSt = nil
 	t.cachedAt = time.Time{}
+	t.cacheGen++
+	t.cacheRefreshing = false
 	t.cacheMu.Unlock()
+
+	t.hsNodesMu.Lock()
+	t.hsNodesAt = time.Time{}
+	t.hsNodesKey = ""
+	t.hsNodesVal = nil
+	t.hsNodesGen++
+	t.hsNodesRefreshing = false
+	t.hsNodesMu.Unlock()
 
 	t.sumMu.Lock()
 	t.sumAt = time.Time{}
@@ -536,17 +557,51 @@ func (t *Integration) CurrentStatus(ctx context.Context) (*Status, error) {
 	return t.collect(ctx)
 }
 
-// collect builds the full UI status with a 2.5s singleflight/TTL cache so multi-tab polling
-// and background health checks do not hammer remote SSH targets.
+const (
+	statusFreshTTL = 8 * time.Second
+	statusStaleTTL = 60 * time.Second
+)
+
+// collect builds the full UI status with a stale-while-revalidate + singleflight cache so Home
+// and Remote Access loads do not repeatedly block on CLI/SSH calls.
 func (t *Integration) collect(ctx context.Context) (*Status, error) {
 	cfg := t.config()
 	cacheKey := cfg.Settings["target"] + "|" + cfg.Settings["binary"] + "|" + cfg.Settings["privilege"] + "|" + cfg.Settings["control_profiles"] + "|" + cfg.Settings["login_servers"] + "|" + cfg.Settings["headscale_host"] + "|" + cfg.Settings["headscale_user"]
 
 	t.cacheMu.Lock()
-	if t.cachedSt != nil && t.cachedKey == cacheKey && time.Since(t.cachedAt) < 2500*time.Millisecond {
-		cp := *t.cachedSt
-		t.cacheMu.Unlock()
-		return &cp, nil
+	gen := t.cacheGen
+	if t.cachedSt != nil && t.cachedKey == cacheKey {
+		age := time.Since(t.cachedAt)
+		if age < statusFreshTTL {
+			cp := *t.cachedSt
+			t.cacheMu.Unlock()
+			return &cp, nil
+		}
+		if age < statusStaleTTL {
+			cp := *t.cachedSt
+			shouldRefresh := !t.cacheRefreshing && t.inflightCh == nil
+			if shouldRefresh {
+				t.cacheRefreshing = true
+			}
+			t.cacheMu.Unlock()
+			if shouldRefresh {
+				go func() {
+					bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					st, err := t.collectUncached(bgCtx, cfg)
+					t.cacheMu.Lock()
+					if t.cacheGen == gen && t.cachedKey == cacheKey {
+						if err == nil && st != nil {
+							t.cachedSt = st
+							t.cachedAt = time.Now()
+						}
+						t.cacheRefreshing = false
+					}
+					t.cacheMu.Unlock()
+				}()
+			}
+			return &cp, nil
+		}
 	}
 	if ch := t.inflightCh; ch != nil && t.cachedKey == cacheKey {
 		t.cacheMu.Unlock()
@@ -569,23 +624,36 @@ func (t *Integration) collect(ctx context.Context) (*Status, error) {
 	t.cachedKey = cacheKey
 	t.cacheMu.Unlock()
 
-	st, err := t.collectUncached(ctx, cfg)
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		st, err := t.collectUncached(bgCtx, cfg)
+		t.cacheMu.Lock()
+		t.inflightSt = st
+		t.inflightEr = err
+		if err == nil && st != nil && t.cacheGen == gen {
+			t.cachedSt = st
+			t.cachedAt = time.Now()
+			t.cacheRefreshing = false
+		}
+		t.inflightCh = nil
+		close(ch)
+		t.cacheMu.Unlock()
+	}()
 
-	t.cacheMu.Lock()
-	t.inflightSt = st
-	t.inflightEr = err
-	if err == nil && st != nil {
-		t.cachedSt = st
-		t.cachedAt = time.Now()
+	select {
+	case <-ch:
+		t.cacheMu.Lock()
+		st, err := t.inflightSt, t.inflightEr
+		t.cacheMu.Unlock()
+		if st != nil {
+			cp := *st
+			return &cp, err
+		}
+		return nil, err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	t.inflightCh = nil
-	close(ch)
-	t.cacheMu.Unlock()
-	if st != nil {
-		cp := *st
-		return &cp, err
-	}
-	return nil, err
 }
 
 func (t *Integration) collectUncached(ctx context.Context, cfg connector.Config) (*Status, error) {

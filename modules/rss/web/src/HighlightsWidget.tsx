@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Highlighter } from 'lucide-react'
 import { authLostEvent } from '@workbench/shell'
 import { useLiveEvent } from './runtime'
@@ -22,20 +22,32 @@ export function HighlightsReviewWidget({ active }: { active: boolean }) {
   ensureHighlightsAuthReset()
   const todayKey = new Date().toLocaleDateString('sv')
   const [list, setList] = useState<Highlight[] | null>(() => (highlightsCache?.day === todayKey ? highlightsCache.list : null))
+  const abortRef = useRef<AbortController | null>(null)
   const load = useCallback((force = false) => {
     // "sv" formats as YYYY-MM-DD in local time.
     const day = new Date().toLocaleDateString('sv')
-    if (!force && highlightsCache && highlightsCache.day === day && Date.now() - highlightsCache.at < 3_000) return
-    readingApi.review(day).then(
+    if (!force && highlightsCache && highlightsCache.day === day && Date.now() - highlightsCache.at < 15_000) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    readingApi.review(day, ctl.signal).then(
       (next) => {
+        if (ctl.signal.aborted) return
         highlightsCache = { day, list: next, at: Date.now() }
         setList(next)
       },
-      () => setList((p) => p ?? []),
+      () => {
+        if (!ctl.signal.aborted) setList((p) => p ?? [])
+      },
     )
   }, [])
   useEffect(() => {
-    if (active) load(false)
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    load(false)
+    return () => abortRef.current?.abort()
   }, [active, load])
   useLiveEvent((m) => {
     if (m.type === 'rss.changed' || m.type === 'books.changed' || m.type === 'reset') {

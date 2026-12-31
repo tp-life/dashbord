@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Bookmark, Plus, Shuffle, Sparkles } from 'lucide-react'
 import { authLostEvent } from '@workbench/shell'
 import { moduleSettingsTab, useShell } from './runtime'
 import { useLiveEvent } from './runtime'
 import { Widget } from './runtime'
 import { collectApi, fmtDate, itemTitle, KIND_META, openCollectItem, openQuickCollect, type CollectItem } from './api'
-import { excerptPlain, SourceText, TagChip, useCollectTags } from './CollectUI'
+import { excerptPlain, SourceText, TagChip, useCollectTags } from './tags'
 
 let recentCache: { items: CollectItem[]; at: number } | null = null
-let reviewCache: { item: CollectItem | null; off: boolean; at: number } | null = null
+let reviewCache: { item: CollectItem | null; off: boolean; settingsAt: number; at: number } | null = null
 let collectAuthBound = false
 function ensureCollectAuthReset() {
   if (collectAuthBound || typeof window === 'undefined') return
@@ -23,18 +23,30 @@ function ensureCollectAuthReset() {
 export function CollectRecentWidget({ active }: { active: boolean }) {
   ensureCollectAuthReset()
   const [items, setItems] = useState<CollectItem[] | null>(() => recentCache?.items ?? null)
+  const abortRef = useRef<AbortController | null>(null)
   const load = useCallback((force = false) => {
-    if (!force && recentCache && Date.now() - recentCache.at < 3_000) return
-    collectApi.list({ limit: 8 }).then(
+    if (!force && recentCache && Date.now() - recentCache.at < 15_000) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    collectApi.list({ limit: 8 }, ctl.signal).then(
       (r) => {
+        if (ctl.signal.aborted) return
         recentCache = { items: r.items, at: Date.now() }
         setItems(r.items)
       },
-      () => setItems((p) => p ?? []),
+      () => {
+        if (!ctl.signal.aborted) setItems((p) => p ?? [])
+      },
     )
   }, [])
   useEffect(() => {
-    if (active) load(false)
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    load(false)
+    return () => abortRef.current?.abort()
   }, [active, load])
   useLiveEvent((m) => {
     if (m.type === 'collect.changed' || m.type === 'reset') {
@@ -86,31 +98,49 @@ export function CollectRecentWidget({ active }: { active: boolean }) {
 export function CollectReviewWidget({ active }: { active: boolean }) {
   ensureCollectAuthReset()
   const { openPanelSettings } = useShell()
-  const tags = useCollectTags()
+  const tags = useCollectTags(active)
   const tagMap = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   const [item, setItem] = useState<CollectItem | null | undefined>(() => (reviewCache ? reviewCache.item : undefined))
   const [off, setOff] = useState(() => reviewCache?.off ?? false)
+  const abortRef = useRef<AbortController | null>(null)
   const load = useCallback((shuffle = false, exclude = '') => {
-    if (!shuffle && reviewCache && Date.now() - reviewCache.at < 3_000) return
-    collectApi.review(shuffle, exclude).then(
+    if (!shuffle && reviewCache && Date.now() - reviewCache.at < 15_000) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    collectApi.review(shuffle, exclude, ctl.signal).then(
       (r) => {
-        reviewCache = { item: r.item, off: reviewCache?.off ?? false, at: Date.now() }
+        if (ctl.signal.aborted) return
+        reviewCache = { item: r.item, off: reviewCache?.off ?? false, settingsAt: reviewCache?.settingsAt ?? 0, at: Date.now() }
         setItem(r.item)
       },
-      () => setItem((p) => (p === undefined ? null : p)),
+      () => {
+        if (!ctl.signal.aborted) setItem((p) => (p === undefined ? null : p))
+      },
     )
   }, [])
   useEffect(() => {
-    if (!active) return
-    collectApi.settings().then(
-      (r) => {
-        const nextOff = !r.settings.daily_review
-        if (reviewCache) reviewCache = { ...reviewCache, off: nextOff }
-        setOff(nextOff)
-      },
-      () => {},
-    )
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    const ctl = new AbortController()
+    if (!reviewCache || Date.now() - reviewCache.settingsAt >= 30_000) {
+      collectApi.settings(ctl.signal).then(
+        (r) => {
+          if (ctl.signal.aborted) return
+          const nextOff = !r.settings.daily_review
+          reviewCache = { item: reviewCache?.item ?? null, off: nextOff, settingsAt: Date.now(), at: reviewCache?.at ?? 0 }
+          setOff(nextOff)
+        },
+        () => {},
+      )
+    }
     load()
+    return () => {
+      ctl.abort()
+      abortRef.current?.abort()
+    }
   }, [active, load])
   return (
     <Widget

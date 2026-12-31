@@ -812,12 +812,13 @@ function Overview({ notes, directory, onTotal, onCreate, onCreated, onImport, on
   }, [notes, sortBy, tag, page, directory.offline])
   return (
     <div className="space-y-5 sm:space-y-6">
-      <div className="flex items-start justify-between gap-3 sm:items-end sm:gap-4">
-        <div className="min-w-0 flex-1">
+      {/* 按内容区宽度换行。说明不足 16rem 时让操作组另起一行，避免按钮把文字挤成窄列。 */}
+      <div className="flex flex-wrap items-end gap-3 sm:gap-4">
+        <div className="min-w-0 grow basis-64">
           <h1 className="text-2xl">笔记</h1>
           <p className="mt-1 text-[13px] text-muted">支持 Markdown 的块编辑器：输入 / 插入标题、待办、表格、代码块；可一键发布到远程机器。</p>
         </div>
-        <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+        <div className="flex max-w-full flex-wrap gap-1.5">
           <button type="button" className="ui-btn" onClick={onImport} title="从 Markdown 文件、文件夹或 zip 导入">
             <Upload className="h-3.5 w-3.5" /> 导入
           </button>

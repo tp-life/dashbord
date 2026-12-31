@@ -24,9 +24,11 @@ import (
 )
 
 type Client struct {
-	host        *model.Host
-	client      *ssh.Client
-	jumpClients []*ssh.Client
+	host          *model.Host
+	client        *ssh.Client
+	jumpClients   []*ssh.Client
+	keepaliveStop chan struct{}
+	closeOnce     sync.Once
 }
 
 func Dial(host *model.Host) (*Client, error) {
@@ -86,11 +88,59 @@ func DialContext(ctx context.Context, host *model.Host, timeout time.Duration) (
 		return nil, err
 	}
 
-	return &Client{
-		host:        host,
-		client:      targetClient,
-		jumpClients: opened,
-	}, nil
+	cl := &Client{
+		host:          host,
+		client:        targetClient,
+		jumpClients:   opened,
+		keepaliveStop: make(chan struct{}),
+	}
+	go cl.keepaliveLoop()
+	return cl, nil
+}
+
+// keepaliveLoop 定期发送 SSH 保活探测，防止长时间构建/打包后连接变成静默半开 TCP。
+// 连续 3 次探测失败时主动关闭底层连接，使阻塞在读写上的会话立即返回错误。
+func (c *Client) keepaliveLoop() {
+	const (
+		interval    = 20 * time.Second
+		probeTimout = 10 * time.Second
+		maxMissed   = 3
+	)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	missed := 0
+	for {
+		select {
+		case <-c.keepaliveStop:
+			return
+		case <-ticker.C:
+			errCh := make(chan error, 1)
+			go func() {
+				_, _, err := c.client.SendRequest("keepalive@openssh.com", true, nil)
+				errCh <- err
+			}()
+			timer := time.NewTimer(probeTimout)
+			var err error
+			select {
+			case <-c.keepaliveStop:
+				timer.Stop()
+				return
+			case err = <-errCh:
+				timer.Stop()
+			case <-timer.C:
+				err = context.DeadlineExceeded
+			}
+			if err != nil {
+				missed++
+				if missed >= maxMissed {
+					_ = c.Close()
+					return
+				}
+			} else {
+				missed = 0
+			}
+		}
+	}
 }
 
 // dialRawTCP is overridable in unit tests to run full SSH jump-host handshakes over in-memory net.Pipe().
@@ -131,11 +181,22 @@ func dialHopSSH(ctx context.Context, host *model.Host, via *ssh.Client, timeout 
 		}
 	}
 
-	// Enforce deadline during SSH handshake so dead tunnels never hang
+	// 同时通过 SetDeadline 与 context.AfterFunc 关闭连接，防止跳板隧道（不支持 SetDeadline）
+	// 或用户主动取消时 ssh.NewClientConn 永久挂起。
+	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, timeout)
+	defer cancelHandshake()
 	_ = rawConn.SetDeadline(time.Now().Add(timeout))
+	stopHandshake := context.AfterFunc(handshakeCtx, func() { _ = rawConn.Close() })
 	sshConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, cfg)
+	stopHandshake()
 	if err != nil {
 		_ = rawConn.Close()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("SSH 连接 %s@%s 已取消: %w", host.Username, addr, ctx.Err())
+		}
+		if handshakeCtx.Err() != nil {
+			return nil, fmt.Errorf("SSH 握手 %s@%s 超时 (%s): %w", host.Username, addr, timeout, err)
+		}
 		return nil, fmt.Errorf("SSH 认证 %s@%s 失败: %w", host.Username, addr, err)
 	}
 	_ = rawConn.SetDeadline(time.Time{})
@@ -280,18 +341,23 @@ func expandHome(p string) string {
 
 func (c *Client) Close() error {
 	var firstErr error
-	if c.client != nil {
-		if err := c.client.Close(); err != nil && firstErr == nil {
-			firstErr = err
+	c.closeOnce.Do(func() {
+		if c.keepaliveStop != nil {
+			close(c.keepaliveStop)
 		}
-	}
-	for i := len(c.jumpClients) - 1; i >= 0; i-- {
-		if c.jumpClients[i] != nil {
-			if err := c.jumpClients[i].Close(); err != nil && firstErr == nil {
+		if c.client != nil {
+			if err := c.client.Close(); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
-	}
+		for i := len(c.jumpClients) - 1; i >= 0; i-- {
+			if c.jumpClients[i] != nil {
+				if err := c.jumpClients[i].Close(); err != nil && firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	})
 	return firstErr
 }
 
@@ -324,15 +390,82 @@ func (c *Client) NewSFTPClient() (*sftp.Client, error) {
 	return sc, nil
 }
 
+// newSessionContext 在 ctx 约束下打开 SSH 会话。底层连接半开或卡死时，ctx 取消/超时会立即返回而不永久阻塞。
+func (c *Client) newSessionContext(ctx context.Context) (*ssh.Session, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type res struct {
+		sess *ssh.Session
+		err  error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		s, err := c.client.NewSession()
+		ch <- res{sess: s, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		go func() {
+			r := <-ch
+			if r.sess != nil {
+				_ = r.sess.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	case r := <-ch:
+		return r.sess, r.err
+	}
+}
+
 // Run executes a non-privileged command and returns combined output.
 func (c *Client) Run(cmd string) (string, error) {
-	sess, err := c.client.NewSession()
+	return c.RunContext(context.Background(), cmd)
+}
+
+// RunContext 在 ctx 约束下执行非提权命令，超时或取消时主动关闭会话，防止半开连接永久卡住。
+func (c *Client) RunContext(ctx context.Context, cmd string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sess, err := c.newSessionContext(ctx)
 	if err != nil {
 		return "", err
 	}
-	defer sess.Close()
-	out, err := sess.CombinedOutput(POSIX(cmd))
-	return string(out), err
+	stop := context.AfterFunc(ctx, func() {
+		_ = sess.Signal(ssh.SIGTERM)
+		_ = sess.Close()
+	})
+	defer func() {
+		stop()
+		_ = sess.Close()
+	}()
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, runErr := sess.CombinedOutput(POSIX(cmd))
+		done <- result{out: out, err: runErr}
+	}()
+	select {
+	case r := <-done:
+		if ctx.Err() != nil {
+			return string(r.out), ctx.Err()
+		}
+		return string(r.out), r.err
+	case <-ctx.Done():
+		select {
+		case r := <-done:
+			return string(r.out), ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+			return "", ctx.Err()
+		}
+	}
 }
 
 // RunPOSIXScript 接收 script（脚本文本），返回合并输出及建连或命令错误。沿用调用方管理连接的行为。
@@ -343,10 +476,10 @@ func (c *Client) RunPOSIXScript(script string) (string, error) {
 // RunPOSIXScriptContext 接收 ctx（执行上下文）和 script（脚本文本），返回合并输出或取消、会话及命令错误。
 // 同一 SSH 连接可能复用于其他检查，取消时只关闭本次会话。关闭操作只执行一次，不与回收路径重复发送。
 func (c *Client) RunPOSIXScriptContext(ctx context.Context, script string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	sess, err := c.client.NewSession()
+	sess, err := c.newSessionContext(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -358,11 +491,28 @@ func (c *Client) RunPOSIXScriptContext(ctx context.Context, script string) (stri
 		}
 	}()
 	sess.Stdin = strings.NewReader(script)
-	out, err := sess.CombinedOutput("sh -s")
-	if ctx.Err() != nil {
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, runErr := sess.CombinedOutput("sh -s")
+		done <- result{out: out, err: runErr}
+	}()
+	select {
+	case r := <-done:
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return string(r.out), r.err
+	case <-ctx.Done():
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+		}
 		return "", ctx.Err()
 	}
-	return string(out), err
 }
 
 // RunSudo executes a bash script with sudo privilege escalation using stored sudo password via stdin.
@@ -371,15 +521,23 @@ func (c *Client) RunSudo(script string) (string, error) {
 	return c.RunSudoStream(context.Background(), script, nil)
 }
 
-// stageRemoteScript writes script into a fresh 0600 temp file owned by the login user and returns its path.
+// stageRemoteScriptContext writes script into a fresh 0600 temp file owned by the login user and returns its path.
 // The script travels over the session's stdin, so it is never subject to the kernel's per-argument
 // length limit (MAX_ARG_STRLEN = 128 KiB) and never shows up in `ps` output on the remote host.
-func (c *Client) stageRemoteScript(script string) (string, error) {
-	sess, err := c.client.NewSession()
-	if err != nil {
-		return "", err
+// Honors ctx cancellation/timeout so a half-open SSH connection cannot hang indefinitely.
+func (c *Client) stageRemoteScriptContext(ctx context.Context, script string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	defer sess.Close()
+	sess, err := c.newSessionContext(ctx)
+	if err != nil {
+		return "", fmt.Errorf("上传远端脚本失败: %w", err)
+	}
+	stop := context.AfterFunc(ctx, func() { _ = sess.Close() })
+	defer func() {
+		stop()
+		_ = sess.Close()
+	}()
 	// The script deletes itself as its first action (bash keeps reading the already-open file),
 	// so the file is gone as soon as it starts even if the session is killed mid-run.
 	sess.Stdin = strings.NewReader("rm -f -- \"$0\"\n" + scriptPrelude + script)
@@ -387,8 +545,25 @@ func (c *Client) stageRemoteScript(script string) (string, error) {
 	sess.Stdout = &stdout
 	sess.Stderr = &stderr
 	cmd := `umask 077 && f=$(mktemp "${TMPDIR:-/tmp}/dashbord-XXXXXXXXXX") && cat > "$f" && printf '%s' "$f"`
-	if err := sess.Run(POSIX(cmd)); err != nil {
-		return "", fmt.Errorf("上传远端脚本失败: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- sess.Run(POSIX(cmd))
+	}()
+	var runErr error
+	select {
+	case runErr = <-runDone:
+	case <-ctx.Done():
+		select {
+		case <-runDone:
+		case <-time.After(500 * time.Millisecond):
+		}
+		return "", fmt.Errorf("上传远端脚本超时或已取消: %w", ctx.Err())
+	}
+	if runErr != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("上传远端脚本超时或已取消: %w", ctx.Err())
+		}
+		return "", fmt.Errorf("上传远端脚本失败: %w (%s)", runErr, strings.TrimSpace(stderr.String()))
 	}
 	remotePath := strings.TrimSpace(stdout.String())
 	if remotePath == "" {
@@ -412,14 +587,32 @@ fi
 
 // RunSudoStream runs a bash script under sudo and streams stdout/stderr lines in real time.
 func (c *Client) RunSudoStream(ctx context.Context, script string, onLine func(line string)) (string, error) {
-	scriptPath, err := c.stageRemoteScript(script)
+	combined, _, _, err := c.runSudo(ctx, script, onLine)
+	return combined, err
+}
+
+// RunSudoStdout executes a bash script under sudo and returns stdout and stderr separately,
+// preventing sudo/PAM/locale warnings on stderr from corrupting structured stdout protocols.
+func (c *Client) RunSudoStdout(ctx context.Context, script string) (string, string, error) {
+	_, stdout, stderr, err := c.runSudo(ctx, script, nil)
+	return stdout, stderr, err
+}
+
+func (c *Client) runSudo(ctx context.Context, script string, onLine func(line string)) (string, string, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", "", err
+	}
+	scriptPath, err := c.stageRemoteScriptContext(ctx, script)
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 
-	sess, err := c.client.NewSession()
+	sess, err := c.newSessionContext(ctx)
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	defer sess.Close()
 
@@ -447,32 +640,28 @@ func (c *Client) RunSudoStream(ctx context.Context, script string, onLine func(l
 	sess.Stdin = &stdinBuf
 	stdout, err := sess.StdoutPipe()
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	stderr, err := sess.StderrPipe()
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 
 	if err := sess.Start(POSIX(fullCmd)); err != nil {
-		return "", err
+		return "", "", "", err
 	}
 
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = sess.Signal(ssh.SIGTERM)
-			_ = sess.Close()
-		case <-done:
-		}
-	}()
+	stop := context.AfterFunc(ctx, func() {
+		_ = sess.Signal(ssh.SIGTERM)
+		_ = sess.Close()
+	})
+	defer stop()
 
 	var mu sync.Mutex
-	var combined strings.Builder
+	var combined, stdoutBuf, stderrBuf strings.Builder
 	var wg sync.WaitGroup
 
-	readPipe := func(r io.Reader) {
+	readPipe := func(r io.Reader, dst *strings.Builder) {
 		defer wg.Done()
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -484,6 +673,8 @@ func (c *Client) RunSudoStream(ctx context.Context, script string, onLine func(l
 			mu.Lock()
 			combined.WriteString(line)
 			combined.WriteByte('\n')
+			dst.WriteString(line)
+			dst.WriteByte('\n')
 			mu.Unlock()
 			if onLine != nil {
 				onLine(line)
@@ -492,18 +683,43 @@ func (c *Client) RunSudoStream(ctx context.Context, script string, onLine func(l
 	}
 
 	wg.Add(2)
-	go readPipe(stdout)
-	go readPipe(stderr)
-	wg.Wait()
+	go readPipe(stdout, &stdoutBuf)
+	go readPipe(stderr, &stderrBuf)
 
-	waitErr := sess.Wait()
-	close(done)
-	return combined.String(), waitErr
+	waitDone := make(chan error, 1)
+	go func() {
+		wg.Wait()
+		waitDone <- sess.Wait()
+	}()
+
+	select {
+	case waitErr := <-waitDone:
+		mu.Lock()
+		allOut, stdOut, stdErr := combined.String(), stdoutBuf.String(), stderrBuf.String()
+		mu.Unlock()
+		if ctx.Err() != nil {
+			return allOut, stdOut, stdErr, ctx.Err()
+		}
+		return allOut, stdOut, stdErr, waitErr
+	case <-ctx.Done():
+		// 给予短暂宽限收集关闭前的尾行，若远端半开连接或子进程占用 stdout 不退出，不再无限阻塞。
+		select {
+		case <-waitDone:
+		case <-time.After(500 * time.Millisecond):
+		}
+		mu.Lock()
+		allOut, stdOut, stdErr := combined.String(), stdoutBuf.String(), stderrBuf.String()
+		mu.Unlock()
+		return allOut, stdOut, stdErr, ctx.Err()
+	}
 }
 
 // RunStream executes a regular shell command and streams lines until ctx is cancelled or command exits.
 func (c *Client) RunStream(ctx context.Context, cmd string, onLine func(line string)) error {
-	sess, err := c.client.NewSession()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sess, err := c.newSessionContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -522,15 +738,11 @@ func (c *Client) RunStream(ctx context.Context, cmd string, onLine func(line str
 		return err
 	}
 
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = sess.Signal(ssh.SIGTERM)
-			_ = sess.Close()
-		case <-done:
-		}
-	}()
+	stop := context.AfterFunc(ctx, func() {
+		_ = sess.Signal(ssh.SIGTERM)
+		_ = sess.Close()
+	})
+	defer stop()
 
 	var wg sync.WaitGroup
 	readPipe := func(r io.Reader) {
@@ -546,10 +758,25 @@ func (c *Client) RunStream(ctx context.Context, cmd string, onLine func(line str
 	wg.Add(2)
 	go readPipe(stdout)
 	go readPipe(stderr)
-	wg.Wait()
-	err = sess.Wait()
-	close(done)
-	return err
+
+	waitDone := make(chan error, 1)
+	go func() {
+		wg.Wait()
+		waitDone <- sess.Wait()
+	}()
+	select {
+	case err = <-waitDone:
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	case <-ctx.Done():
+		select {
+		case <-waitDone:
+		case <-time.After(500 * time.Millisecond):
+		}
+		return ctx.Err()
+	}
 }
 
 type onlyReader struct {

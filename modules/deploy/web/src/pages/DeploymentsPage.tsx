@@ -1,12 +1,9 @@
-/** 部署页面的手工实例动作统一通过本次目标确认后提交。 */
+/** 部署实例页负责实例操作和历史查询。 */
 import { recoveryRows } from '../releaseRecovery'
-import { useInstanceControl } from '../components/InstanceControl'
-/** 部署实例页负责当前目标的操作和历史查询。本机发布回执可独立于实例列表查询。 */
 import type { InspectionView } from '../inspection'
 import { ProjectHealth } from '../components/ProjectHealth'
 import { DeploymentEnvironments } from '../components/DeploymentEnvironments'
-import { environmentLabel, needsEnvironmentReview } from '../environments'
-import { DeliveryReceiptLookup } from '../components/DeliveryReceiptLookup'
+import { environmentLabel } from '../environments'
 import { confirmDeploymentVersion, deploymentPendingNotice } from '../deploymentVersion'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -24,6 +21,7 @@ import {
   Loader2,
   Play,
   Plus,
+  RefreshCw,
   Rocket,
   RotateCw,
   ScrollText,
@@ -168,7 +166,65 @@ export function DeploymentsPage({
   const [staticCFProxied, setStaticCFProxied] = useState(false)
   const [saving, setSaving] = useState(false)
   const [sharedPickerOpen, setSharedPickerOpen] = useState(false)
-  const { id: busyId, open: control, dialog: controlDialog } = useInstanceControl(onRefresh, onNotify)
+  const [inspectingAll, setInspectingAll] = useState(false)
+  const [checkingId, setCheckingId] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const control = async (d: Deployment, action: 'start' | 'stop' | 'restart') => {
+    const label = { start: '启动', stop: '停止', restart: '重启' }[action]
+    setBusyId(d.id)
+    try {
+      await api(`/api/deployments/${encodeURIComponent(d.id)}/control`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      })
+      onNotify(`${d.project_name} @ ${d.host_name} 已执行${label}`)
+      onRefresh()
+    } catch (e: any) {
+      onNotify(e?.message || `执行${label}失败`, true)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const inspectAll = async () => {
+    if (inspectingAll) return
+    setInspectingAll(true)
+    try {
+      await api('/api/inspect-all', { method: 'POST' })
+      onNotify('已完成全部机器与部署实例状态巡检')
+      onRefresh()
+    } catch (e: any) {
+      onNotify('状态巡检未完成：' + (e?.message || '请核对主机连接'), true)
+    } finally {
+      setInspectingAll(false)
+    }
+  }
+
+  const checkOne = async (d: Deployment) => {
+    if (checkingId) return
+    setCheckingId(d.id)
+    try {
+      if (isLocalHost(d.host_id) || d.route_key) {
+        await api(`/api/deployments/${encodeURIComponent(d.id)}/inspect-health`, {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: d.project_id,
+            host_id: d.host_id,
+            route_key: d.route_key,
+            updated_at: d.updated_at,
+          }),
+        })
+      } else {
+        await api(`/api/deployments/${encodeURIComponent(d.id)}/check`, { method: 'POST' })
+      }
+      onNotify(`已检查 ${d.project_name}${d.instance_name ? ` (${d.instance_name})` : ''} 的运行状态`)
+      onRefresh()
+    } catch (e: any) {
+      onNotify('检查运行状态失败：' + (e?.message || '请核对实例版本与主机连接'), true)
+    } finally {
+      setCheckingId(null)
+    }
+  }
   const [historyDep, setHistoryDep] = useState<Deployment | null>(null)
   const [releases, setReleases] = useState<Release[]>([])
   const [historyState, setHistoryState] = useState<'loading' | 'ready' | 'failed'>('loading')
@@ -801,7 +857,7 @@ export function DeploymentsPage({
           ) : (
             <div className="flex items-center justify-end gap-1">
               {d.process_mode !== 'legacy' && (
-                <button type="button" onClick={() => onOpenDeploy(d, true)} className="ui-btn ui-btn-primary h-8" title={needsEnvironmentReview(d) ? '核对环境和参数后发布' : '预览本次构建和发布计划'}>
+                <button type="button" onClick={() => onOpenDeploy(d, true)} className="ui-btn ui-btn-primary h-8" title="一键构建并部署">
                   <Zap className="h-3.5 w-3.5" /> 发版
                 </button>
               )}
@@ -822,6 +878,12 @@ export function DeploymentsPage({
               </button>
               <RowMenu
                 items={[
+                  {
+                    label: checkingId === d.id ? '检查状态中…' : '检查运行状态',
+                    icon: RefreshCw,
+                    disabled: Boolean(checkingId) || (localTarget && !canDeployLocal),
+                    onClick: () => void checkOne(d),
+                  },
                   {
                     label: '在「本机服务」中查看监控',
                     icon: HardDrive,
@@ -868,7 +930,6 @@ export function DeploymentsPage({
 
   return (
     <div className="space-y-6">
-      {controlDialog}
       {projectId && inspections && <ProjectHealth key={projectId} deployments={deployments} views={inspections}
         localAllowed={canDeployLocal} locate={locate} refresh={onRefresh} />}
       {environmentEditor && <DeploymentEnvironments key={JSON.stringify([environmentEditor.project, environmentEditor.instance?.id])}
@@ -922,7 +983,12 @@ export function DeploymentsPage({
           }
           actions={
             <>
-              <DeliveryReceiptLookup deployments={deployments} />
+              {deployments.length > 0 && (
+                <button type="button" disabled={inspectingAll} onClick={() => void inspectAll()} className="ui-btn ui-btn-lg" title="探测全部机器与部署实例当前运行状态">
+                  {inspectingAll ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+                  巡检状态
+                </button>
+              )}
               {onOpenQuickDeploy && (
                 <button disabled={!canCreateAny} onClick={onOpenQuickDeploy} className="ui-btn ui-btn-lg" title="无需 Git，直接选择本地二进制文件或 dist 目录部署到本机或服务器">
                   <Zap className="h-4 w-4" /> 本地快速部署

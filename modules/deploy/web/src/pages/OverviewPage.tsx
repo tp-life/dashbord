@@ -1,5 +1,4 @@
-/** 部署页面的手工实例动作统一通过本次目标确认后提交。 */
-import { useInstanceControl } from '../components/InstanceControl'
+/** 部署概览页展示机器与实例状态，并支持直接拉起、重启和发版。 */
 import { useState } from 'react'
 import type { InspectionView, inspectionViews } from '../inspection'
 import { Clock, FolderGit2, Plus } from 'lucide-react'
@@ -93,7 +92,23 @@ export function OverviewPage({
       setSavingAutoInspect(false)
     }
   }
-  const { id: busyDepId, open: controlDep, dialog: controlDialog } = useInstanceControl(onRefresh, onNotify)
+  const [busyDepId, setBusyDepId] = useState<string | null>(null)
+  const controlDep = async (d: Deployment, action: 'start' | 'stop' | 'restart') => {
+    const label = { start: '启动', stop: '停止', restart: '重启' }[action]
+    setBusyDepId(d.id)
+    try {
+      await api(`/api/deployments/${encodeURIComponent(d.id)}/control`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      })
+      onNotify(`${d.project_name} @ ${d.host_name} 已执行${label}`)
+      onRefresh()
+    } catch (e: any) {
+      onNotify(e?.message || `执行${label}失败`, true)
+    } finally {
+      setBusyDepId(null)
+    }
+  }
   const [search, setSearch] = useState('')
   const [onlyAbnormal, setOnlyAbnormal] = useState(false)
 
@@ -152,7 +167,6 @@ export function OverviewPage({
 
   return (
     <Page>
-      {controlDialog}
       <PageHeader
         title="部署概览"
         description="巡检机器和服务状态，确认异常原因后可单独启动实例。"
@@ -171,10 +185,12 @@ export function OverviewPage({
                 className="bg-transparent text-[12.5px] font-medium text-ink outline-none"
               >
                 <option value={0}>自动巡检：关</option>
+                <option value={2}>每 2 分钟巡检</option>
                 <option value={3}>每 3 分钟巡检</option>
+                <option value={4}>每 4 分钟巡检</option>
                 <option value={5}>每 5 分钟巡检</option>
-                <option value={10}>每 10 分钟巡检</option>
-                <option value={30}>每 30 分钟巡检</option>
+                <option value={10}>每 10 分钟巡检（5m 有效）</option>
+                <option value={30}>每 30 分钟巡检（5m 有效）</option>
               </select>
             </label>
             <button disabled={inspecting} onClick={inspectAll} className="ui-btn ui-btn-lg">
@@ -492,7 +508,7 @@ export function OverviewPage({
                                         <button
                                           onClick={() => onOpenDeploy(d, true)}
                                           className="ui-btn h-7 px-2.5 text-[12px]"
-                                          title="发版前按环境风险核对发布参数"
+                                          title="一键构建并部署"
                                         >
                                           <Zap className="h-3 w-3" /> 发版
                                         </button>

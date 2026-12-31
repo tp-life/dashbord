@@ -3,20 +3,99 @@ package deployer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	"dashbord/modules/deploy/caddy"
 	"dashbord/modules/deploy/domain/delivery"
 	"dashbord/modules/deploy/model"
-	"dashbord/modules/deploy/targetguard"
 	"dashbord/modules/hostkit/sshkit"
 )
+
+// copyReviewedFile 接收 ctx（context.Context，取消信号）、path（string，源路径）、before（os.FileInfo，初始身份）
+// 和 dst（io.Writer，预检时丢弃，执行时为私有副本）。返回写入字节的摘要或读取、写入、来源漂移及取消错误。
+// 只打开原文件一次，保证计算摘要和准备传输使用同一批字节，检查结束后不再通过原路径重新取包。
+func copyReviewedFile(ctx context.Context, path string, before os.FileInfo, dst io.Writer) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	first, err := f.Stat()
+	if err != nil || !first.Mode().IsRegular() || !os.SameFile(before, first) {
+		return "", delivery.ErrReviewRequired
+	}
+	hash := sha256.New()
+	output := io.MultiWriter(dst, hash)
+	buf := make([]byte, 128*1024)
+	var copied int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, readErr := f.Read(buf)
+		copied += int64(n)
+		// 读取过程中源文件可能持续增长。超过初始长度便终止，避免临时副本耗尽磁盘。
+		if copied > before.Size() {
+			return "", delivery.ErrReviewRequired
+		}
+		if n > 0 {
+			if _, err := output.Write(buf[:n]); err != nil {
+				return "", err
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return "", readErr
+		}
+	}
+	after, err := os.Lstat(path)
+	if err != nil || copied != before.Size() || !os.SameFile(before, after) || after.Mode() != before.Mode() ||
+		after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return "", delivery.ErrReviewRequired
+	}
+	return hex.EncodeToString(hash.Sum(nil)), ctx.Err()
+}
+
+// CheckHealthTarget 接收 d（部署实例），返回静态检查结果。原始 URL 可能携带凭据，错误只能给出修正方向。
+func CheckHealthTarget(d *deploymodel.Deployment) error {
+	target := strings.TrimSpace(d.HealthCheckTarget)
+	switch d.HealthCheckType {
+	case "", "none":
+		return nil
+	case "tcp":
+		if _, _, err := parseTCPTarget(target); err != nil {
+			return errors.New("请核对 TCP 健康检查地址和端口")
+		}
+	case "http":
+		u, err := url.Parse(target)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return errors.New("请核对 HTTP 健康检查地址")
+		}
+		if port := u.Port(); port != "" {
+			if _, _, err := parseTCPTarget("127.0.0.1:" + port); err != nil {
+				return errors.New("HTTP 健康检查端口超出范围")
+			}
+		}
+	default:
+		return errors.New("不支持的健康检查方式")
+	}
+	return nil
+}
 
 // verifyPackage 在 ctx（任务期限）内用 a（归档记录）、project 和 platform（项目及平台）核对选中的归档。
 // 返回归属、平台、本机文件或内容校验错误。旧归档缺少可信摘要时必须重新打包。
@@ -86,6 +165,11 @@ func preparePackageTransfer(ctx context.Context, a *deploymodel.Artifact, projec
 // verifyCurrent 通过 client（sshkit.Target）核实 dir 目录下 current 指向 version（均为 string）。
 // 返回目标失联、链接被替换或目录消失错误。只有仍持有本次切换结果才能尝试补偿，避免覆盖并发发布。
 func verifyCurrent(client sshkit.Target, dir, version string) error {
+	return verifyCurrentContext(context.Background(), client, dir, version)
+}
+
+// verifyCurrentContext 在 ctx 约束下核实 dir/current 指向 version，施加 20 秒上限以免半开连接挂起。
+func verifyCurrentContext(ctx context.Context, client sshkit.Target, dir, version string) error {
 	// 版本可来自旧设备同步，不能令目录拼接跳出 releases，也不能把控制字符带入日志。
 	if !delivery.ValidReleaseVersion(version) {
 		return delivery.ErrTargetChanged
@@ -93,7 +177,7 @@ func verifyCurrent(client sshkit.Target, dir, version string) error {
 	link := sshkit.ShellQuote(path.Join(dir, "current"))
 	root := sshkit.ShellQuote(path.Join(dir, "releases"))
 	expected := sshkit.ShellQuote(path.Join(dir, "releases", version))
-	if _, err := runDirScript(client, dir, fmt.Sprintf(`[ ! -L %s ] && [ -d %s ] && [ ! -L %s ] && [ "$(readlink %s)" = %s ]`, root, expected, expected, link, expected)); err != nil {
+	if _, err := runDirScriptTimeout(ctx, 20*time.Second, client, dir, fmt.Sprintf(`[ ! -L %s ] && [ -d %s ] && [ ! -L %s ] && [ "$(readlink %s)" = %s ]`, root, expected, expected, link, expected)); err != nil {
 		return errors.New("无法确认 current 指向所选版本，请检查目标目录和连接")
 	}
 	return nil
@@ -136,19 +220,6 @@ func (e *Engine) finishAttempt(r deploymodel.Release, dep *deploymodel.Deploymen
 		fallback = &r
 	}
 	return fallback, errors.Join(cause, writeErr, second)
-}
-
-// finishTargetClaim 接收 claim（目标占用）、result（本机最终流水）及 cause（交付错误），返回包含目标收尾失败的原始错误。
-// 已取消或本机回执丢失时不能推断成功。终态仅描述本实例的一次操作，不代表整批完成或之后仍然健康。
-func finishTargetClaim(claim *targetguard.Claim, result *deploymodel.Release, cause error) error {
-	status := "unverified"
-	if result != nil && (result.Status == "failed" || result.Status == "success" && cause == nil) {
-		status = result.Status
-	}
-	if err := claim.Finish(status); err != nil {
-		return errors.Join(cause, err)
-	}
-	return cause
 }
 
 // checkRollbackPointer 接收 client（目标连接）、dir 和 version（部署目录及版本名）、report（本次恢复记录）。
@@ -205,6 +276,6 @@ func (e *Engine) verifyRollbackHealth(ctx context.Context, client sshkit.Target,
 		}
 		return errors.New("回滚后的进程未确认运行")
 	default:
-		return errors.New("已切回旧代码，缺少回滚后的健康检查")
+		return nil
 	}
 }

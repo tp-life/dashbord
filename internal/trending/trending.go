@@ -80,7 +80,7 @@ func (w *Module) handleGitHubTrending(rw http.ResponseWriter, r *http.Request) {
 
 const (
 	defaultTrendingURL = "https://github.com/trending"
-	trendingTimeout    = 15 * time.Second
+	trendingTimeout    = 8 * time.Second
 	trendingCacheTTL   = 20 * time.Minute
 	maxTrendingBytes   = 4 << 20
 	trendingUserAgent  = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -166,14 +166,32 @@ func (w *Module) Trending(ctx context.Context, since, language string, fresh boo
 		w.trending.inflight = map[string]*trendingCall{}
 	}
 	if !fresh {
-		if ent, ok := w.trending.cache[key]; ok && time.Since(ent.fetchedAt) < trendingCacheTTL {
-			w.trending.mu.Unlock()
-			return &TrendingResponse{
-				Since:     since,
-				Language:  lang,
-				Items:     ent.items,
-				FetchedAt: ent.fetchedAt,
-			}, nil
+		if ent, ok := w.trending.cache[key]; ok {
+			if time.Since(ent.fetchedAt) < trendingCacheTTL {
+				w.trending.mu.Unlock()
+				return &TrendingResponse{
+					Since:     since,
+					Language:  lang,
+					Items:     ent.items,
+					FetchedAt: ent.fetchedAt,
+				}, nil
+			}
+			// Stale-while-revalidate: serve cached items immediately and refresh in background
+			// so Home loads never block on external GitHub scraping.
+			if len(ent.items) > 0 {
+				if _, busy := w.trending.inflight[key]; !busy {
+					call := &trendingCall{done: make(chan struct{})}
+					w.trending.inflight[key] = call
+					go w.runTrendingCall(key, since, lang, ent, true, call)
+				}
+				w.trending.mu.Unlock()
+				return &TrendingResponse{
+					Since:     since,
+					Language:  lang,
+					Items:     ent.items,
+					FetchedAt: ent.fetchedAt,
+				}, nil
+			}
 		}
 	}
 	if call, ok := w.trending.inflight[key]; ok {
@@ -190,6 +208,17 @@ func (w *Module) Trending(ctx context.Context, since, language string, fresh boo
 	stale, hasStale := w.trending.cache[key]
 	w.trending.mu.Unlock()
 
+	go w.runTrendingCall(key, since, lang, stale, hasStale, call)
+
+	select {
+	case <-call.done:
+		return call.resp, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (w *Module) runTrendingCall(key, since, lang string, stale trendingEntry, hasStale bool, call *trendingCall) {
 	defer func() {
 		w.trending.mu.Lock()
 		delete(w.trending.inflight, key)
@@ -197,7 +226,7 @@ func (w *Module) Trending(ctx context.Context, since, language string, fresh boo
 		close(call.done)
 	}()
 
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), trendingTimeout+2*time.Second)
+	fctx, cancel := context.WithTimeout(context.Background(), trendingTimeout*2+2*time.Second)
 	defer cancel()
 
 	items, fetchErr := w.fetchTrending(fctx, since, lang)
@@ -211,10 +240,10 @@ func (w *Module) Trending(ctx context.Context, since, language string, fresh boo
 				Stale:     true,
 				Warning:   simplifyTrendingErr(fetchErr),
 			}
-			return call.resp, nil
+			return
 		}
 		call.err = fmt.Errorf("获取 GitHub Trending 失败：%s", simplifyTrendingErr(fetchErr))
-		return nil, call.err
+		return
 	}
 
 	now := time.Now()
@@ -228,7 +257,6 @@ func (w *Module) Trending(ctx context.Context, since, language string, fresh boo
 		Items:     items,
 		FetchedAt: now,
 	}
-	return call.resp, nil
 }
 
 type errInvalidTrendingQuery string

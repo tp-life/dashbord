@@ -43,15 +43,16 @@ func (m *Module) WeeklyStats(ctx context.Context, from, to time.Time) (module.We
 	if !now.Before(to) {
 		now = to.Add(-time.Nanosecond)
 	}
+	evMap, err := ws.ListAllWarningEventsGrouped()
+	if err != nil {
+		return sec, err
+	}
 	for _, wn := range list {
 		if err := ctx.Err(); err != nil {
 			return sec, err
 		}
-		evs, err := ws.ListWarningEvents(wn.ID)
-		if err != nil {
-			return sec, err
-		}
-		history := evs[:0]
+		evs := evMap[wn.ID]
+		history := make([]WarningEvent, 0, len(evs))
 		for _, ev := range evs {
 			if !ev.At.After(now) {
 				history = append(history, ev)

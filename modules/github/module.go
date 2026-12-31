@@ -41,6 +41,11 @@ type Module struct {
 	starsMu sync.Mutex // star fetches and edits of the cached list
 	metaMu  sync.Mutex // read-modify-write of star metadata
 
+	inboxRefreshMu     sync.Mutex
+	inboxRefreshing    bool
+	inboxLastAttemptAt time.Time
+	inboxLastErr       string
+
 	stopMu sync.Mutex
 	modCtx context.Context // canceled by Stop(); nil when Start() was not called
 	cancel context.CancelFunc
@@ -109,7 +114,8 @@ func (m *Module) Start() {
 			if d := time.Duration(snap.PollInterval) * time.Second; d > wait {
 				wait = d
 			}
-			if ctx.Err() == nil {
+			m.recordInboxAttempt(snap)
+			if ctx.Err() == nil && snap.FetchedAt > 0 {
 				m.changed()
 			}
 		}
@@ -213,29 +219,83 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func ok(w http.ResponseWriter) { httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true}) }
 
+const inboxColdRetryBackoff = 2 * time.Minute
+
+func (m *Module) recordInboxAttempt(snap *InboxSnapshot) (shouldNotify bool) {
+	m.inboxRefreshMu.Lock()
+	defer m.inboxRefreshMu.Unlock()
+	prevErr := m.inboxLastErr
+	m.inboxLastAttemptAt = time.Now()
+	if snap != nil && snap.FetchedAt > 0 {
+		m.inboxLastErr = ""
+		return true
+	}
+	nextErr := ""
+	if snap != nil {
+		nextErr = snap.Error
+	}
+	m.inboxLastErr = nextErr
+	// Only notify once when transitioning to a new error message; never re-emit on identical failures
+	// or the frontend's github.changed listener would loop GET /api/github/inbox infinitely.
+	return nextErr != "" && nextErr != prevErr
+}
+
+func (m *Module) resetInboxAttempt() {
+	m.inboxRefreshMu.Lock()
+	m.inboxLastAttemptAt = time.Time{}
+	m.inboxLastErr = ""
+	m.inboxRefreshMu.Unlock()
+}
+
+// triggerAsyncInboxRefresh starts a singleflight background refresh when the cache is cold,
+// returning immediately so GET /api/github/inbox never blocks home rendering or starves HTTP/1.1 slots.
+func (m *Module) triggerAsyncInboxRefresh(reqCtx context.Context) {
+	m.inboxRefreshMu.Lock()
+	if m.inboxRefreshing || (!m.inboxLastAttemptAt.IsZero() && time.Since(m.inboxLastAttemptAt) < inboxColdRetryBackoff) {
+		m.inboxRefreshMu.Unlock()
+		return
+	}
+	m.inboxRefreshing = true
+	m.inboxRefreshMu.Unlock()
+
+	sctx, cancel := m.detachedSyncCtx(reqCtx, 3*time.Minute)
+	go func() {
+		defer cancel()
+		snap := m.RefreshInbox(sctx, false)
+		notify := m.recordInboxAttempt(snap)
+		m.inboxRefreshMu.Lock()
+		m.inboxRefreshing = false
+		m.inboxRefreshMu.Unlock()
+		if sctx.Err() == nil && notify {
+			m.changed()
+		}
+	}()
+}
+
 // ---------------------------------------------------------------- Inbox
 
 func (m *Module) handleInbox(w http.ResponseWriter, r *http.Request) {
 	snap := m.cachedInbox()
 	if snap.FetchedAt == 0 {
-		if !m.runDetached(r.Context(), func(ctx context.Context) {
-			snap = m.RefreshInbox(ctx, false)
-			if ctx.Err() == nil {
-				m.changed()
-			}
-		}) {
-			return
+		m.inboxRefreshMu.Lock()
+		lastErr := m.inboxLastErr
+		m.inboxRefreshMu.Unlock()
+		if snap.Error == "" && lastErr != "" {
+			snap.Error = lastErr
 		}
+		m.triggerAsyncInboxRefresh(r.Context())
 	}
 	httpx.WriteJSON(w, http.StatusOK, snap)
 }
 
 func (m *Module) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	m.resetInboxAttempt()
 	var snap *InboxSnapshot
 	if !m.runDetached(r.Context(), func(ctx context.Context) {
 		_ = m.SyncStars(ctx, false)
 		snap = m.RefreshInbox(ctx, true)
-		if ctx.Err() == nil {
+		notify := m.recordInboxAttempt(snap)
+		if ctx.Err() == nil && notify {
 			m.changed()
 		}
 	}) {
@@ -324,6 +384,8 @@ func (m *Module) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	m.resetInboxAttempt()
+	m.GH.Auth.Forget()
 	m.changed()
 	httpx.WriteJSON(w, http.StatusOK, cfg)
 }

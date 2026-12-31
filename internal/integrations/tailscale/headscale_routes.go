@@ -472,9 +472,14 @@ func (t *Integration) handleHSSetPolicy(w http.ResponseWriter, r *http.Request) 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+const (
+	hsNodesFreshTTL = 20 * time.Second
+	hsNodesStaleTTL = 2 * time.Minute
+)
+
 // CurrentHeadscaleNodes 在当前激活控制面属于已登记的 Headscale 服务时，返回该控制面注册节点列表。
 // 仅匹配与 activeControlURL 相同的控制面，避免把其他控制面的节点混入当前组网视图；
-// 查询设置短超时（2.5 秒），控制面不可达时安全降级返回 nil。
+// 使用短周期 SWR 缓存与 2.5 秒超时，避免首页与远程访问列表反复阻塞在控制面网络请求上。
 func (t *Integration) CurrentHeadscaleNodes(ctx context.Context, activeControlURL string) []headscale.Node {
 	if t.st == nil {
 		return nil
@@ -486,9 +491,67 @@ func (t *Integration) CurrentHeadscaleNodes(ctx context.Context, activeControlUR
 	if want == "" || strings.Contains(want, "controlplane.tailscale.com") {
 		return nil
 	}
+
+	t.hsNodesMu.Lock()
+	gen := t.hsNodesGen
+	if t.hsNodesKey == want && !t.hsNodesAt.IsZero() {
+		age := time.Since(t.hsNodesAt)
+		if age < hsNodesFreshTTL {
+			cp := append([]headscale.Node(nil), t.hsNodesVal...)
+			t.hsNodesMu.Unlock()
+			return cp
+		}
+		if age < hsNodesStaleTTL {
+			cp := append([]headscale.Node(nil), t.hsNodesVal...)
+			shouldRefresh := !t.hsNodesRefreshing
+			if shouldRefresh {
+				t.hsNodesRefreshing = true
+			}
+			t.hsNodesMu.Unlock()
+			if shouldRefresh {
+				go func() {
+					bgCtx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+					defer cancel()
+					nodes, ok := t.fetchHeadscaleNodesUncached(bgCtx, want)
+					t.hsNodesMu.Lock()
+					if t.hsNodesGen == gen {
+						if ok {
+							t.hsNodesKey = want
+							t.hsNodesVal = nodes
+							t.hsNodesAt = time.Now()
+						}
+						t.hsNodesRefreshing = false
+					}
+					t.hsNodesMu.Unlock()
+				}()
+			}
+			return cp
+		}
+	}
+	t.hsNodesMu.Unlock()
+
+	nodes, ok := t.fetchHeadscaleNodesUncached(ctx, want)
+	if !ok {
+		return nil
+	}
+	t.hsNodesMu.Lock()
+	if t.hsNodesGen == gen {
+		t.hsNodesKey = want
+		t.hsNodesVal = nodes
+		t.hsNodesAt = time.Now()
+		t.hsNodesRefreshing = false
+	}
+	t.hsNodesMu.Unlock()
+	return append([]headscale.Node(nil), nodes...)
+}
+
+func (t *Integration) fetchHeadscaleNodesUncached(ctx context.Context, want string) ([]headscale.Node, bool) {
+	norm := func(u string) string {
+		return strings.TrimRight(strings.ToLower(strings.TrimSpace(u)), "/")
+	}
 	profiles, err := t.st.ListTailscaleControlProfiles()
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	var matchID string
 	for _, p := range profiles {
@@ -498,17 +561,17 @@ func (t *Integration) CurrentHeadscaleNodes(ctx context.Context, activeControlUR
 		}
 	}
 	if matchID == "" {
-		return nil
+		return nil, false
 	}
 	cc, _, err := t.resolveHeadscaleClient(matchID)
 	if err != nil || cc == nil {
-		return nil
+		return nil, false
 	}
 	qCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	nodes, err := cc.ListNodes(qCtx)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	return nodes
+	return nodes, true
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { BookOpen, Flame } from 'lucide-react'
 import { authLostEvent } from '@workbench/shell'
 import { useLiveEvent } from '../runtime'
@@ -25,20 +25,29 @@ export function BooksReadingWidget({ active }: { active: boolean }) {
   const [books, setBooks] = useState<Book[] | null>(() => booksCache?.books ?? null)
   const [device, setDevice] = useState(() => booksCache?.device ?? '')
   const [stats, setStats] = useState<BookStats | null>(() => booksCache?.stats ?? null)
+  const abortRef = useRef<AbortController | null>(null)
   const load = useCallback((force = false) => {
-    if (!force && booksCache && Date.now() - booksCache.at < 3_000) return
-    booksApi.list({ status: 'reading' }).then(
+    if (!force && booksCache && Date.now() - booksCache.at < 15_000) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    const { signal } = ctl
+    booksApi.list({ status: 'reading' }, signal).then(
       (r) => {
+        if (signal.aborted) return
         const last = (b: Book) => Math.max(0, ...(b.progress || []).map((p) => new Date(p.updated_at).getTime()))
         const nextBooks = [...r.books].sort((a, b) => last(b) - last(a)).slice(0, 4)
         booksCache = { books: nextBooks, device: r.device_id, stats: booksCache?.stats ?? null, at: Date.now() }
         setBooks(nextBooks)
         setDevice(r.device_id)
       },
-      () => setBooks((p) => p ?? []),
+      () => {
+        if (!signal.aborted) setBooks((p) => p ?? [])
+      },
     )
-    booksApi.stats(7).then(
+    booksApi.stats(7, signal).then(
       (nextStats) => {
+        if (signal.aborted) return
         if (booksCache) booksCache = { ...booksCache, stats: nextStats }
         setStats(nextStats)
       },
@@ -46,7 +55,12 @@ export function BooksReadingWidget({ active }: { active: boolean }) {
     )
   }, [])
   useEffect(() => {
-    if (active) load(false)
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    load(false)
+    return () => abortRef.current?.abort()
   }, [active, load])
   useLiveEvent((m) => {
     if (m.type === 'books.changed' || m.type === 'reset') {

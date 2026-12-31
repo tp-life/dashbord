@@ -614,8 +614,8 @@ export const assetsApi = {
   browseSource: (id: string, prefix = '') =>
     api<BrowseResult>(`/api/assets/sources/${encodeURIComponent(id)}/browse?prefix=${encodeURIComponent(prefix)}`),
 
-  listItems: (params: AssetFilterParams) =>
-    api<{ items: AssetView[]; total: number }>(`/api/assets/items${buildQuery(params)}`),
+  listItems: (params: AssetFilterParams, signal?: AbortSignal) =>
+    api<{ items: AssetView[]; total: number }>(`/api/assets/items${buildQuery(params)}`, { signal }),
   getItem: (id: string) =>
     api<{ item: AssetView; markers: AssetMarker[] }>(`/api/assets/items/${encodeURIComponent(id)}`),
   updateItem: (id: string, patch: Record<string, unknown>) =>
@@ -892,7 +892,7 @@ export const assetsApi = {
     }),
 
   // Phase 3: Storage Analytics & SHA-256 Deduplication
-  storageAnalytics: () => api<AssetStorageAnalytics>('/api/assets/analytics/storage'),
+  storageAnalytics: (signal?: AbortSignal) => api<AssetStorageAnalytics>('/api/assets/analytics/storage', { signal }),
   duplicateGroups: () => api<{ groups: AssetDuplicateGroup[]; total_groups: number; reclaimable_bytes: number }>('/api/assets/analytics/duplicates'),
   mergeDuplicates: (body: { keep_id: string; remove_ids: string[]; delete_remote?: boolean }) =>
     api<{ item: AssetView; merged: number; remote_deleted: number; failed: AssetItemFailure[] }>('/api/assets/analytics/duplicates/merge', {

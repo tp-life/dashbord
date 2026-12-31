@@ -230,10 +230,10 @@ export const notesApi = {
   /** Opens (creating when missing) the daily note for date, YYYY-MM-DD in local time. */
   openDaily: (date: string) => api<{ note_id: string; date: string }>('/api/notes/daily/open', { method: 'POST', body: JSON.stringify({ date }) }),
   /** q 为可选搜索词。返回在线目录或断网时的普通副本，认证和权限错误直接向上传递。 */
-  list: (q = '') => {
+  list: (q = '', signal?: AbortSignal) => {
     const scope = offlineScope()
-    return api<{ notes: Note[] }>(`/api/notes${q ? `?q=${encodeURIComponent(q)}` : ''}`)
-      .then(r => r.notes, err => fallbackList(scope, q, err))
+    return api<{ notes: Note[] }>(`/api/notes${q ? `?q=${encodeURIComponent(q)}` : ''}`, { signal })
+      .then(r => r.notes, err => (signal?.aborted ? Promise.reject(err) : fallbackList(scope, q, err)))
   },
   /** id 为页面编号，读取失败时仅在网络错误且身份未变时使用本机普通副本。 */
   get: (id: string) => offlineAwareRead(offlineScope(), id, api<Note>(`/api/notes/${id}`, { headers: unlockHeaders(id) })),

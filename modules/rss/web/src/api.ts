@@ -149,7 +149,7 @@ function listParams(lq: ListQuery, before?: string): string {
 }
 
 export const rssApi = {
-  feeds: () => api<{ feeds: Feed[] }>('/api/rss/feeds').then((r) => r.feeds),
+  feeds: (signal?: AbortSignal) => api<{ feeds: Feed[] }>('/api/rss/feeds', { signal }).then((r) => r.feeds),
   subscribe: (body: { url: string; kind?: FeedKind; folder?: string; title?: string }) => api<Feed>('/api/rss/feeds', { method: 'POST', body: JSON.stringify(body) }),
   updateFeed: (id: string, patch: { title?: string; folder?: string; full_text?: FullTextMode }) => api<Feed>(`/api/rss/feeds/${id}`, { method: 'PUT', body: JSON.stringify(patch) }),
   removeFeed: (id: string) => api<{ articles: number }>(`/api/rss/feeds/${id}`, { method: 'DELETE' }),
@@ -157,8 +157,8 @@ export const rssApi = {
   /** Fetch one feed again, keeping its latest entries even when older than the retention. */
   backfill: (feedId: string) => api<{ added: number; failed: number }>('/api/rss/refresh', { method: 'POST', body: JSON.stringify({ feed_id: feedId, backfill: true }) }),
   refresh: (feedId?: string) => api<{ feeds: number; added: number; failed: number }>('/api/rss/refresh', { method: 'POST', body: JSON.stringify({ feed_id: feedId || '' }) }),
-  articles: (lq: ListQuery, before?: string, limit = 50) =>
-    api<{ articles: Article[]; next: string }>(`/api/rss/articles?${listParams(lq, before)}&limit=${limit}`),
+  articles: (lq: ListQuery, before?: string, limit = 50, signal?: AbortSignal) =>
+    api<{ articles: Article[]; next: string }>(`/api/rss/articles?${listParams(lq, before)}&limit=${limit}`, { signal }),
   later: () => api<{ items: Article[]; total: number }>('/api/rss/later'),
   search: (q: string, limit = 20) => api<{ articles: Article[] }>(`/api/rss/articles?q=${encodeURIComponent(q)}&limit=${limit}`).then((r) => r.articles),
   article: (id: string) => api<ArticleDetail>(`/api/rss/articles/${id}`),

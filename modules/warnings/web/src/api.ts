@@ -71,12 +71,12 @@ export const LEVEL_META: Record<WarningLevel, { label: string; badge: string; bo
 }
 
 export const warningsApi = {
-  list: (params?: { status?: string; scene?: string }) => {
+  list: (params?: { status?: string; scene?: string }, signal?: AbortSignal) => {
     const q = new URLSearchParams()
     if (params?.status) q.set('status', params.status)
     if (params?.scene) q.set('scene', params.scene)
     const qs = q.toString()
-    return api<{ warnings: Warning[] }>(`/api/warnings${qs ? '?' + qs : ''}`).then((r) => r.warnings || [])
+    return api<{ warnings: Warning[] }>(`/api/warnings${qs ? '?' + qs : ''}`, { signal }).then((r) => r.warnings || [])
   },
   get: (id: string) => api<Warning>(`/api/warnings/${encodeURIComponent(id)}`),
   create: (body: { text: string; detail?: string; level?: WarningLevel; scenes?: string[]; source_kind?: 'manual' | 'note'; source_note_id?: string }) =>

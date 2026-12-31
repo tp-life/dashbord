@@ -133,12 +133,12 @@ export const localDate = (d = new Date()) => {
 const json = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) })
 
 export const booksApi = {
-  list: (q: { status?: string; q?: string; tag?: string } = {}) => {
+  list: (q: { status?: string; q?: string; tag?: string } = {}, signal?: AbortSignal) => {
     const p = new URLSearchParams()
     if (q.status) p.set('status', q.status)
     if (q.q) p.set('q', q.q)
     if (q.tag) p.set('tag', q.tag)
-    return api<{ books: Book[]; device_id: string }>('/api/books/?' + p.toString())
+    return api<{ books: Book[]; device_id: string }>('/api/books/?' + p.toString(), { signal })
   },
   get: (id: string) => api<{ book: Book; device_id: string }>('/api/books/' + id),
   update: (id: string, patch: Partial<Pick<Book, 'title' | 'author' | 'language' | 'publisher' | 'pages' | 'status' | 'tags' | 'rating'>> & { cover?: string }) =>
@@ -163,7 +163,7 @@ export const booksApi = {
   exportNote: (id: string, colors: string[] = []) =>
     api<{ note_id: string; title: string }>('/api/books/' + id + '/export-note?colors=' + encodeURIComponent(colors.join(',')), { method: 'POST' }),
   exportMarkdownURL: (id: string, colors: string[] = []) => '/api/books/' + id + '/export.md?colors=' + encodeURIComponent(colors.join(',')),
-  stats: (days = 30) => api<BookStats>(`/api/books/stats?days=${days}&today=${localDate()}`),
+  stats: (days = 30, signal?: AbortSignal) => api<BookStats>(`/api/books/stats?days=${days}&today=${localDate()}`, { signal }),
   files: () => api<BookFilesOverview>('/api/books/files'),
   settings: () => api<BooksLocalSettings>('/api/books/settings'),
   saveSettings: (s: BooksLocalSettings) => api<BooksLocalSettings>('/api/books/settings', { method: 'PUT', body: JSON.stringify(s) }),

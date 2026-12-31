@@ -93,7 +93,7 @@ export interface Release {
 const repoPath = (full: string) => '/repos/' + full.split('/').map(encodeURIComponent).join('/')
 
 export const githubApi = {
-  inbox: () => api<InboxSnapshot>('/api/github/inbox'),
+  inbox: (signal?: AbortSignal) => api<InboxSnapshot>('/api/github/inbox', { signal }),
   refresh: () => post<InboxSnapshot>('/refresh'),
   markRead: (id: string) => post(`/notifications/${encodeURIComponent(id)}/read`),
   readAll: () => post('/read-all'),

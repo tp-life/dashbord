@@ -1,8 +1,13 @@
 import { configureFeatures, configureHostUI, configureMedia, configureRouting, configureShellHost } from '@workbench/shell'
+import { installConnectorFetchMux } from './connectorFetchMux'
 import { reviewedShellApi } from './restoreReview'
 import { BUILTIN_BY_ID } from './builtinModules'
 import { flagshipRouting } from './routing'
 import { isDesktop } from './desktop'
+
+// Multiplex connector SSE streams and coalesce burst connector GETs before any plugin mounts,
+// preventing multiple Home plugin widgets from exhausting the browser's 6 HTTP/1.1 connections.
+installConnectorFetchMux()
 
 /** 在其他模块加载前装配旗舰服务。内核的恢复调用通过宿主协议复核，其他 API 使用原有实现。 */
 configureShellHost({ keyPrefix: 'dashbord', api: reviewedShellApi, isDesktop })

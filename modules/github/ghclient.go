@@ -62,6 +62,8 @@ type TokenSettingsProvider interface {
 	GetGitHubTokenSettings() (GitHubTokenSettings, error)
 }
 
+const ghMissTTL = 30 * time.Second
+
 // Auth resolves a GitHub token from settings PAT or `gh auth token` CLI with 5-minute caching.
 type Auth struct {
 	settings TokenSettingsProvider
@@ -71,7 +73,8 @@ type Auth struct {
 	mu       sync.Mutex
 	cached   string
 	cachedAt time.Time
-	badGH    string // gh CLI token rejected with 401; skipped while a saved PAT exists
+	ghMissAt time.Time // negative cache so missing/logged-out gh CLI is not spawned repeatedly
+	badGH    string    // gh CLI token rejected with 401; skipped while a saved PAT exists
 }
 
 func NewAuth(settings TokenSettingsProvider) *Auth {
@@ -114,8 +117,9 @@ func (a *Auth) Token(ctx context.Context) (string, string, error) {
 		return t, SourceGH, nil
 	}
 	bad := a.badGH
+	skipGH := !a.ghMissAt.IsZero() && time.Since(a.ghMissAt) < ghMissTTL
 	a.mu.Unlock()
-	if a.GHToken != nil {
+	if a.GHToken != nil && !skipGH {
 		if t, err := a.GHToken(ctx); err == nil && t != "" {
 			if t == bad && pat != "" {
 				return pat, SourcePAT, nil
@@ -125,8 +129,14 @@ func (a *Auth) Token(ctx context.Context) (string, string, error) {
 				a.badGH = ""
 			}
 			a.cached, a.cachedAt = t, time.Now()
+			a.ghMissAt = time.Time{}
 			a.mu.Unlock()
 			return t, SourceGH, nil
+		}
+		if ctx.Err() == nil {
+			a.mu.Lock()
+			a.ghMissAt = time.Now()
+			a.mu.Unlock()
 		}
 	}
 	if pat != "" {
@@ -139,6 +149,7 @@ func (a *Auth) Forget() {
 	a.mu.Lock()
 	a.cached = ""
 	a.cachedAt = time.Time{}
+	a.ghMissAt = time.Time{}
 	a.mu.Unlock()
 }
 

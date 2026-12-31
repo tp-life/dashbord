@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bell } from 'lucide-react'
 import { authLostEvent } from '@workbench/shell'
 import { useLiveEvent } from './runtime'
@@ -21,23 +21,43 @@ export function GitHubInboxWidget({ active = true }: { active?: boolean }) {
   ensureGithubAuthReset()
   const [snap, setSnap] = useState<InboxSnapshot | null>(() => githubInboxCache?.snap ?? null)
   const [error, setError] = useState('')
+  const abortRef = useRef<AbortController | null>(null)
+  const liveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const load = useCallback((force = false) => {
     if (!active) return
-    if (!force && githubInboxCache && Date.now() - githubInboxCache.at < 3_000) return
-    githubApi.inbox().then(
+    if (!force && githubInboxCache && Date.now() - githubInboxCache.at < 15_000) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    githubApi.inbox(ctl.signal).then(
       (s) => {
+        if (ctl.signal.aborted) return
         githubInboxCache = { snap: s, at: Date.now() }
         setSnap(s)
         setError('')
       },
-      (e) => setError(errText(e, '加载失败')),
+      (e) => {
+        if (!ctl.signal.aborted) setError(errText(e, '加载失败'))
+      },
     )
   }, [active])
-  useEffect(() => { load(false) }, [load])
+  useEffect(() => {
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    load(false)
+    return () => abortRef.current?.abort()
+  }, [active, load])
+  useEffect(() => () => {
+    if (liveTimer.current) clearTimeout(liveTimer.current)
+  }, [])
   useLiveEvent((ev) => {
     if (ev.type === 'github.changed' || ev.type === 'reset') {
       githubInboxCache = null
-      load(true)
+      if (!active) return
+      if (liveTimer.current) clearTimeout(liveTimer.current)
+      liveTimer.current = setTimeout(() => load(true), 500)
     }
   })
   const items = snap?.items || []

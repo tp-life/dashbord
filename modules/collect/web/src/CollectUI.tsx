@@ -66,9 +66,9 @@ import {
 
 // ---------------------------------------------------------------- tags
 
-import { excerptPlain, reloadTags, TagChip, useCollectTags } from './tags'
+import { excerptPlain, reloadTags, SourceText, TagChip, useCollectTags } from './tags'
 
-export { excerptPlain, reloadTags, TagChip, useCollectTags }
+export { excerptPlain, reloadTags, SourceText, TagChip, useCollectTags }
 
 /** Tag names editor with autocomplete; values are display names (created on save). */
 export function TagInput({ value, onChange, autoFocus }: { value: string[]; onChange: (v: string[]) => void; autoFocus?: boolean }) {
@@ -183,20 +183,6 @@ export function KindBadge({ kind }: { kind: CollectKind }) {
       {M.label}
     </span>
   )
-}
-
-export function SourceText({ item, link = true }: { item: CollectItem; link?: boolean }) {
-  const key = sourceKey(item.source)
-  const site = item.meta?.site || hostOf(item.url)
-  const label = item.source_label || site || SOURCE_LABEL[key] || key
-  if (link && key === 'note' && item.source.length > 5) {
-    return (
-      <button type="button" className="truncate hover:underline" onClick={() => openLink({ module: 'notes', tab: item.source.slice(5) })}>
-        {label || '笔记'}
-      </button>
-    )
-  }
-  return <span className="truncate">{label}</span>
 }
 
 function Favicon({ item }: { item: CollectItem }) {

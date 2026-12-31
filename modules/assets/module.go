@@ -76,6 +76,11 @@ type Module struct {
 	jobsOnce sync.Once
 	jobs     *jobManager
 
+	analyticsMu  sync.Mutex
+	analyticsVal AssetStorageAnalytics
+	analyticsAt  time.Time
+	analyticsGen uint64
+
 	stopMu sync.Mutex
 	stop   chan struct{}
 }
@@ -166,7 +171,15 @@ func (m *Module) localAllowed() bool {
 	return m.LocalAllowed()
 }
 
+func (m *Module) invalidateAnalyticsCache() {
+	m.analyticsMu.Lock()
+	m.analyticsAt = time.Time{}
+	m.analyticsGen++
+	m.analyticsMu.Unlock()
+}
+
 func (m *Module) changed(summary string) {
+	m.invalidateAnalyticsCache()
 	if m.Events != nil {
 		m.Events.Publish(events.Event{Type: TypeAssetsChanged, Source: m.ID(), Summary: summary})
 	}

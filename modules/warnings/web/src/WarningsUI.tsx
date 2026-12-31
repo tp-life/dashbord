@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { authLostEvent } from '@workbench/shell'
 import {
   AlertOctagon,
@@ -577,40 +577,91 @@ function AllWarningsModal({ onClose, onReload }: { onClose: () => void; onReload
   )
 }
 
+// ---------------------------------------------------------------- Shared active-warnings loader (dedupes Banner + Home Widget)
+
+let warningsWidgetCache: { items: Warning[]; at: number } | null = null
+let warningsInflight: Promise<Warning[]> | null = null
+let warningsAuthBound = false
+function ensureWarningsAuthReset() {
+  if (warningsAuthBound || typeof window === 'undefined') return
+  warningsAuthBound = true
+  window.addEventListener(authLostEvent(), () => {
+    warningsWidgetCache = null
+    warningsInflight = null
+  })
+}
+
+function fetchActiveWarnings(force = false): Promise<Warning[]> {
+  ensureWarningsAuthReset()
+  if (!force && warningsWidgetCache && Date.now() - warningsWidgetCache.at < 15_000) {
+    return Promise.resolve(warningsWidgetCache.items)
+  }
+  if (!force && warningsInflight) {
+    return warningsInflight
+  }
+  const p = warningsApi
+    .list({ status: 'active' })
+    .then((next) => {
+      warningsWidgetCache = { items: next, at: Date.now() }
+      return next
+    })
+    .finally(() => {
+      if (warningsInflight === p) warningsInflight = null
+    })
+  warningsInflight = p
+  return p
+}
+
 // ---------------------------------------------------------------- Home Critical Banner
 
 export function CriticalWarningsBanner() {
-  const [items, setItems] = useState<Warning[]>([])
+  ensureWarningsAuthReset()
+  const [items, setItems] = useState<Warning[]>(() => (warningsWidgetCache?.items || []).filter((w) => w.level === 'critical'))
   const [idx, setIdx] = useState(0)
   const [detail, setDetail] = useState<Warning | null>(null)
   const [relapsing, setRelapsing] = useState<Warning | null>(null)
+  const hostRef = useRef<HTMLDivElement | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
 
-  const load = useCallback(() => {
-    warningsApi
-      .list({ status: 'active' })
-      .then((list) => setItems(list.filter((w) => w.level === 'critical')))
+  const load = useCallback((force = false) => {
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    fetchActiveWarnings(force)
+      .then((list) => {
+        if (!ctl.signal.aborted) setItems(list.filter((w) => w.level === 'critical'))
+      })
       .catch(() => {})
   }, [])
 
   useEffect(() => {
-    load()
+    load(false)
+    return () => abortRef.current?.abort()
   }, [load])
   useLiveEvent((m) => {
-    if (m.type === 'warnings.changed' || m.type === 'reset') load()
+    if (m.type === 'warnings.changed' || m.type === 'reset') {
+      warningsWidgetCache = null
+      // Skip background fetches while Home is detached inside HomeModule's off-screen portal.
+      if (hostRef.current && !hostRef.current.isConnected) return
+      load(true)
+    }
   })
 
   useEffect(() => {
     if (items.length <= 1) return
-    const t = setInterval(() => setIdx((i) => (i + 1) % items.length), 8000)
+    const t = setInterval(() => {
+      if (document.hidden || (hostRef.current && !hostRef.current.isConnected)) return
+      setIdx((i) => (i + 1) % items.length)
+    }, 8000)
     return () => clearInterval(t)
   }, [items.length])
 
-  if (items.length === 0) return null
+  if (items.length === 0) return <div ref={hostRef} hidden />
   const cur = items[idx % items.length]
 
   return (
     <>
-      <div className="mb-4">
+      <div ref={hostRef} className="mb-4">
         <Notice
           tone="error"
           icon={AlertOctagon}
@@ -646,23 +697,13 @@ export function CriticalWarningsBanner() {
           </button>
         </Notice>
       </div>
-      {detail && <WarningDetailModal warning={detail} onClose={() => setDetail(null)} onReload={load} />}
-      {relapsing && <WarningActionModal warning={relapsing} mode="relapse" onClose={() => setRelapsing(null)} onDone={load} />}
+      {detail && <WarningDetailModal warning={detail} onClose={() => setDetail(null)} onReload={() => load(true)} />}
+      {relapsing && <WarningActionModal warning={relapsing} mode="relapse" onClose={() => setRelapsing(null)} onDone={() => load(true)} />}
     </>
   )
 }
 
 // ---------------------------------------------------------------- Home Widget
-
-let warningsWidgetCache: { items: Warning[]; at: number } | null = null
-let warningsAuthBound = false
-function ensureWarningsAuthReset() {
-  if (warningsAuthBound || typeof window === 'undefined') return
-  warningsAuthBound = true
-  window.addEventListener(authLostEvent(), () => {
-    warningsWidgetCache = null
-  })
-}
 
 export function WarningsWidget({ active }: { active: boolean }) {
   ensureWarningsAuthReset()
@@ -672,20 +713,32 @@ export function WarningsWidget({ active }: { active: boolean }) {
   const [manageOpen, setManageOpen] = useState(false)
   const [detail, setDetail] = useState<Warning | null>(null)
   const [action, setAction] = useState<{ w: Warning; mode: 'relapse' | 'resolve' | 'pause' } | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
 
   const load = useCallback((force = false) => {
-    if (!force && warningsWidgetCache && Date.now() - warningsWidgetCache.at < 3_000) return
-    warningsApi
-      .list({ status: 'active' })
+    if (!force && warningsWidgetCache && Date.now() - warningsWidgetCache.at < 15_000) {
+      setItems(warningsWidgetCache.items)
+      return
+    }
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    fetchActiveWarnings(force)
       .then((next) => {
-        warningsWidgetCache = { items: next, at: Date.now() }
-        setItems(next)
+        if (!ctl.signal.aborted) setItems(next)
       })
-      .catch(() => setItems((p) => p ?? []))
+      .catch(() => {
+        if (!ctl.signal.aborted) setItems((p) => p ?? [])
+      })
   }, [])
 
   useEffect(() => {
-    if (active) load(false)
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    load(false)
+    return () => abortRef.current?.abort()
   }, [active, load])
   useLiveEvent((m) => {
     if (m.type === 'warnings.changed' || m.type === 'reset') {

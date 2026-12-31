@@ -1,8 +1,6 @@
-/** 发布控制台只负责选择参数与显示当前任务，提交和断线核对由部署模块统一处理。 */
-import { environmentLabel, needsEnvironmentReview } from '../environments'
-import { ArchiveRunField } from './ArchiveRunField'
+/** 发布控制台负责选择参数并直接启动发布任务，实时输出任务日志。 */
+import { environmentLabel } from '../environments'
 import { useDeploySubmission } from '../deploySubmission'
-import { checkedArtifacts, checkedRollbackVersions } from '../deliveryImpact'
 import { updateProjectConfig } from '../projectConfig'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -25,7 +23,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { api, formatBytes, formatTime, isLocalHost } from '../runtime'
+import { api, formatBytes, formatTime } from '../runtime'
 import { useEscape } from '../runtime'
 import { ConfigurationHistory } from './ConfigurationHistory'
 import { FolderPickerModal } from './FolderPickerModal'
@@ -59,7 +57,6 @@ export function DeployModal({
   const [tab, setTab] = useState<'build' | 'artifact' | 'config' | 'rollback'>('build')
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [archiveError, setArchiveError] = useState('')
-  const [ciRun, setCIRun] = useState('')
   const [selectedArtifactId, setSelectedArtifactId] = useState('')
   const [notes, setNotes] = useState('')
   const [skipBuild, setSkipBuild] = useState(false)
@@ -95,7 +92,7 @@ export function DeployModal({
       onTasksChange()
       onFinished()
     },
-  }, Boolean(deployment && tab === 'artifact' && !isLocalHost(deployment.host_id) && !needsEnvironmentReview(deployment) && selectedArtifactId && ciRun && !overrideConfigs.length))
+  })
   const blocked = submissionBlocked || copying
   const endRef = useRef<HTMLDivElement | null>(null)
 
@@ -135,20 +132,20 @@ export function DeployModal({
     setSharedOpen(false)
     setSharedHint('')
     setTab(deployment.process_mode === 'legacy' ? 'config' : 'build')
-    // 切换实例或项目时丢弃旧归档及运行号。迟到的列表不能为另一处发布自动选包。
+    // 切换实例或项目时丢弃旧归档列表。
     const request = new AbortController()
-    setCIRun('')
     setArtifacts([])
     setArchiveError('')
     setSelectedArtifactId('')
     api<Artifact[]>(`/api/projects/${deployment.project_id}/artifacts`, { signal: request.signal })
       .then((list) => {
         if (request.signal.aborted) return
-        setArtifacts(checkedArtifacts(deployment.project_id, list))
-        if (list.length > 0) setSelectedArtifactId(list[0].id)
+        const items = list || []
+        setArtifacts(items)
+        if (items.length > 0) setSelectedArtifactId(items[0].id)
       })
       .catch(() => {
-        if (!request.signal.aborted) setArchiveError('无法核对本项目的归档列表，请重新打开发布窗口。')
+        if (!request.signal.aborted) setArchiveError('无法加载本项目的归档列表，请重新打开发布窗口。')
       })
 
     if (deployment.process_mode !== 'legacy') {
@@ -160,11 +157,8 @@ export function DeployModal({
     )
     if (existing) {
       follow(existing.id)
-    } else {
-      // 快捷发布与创建后发布共用入口。未分配或高风险实例仅打开控制台，等待用户明确提交。
-      if (autoStart && !needsEnvironmentReview(deployment) && deployment.process_mode !== 'legacy') {
-        startTask({ mode: 'deploy', build_now: true, skip_build: !hasBuildCmd, incremental: true, action: 'deploy' })
-      }
+    } else if (autoStart && deployment.process_mode !== 'legacy') {
+      startTask({ mode: 'deploy', build_now: true, skip_build: !hasBuildCmd, incremental: true, action: 'deploy' })
     }
     return () => request.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -199,15 +193,13 @@ export function DeployModal({
     setOverrideConfigs((prev) => (prev.includes(relPath) ? prev.filter((p) => p !== relPath) : [...prev, relPath]))
   }
 
-  /** 接收 payload（Record，发布、同步或回滚参数），返回 Promise<void>。版本冲突时只显示错误，不重新提交。 */
   const startTask = async (payload: Record<string, any>) => {
     await submit({
       kind: 'single',
       ...payload,
       project_id: deployment.project_id,
       deployment_id: deployment.id,
-      expected_versions: { [deployment.id]: draftVersion },
-    }, [deployment], payload.artifact_id ? artifacts.find(item => item.id === payload.artifact_id) : undefined)
+    })
   }
 
   /** 接收 ver（string，未修剪的目标版本），返回预览完成的 Promise，预览失败由统一提交区提示。 */
@@ -546,11 +538,11 @@ export function DeployModal({
                   {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
                   {!hasBuildCmd || skipBuild || overridePath.trim()
                     ? incremental
-                      ? '预览增量部署'
-                      : '预览全量部署'
+                      ? '立即增量部署'
+                      : '立即全量部署'
                     : incremental
-                    ? '预览构建与增量部署'
-                    : '预览构建与全量部署'}
+                    ? '立即构建与增量部署'
+                    : '立即构建与全量部署'}
                 </button>
               </div>
             </div>
@@ -578,7 +570,7 @@ export function DeployModal({
                           <input
                             type="radio"
                             checked={selectedArtifactId === a.id}
-                            onChange={() => { setSelectedArtifactId(a.id); setCIRun('') }}
+                            onChange={() => setSelectedArtifactId(a.id)}
                           />
                           <div>
                             <div className="flex items-center gap-2 font-mono font-medium text-ink">
@@ -599,8 +591,6 @@ export function DeployModal({
                       </label>
                     ))}
                   </div>
-                  <ArchiveRunField value={ciRun} change={setCIRun} disabled={blocked}
-                    commit={artifacts.find(item => item.id === selectedArtifactId)?.git_commit} />
                   <div className="flex justify-end">
                     <button
                       disabled={blocked || !selectedArtifactId}
@@ -609,8 +599,6 @@ export function DeployModal({
                           mode: 'deploy',
                           build_now: false,
                           artifact_id: selectedArtifactId,
-                          artifact_sha256: artifacts.find(item => item.id === selectedArtifactId)?.sha256,
-                          ci_run: ciRun || undefined,
                           incremental,
                           override_configs: overrideConfigs,
                           action: 'deploy',
@@ -619,7 +607,7 @@ export function DeployModal({
                       className="ui-btn ui-btn-primary"
                     >
                       {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Archive className="h-4 w-4" />}
-                      预览归档发布
+                      立即部署选中产物
                     </button>
                   </div>
                 </>
@@ -638,7 +626,7 @@ export function DeployModal({
                 className="ui-btn ui-btn-primary"
               >
                 {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Settings2 className="h-4 w-4" />}
-                预览配置发布
+                同步配置并重启
               </button>
             </div>
           )}
@@ -767,12 +755,11 @@ function RollbackVersions({ id, version, current, blocked, preview }: {
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
 
-  /** 无参数，返回终止本次读取的清理函数。网络失败和实例版本变化都需要人工重新核对。 */
   useEffect(() => {
     const request = new AbortController()
-    api<unknown>(`/api/deployments/${encodeURIComponent(id)}/remote-releases?expected_version=${encodeURIComponent(version)}`, { signal: request.signal })
-      .then(data => {
-        if (!request.signal.aborted) setVersions(checkedRollbackVersions(id, version, data))
+    api<{ versions?: string[] }>(`/api/deployments/${encodeURIComponent(id)}/remote-releases`, { signal: request.signal })
+      .then((data) => {
+        if (!request.signal.aborted) setVersions(data?.versions || [])
       })
       .catch(() => {
         if (!request.signal.aborted) setFailed(true)
@@ -818,7 +805,7 @@ function RollbackVersions({ id, version, current, blocked, preview }: {
               className="flex items-center gap-1 rounded-md border border-hairline bg-tone-warn-soft px-2.5 py-1 text-xs text-tone-warn hover:opacity-90/25 disabled:opacity-40"
             >
               <RotateCcw className="h-3 w-3" />
-              预览回滚到此版
+              秒级回滚到此版
             </button>
           </div>
         )

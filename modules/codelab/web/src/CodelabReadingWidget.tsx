@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { FolderGit2 } from 'lucide-react'
 import { authLostEvent } from '@workbench/shell'
 import { useLiveEvent } from './runtime'
@@ -19,19 +19,33 @@ function ensureCodelabAuthReset() {
 export function CodelabReadingWidget({ active = true }: { active?: boolean }) {
   ensureCodelabAuthReset()
   const [repos, setRepos] = useState<CodelabRepo[] | null>(() => codelabCache?.repos ?? null)
+  const abortRef = useRef<AbortController | null>(null)
   const load = useCallback((force = false) => {
     if (!active) return
-    if (!force && codelabCache && Date.now() - codelabCache.at < 3_000) return
+    if (!force && codelabCache && Date.now() - codelabCache.at < 15_000) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
     codelabApi
-      .listRepos()
+      .listRepos(ctl.signal)
       .then((r) => {
+        if (ctl.signal.aborted) return
         const next = r.items || []
         codelabCache = { repos: next, at: Date.now() }
         setRepos(next)
       })
-      .catch(() => setRepos((p) => p ?? []))
+      .catch(() => {
+        if (!ctl.signal.aborted) setRepos((p) => p ?? [])
+      })
   }, [active])
-  useEffect(() => { load(false) }, [load])
+  useEffect(() => {
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    load(false)
+    return () => abortRef.current?.abort()
+  }, [active, load])
   useLiveEvent((ev) => {
     if (ev.type === 'codelab.changed' || ev.type === 'reset') {
       codelabCache = null

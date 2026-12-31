@@ -487,8 +487,19 @@ func (m *Module) clusters() ([]ClusterView, error) {
 	}
 	in := clusterInput{Items: onList(items, srcs, now), Samples: samples, Keywords: keywords, Seen: seen, Merges: merges, Baseline: baseline, Now: now}
 	groups := groupItems(in.Items, merges)
-	if err := m.st.SetHotClusterIDs(assignClusterIDs(groups)); err != nil {
-		return nil, err
+	assigned := assignClusterIDs(groups)
+	// Only write rows whose cluster_id actually changed so read-only GET /hot/aggregate and
+	// Summary() avoid unnecessary SQLite write transactions on cache.db.
+	changedIDs := make(map[string]string)
+	for _, it := range in.Items {
+		if cid, ok := assigned[it.ID]; ok && it.ClusterID != cid {
+			changedIDs[it.ID] = cid
+		}
+	}
+	if len(changedIDs) > 0 {
+		if err := m.st.SetHotClusterIDs(changedIDs); err != nil {
+			return nil, err
+		}
 	}
 	m.view, m.viewKey, m.viewAt = rankClusters(groups, in), key.String(), now
 	return m.view, nil

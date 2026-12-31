@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/records"
@@ -40,14 +41,21 @@ func manifestSHA256(fp string) string {
 }
 
 func readTargetManifest(client sshkit.Target, depDir, manifestPath string) map[string]string {
+	return readTargetManifestContext(context.Background(), client, depDir, manifestPath)
+}
+
+func readTargetManifestContext(ctx context.Context, client sshkit.Target, depDir, manifestPath string) map[string]string {
 	out := map[string]string{}
-	raw, err := client.ReadRemoteFile(manifestPath)
-	if err != nil || strings.TrimSpace(raw) == "" {
-		if fallback, fErr := runDirScript(client, depDir, "cat "+sshkit.ShellQuote(manifestPath)+" 2>/dev/null || true"); fErr == nil {
-			raw = fallback
+	if client.IsLocal() && sshkit.IsLocalPathUserWritable(depDir) {
+		raw, err := client.ReadRemoteFile(manifestPath)
+		if err == nil && strings.TrimSpace(raw) != "" {
+			_ = json.Unmarshal([]byte(raw), &out)
 		}
+		return out
 	}
-	if strings.TrimSpace(raw) != "" {
+	// 单次限时命令读取清单元数据，文件不存在时直接返回空串，避免两次无超时 sudo 往返。
+	raw, err := runDirScriptTimeout(ctx, 20*time.Second, client, depDir, fmt.Sprintf("if [ -f %s ]; then cat %s 2>/dev/null || true; fi", sshkit.ShellQuote(manifestPath), sshkit.ShellQuote(manifestPath)))
+	if err == nil && strings.TrimSpace(raw) != "" {
 		_ = json.Unmarshal([]byte(raw), &out)
 	}
 	return out
@@ -114,6 +122,11 @@ const maxConfigHashBytes = 16 << 20 // 16 MiB cap for automatic config SHA-256 c
 // in a single target round-trip so Deploy can skip packing already-initialized paths and the UI can
 // display initialization / config diff status.
 func ProbeTargetSharedState(client sshkit.Target, dep *deploymodel.Deployment, rules []deploymodel.SharedPathRule) *SharedTargetState {
+	return ProbeTargetSharedStateContext(context.Background(), client, dep, rules)
+}
+
+// ProbeTargetSharedStateContext 在 ctx 约束下探测目标机共享路径状态，施加 30 秒超时以免半开连接挂起。
+func ProbeTargetSharedStateContext(ctx context.Context, client sshkit.Target, dep *deploymodel.Deployment, rules []deploymodel.SharedPathRule) *SharedTargetState {
 	st := newSharedTargetState()
 	if client == nil || dep == nil || len(rules) == 0 {
 		return st
@@ -191,7 +204,7 @@ fi
 `, qBak, qShared, qShared, qCur, qCur, qKey, qKey, maxConfigHashBytes, qKey))
 	}
 
-	out, err := runDirScript(client, depDir, sb.String())
+	out, err := runDirScriptTimeout(ctx, 30*time.Second, client, depDir, sb.String())
 	if err != nil {
 		return st
 	}

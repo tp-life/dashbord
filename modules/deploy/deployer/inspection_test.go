@@ -41,32 +41,14 @@ func TestReleaseObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := st.GetProject(before.ProjectID)
+	r, err := eng.Deploy(t.Context(), d.ID, deployer.DeployOptions{SkipBuild: true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := st.GetHost(before.HostID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	binding, _, err := deployer.BindReleaseTarget(before, p, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := deployer.WithConfirmation(t.Context(), map[string]deployer.TargetBinding{d.ID: binding})
-	r, err := eng.Deploy(ctx, d.ID, deployer.DeployOptions{SkipBuild: true}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	after, err := st.GetDeployment(d.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx = deployer.WithReviewedSource(ctx, deployer.ReviewedSource{ArtifactID: r.ArtifactID, SHA256: after.CurrentArtifactSHA256})
 	for _, sample := range []int32{0, 1, 2} {
 		requests.Store(0)
 		mode.Store(sample)
-		err := eng.ObserveRelease(ctx, before, r, time.Nanosecond)
+		err := eng.ObserveRelease(t.Context(), before, r, time.Nanosecond)
 		if (err != nil) != (sample != 0) || requests.Load() != 1 {
 			t.Fatalf("观察样本 %d 请求次数 %d 结果 %v", sample, requests.Load(), err)
 		}
@@ -116,5 +98,34 @@ func TestManualInspection(t *testing.T) {
 	v := views[d.ID]
 	if err != nil || v.Pointer != "drift" || v.Status != "running" || v.Health != "failed" || current.CurrentRelease != "previous" {
 		t.Fatal(v, err)
+	}
+}
+
+// TestDeployRecordsImmediateRuntimeSignal 验证发版成功后无需再次手动巡检，RuntimeSignals 即可立即读到运行中、指向一致及健康通过证据。
+func TestDeployRecordsImmediateRuntimeSignal(t *testing.T) {
+	eng, st, d, _ := releaseFixture(t)
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer endpoint.Close()
+
+	d.HealthCheckType, d.HealthCheckTarget = "http", endpoint.URL
+	if _, err := st.UpdateDeployment(d.ID, *d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Deploy(t.Context(), d.ID, deployer.DeployOptions{SkipBuild: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.GetDeployment(d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signals, err := st.RuntimeSignals(t.Context(), []deploymodel.Deployment{*after}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := signals[d.ID]
+	if !sig.Reachable || sig.Status != "running" || sig.Pointer != "matched" || sig.Health != "passed" || sig.CheckedAt == nil {
+		t.Fatalf("expected immediate post-deploy runtime signal, got %+v", sig)
 	}
 }

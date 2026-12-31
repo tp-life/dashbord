@@ -56,9 +56,8 @@ type Server struct {
 	// integration); nil means keys must be typed in.
 	TailnetKey TailnetKeyFunc
 
-	// 草稿复制和进程控制使用独立的确认集合，同一实例的两种操作不能互相领取许可。
+	// 草稿复制确认集合。
 	copies          controlReviews
-	controls        controlReviews
 	recovery        recoveryBook
 	inspectMu       sync.Mutex
 	inspectEnabled  bool
@@ -158,10 +157,6 @@ func (s *Server) Start() {
 	s.inspectMu.Lock()
 	s.inspectEnabled = true
 	s.copies.setEnabled(true)
-	s.controls.setEnabled(true)
-	if s.DeployTasks != nil {
-		s.DeployTasks.SetDeliveryEnabled(true)
-	}
 	s.inspectMu.Unlock()
 	if s.AutoInspectMinutes != nil {
 		if min := s.AutoInspectMinutes(); min > 0 {
@@ -175,10 +170,6 @@ func (s *Server) Stop() {
 	s.inspectMu.Lock()
 	s.inspectEnabled = false
 	s.copies.setEnabled(false)
-	s.controls.setEnabled(false)
-	if s.DeployTasks != nil {
-		s.DeployTasks.SetDeliveryEnabled(false)
-	}
 	s.inspectInterval = 0
 	s.recovery.reset(0)
 	if s.inspectCancel != nil {
@@ -238,8 +229,21 @@ func (s *Server) reloadAutoInspect(minutes int) {
 	s.inspectCancel = cancel
 	s.inspectInterval = interval
 	s.recovery.reset(interval)
-	// 无参定时任务，无返回值。串行处理每轮巡检，超时或取消时不得沿用旧观察。
+	// 无参定时任务，无返回值。开启后立即执行首轮巡检，随后按周期串行刷新，超时或取消时不得沿用旧观察。
 	go func() {
+		runOnce := func() {
+			if s.Store == nil {
+				return
+			}
+			runCtx, runCancel := context.WithTimeout(ctx, 45*time.Second)
+			defer runCancel()
+			summary, err := monitor.InspectAllWithProbes(runCtx, s.Store, s.processCtrl(), s.probeFRP)
+			s.processRecovery(runCtx, summary)
+			if err == nil {
+				s.notifyInspection()
+			}
+		}
+		runOnce()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -247,13 +251,7 @@ func (s *Server) reloadAutoInspect(minutes int) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				runCtx, runCancel := context.WithTimeout(ctx, 45*time.Second)
-				summary, err := monitor.InspectAllWithProbes(runCtx, s.Store, s.processCtrl(), s.probeFRP)
-				s.processRecovery(runCtx, summary)
-				if err == nil {
-					s.notifyInspection()
-				}
-				runCancel()
+				runOnce()
 			}
 		}
 	}()
@@ -331,13 +329,9 @@ func (s *Server) Mount(r chi.Router) {
 		r.Delete("/deployments/{id}", s.audited("删除部署实例", s.handleDeleteDeployment))
 		r.Post("/deployments/{id}/check", s.handleCheckDeployment)
 		r.Post("/deployments/{id}/inspect-health", s.handleInspectHealth)
-		r.Post("/deployments/{id}/target-receipt", s.audited("核对目标机发布回执", s.handleTargetReceipt))
 		r.Get("/deployments/{id}/recovery", s.handleRecovery)
 		r.Post("/deployments/{id}/recovery", s.audited("设置实例有限恢复", s.handleRecovery))
-		// 确认路径独立，避免新版页面把预览误发到旧服务的直接执行入口。
-		r.Post("/deployments/{id}/control/preview", s.handleControlPreview)
-		r.Post("/deployments/{id}/control/confirm", s.audited("控制部署实例", s.handleControlDeployment))
-		r.Post("/deployments/{id}/control", s.audited("过期实例控制入口", rejectUnreviewedControl))
+		r.Post("/deployments/{id}/control", s.audited("控制部署实例", s.handleControlDeployment))
 		r.Get("/deployments/{id}/releases", s.handleListReleases)
 		r.Get("/deployments/{id}/remote-releases", s.handleListRemoteReleases)
 		r.Get("/deployments/{id}/config-preview", s.handleConfigPreview)
@@ -354,7 +348,6 @@ func (s *Server) Mount(r chi.Router) {
 
 		// Detached Background Deploy Tasks (Single & Multi-Instance Batch)
 		r.Get("/deploy-tasks", s.handleListDeployTasks)
-		r.Post("/deploy-tasks/review", s.handleReviewDeployTask)
 		r.Post("/deploy-tasks", s.audited("提交部署任务", s.handleStartDeployTask))
 		r.Post("/deploy-tasks/clear", s.handleClearFinishedDeployTasks)
 		r.Get("/deploy-tasks/{id}", s.handleGetDeployTask)
@@ -1184,16 +1177,7 @@ func (s *Server) handleListRemoteReleases(w http.ResponseWriter, r *http.Request
 	if !s.checkLocalHostAllowed(w, dep.HostID) {
 		return
 	}
-	// 用户打开弹窗后可能发生改绑。先按页面版本拒绝，避免仅为读取历史而连接新目标。
-	// 旧客户端没有携带页面版本，仍然绑定本次授权查询并在远端读取后再次核实。
-	if query := r.URL.Query(); query.Has("expected_version") {
-		expected, parseErr := time.Parse(time.RFC3339Nano, query.Get("expected_version"))
-		if parseErr != nil || !dep.UpdatedAt.Equal(expected) {
-			writeErr(w, http.StatusConflict, delivery.ErrTargetChanged)
-			return
-		}
-	}
-	versions, err := s.Deployer.ListRemoteReleasesChecked(r.Context(), id, dep.UpdatedAt)
+	versions, err := s.Deployer.ListRemoteReleases(r.Context(), id)
 	if errors.Is(err, delivery.ErrTargetChanged) {
 		writeErr(w, http.StatusConflict, err)
 		return

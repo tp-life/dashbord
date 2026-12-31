@@ -114,26 +114,33 @@ export function WeeklyReviewWidget({ active }: { active: boolean }) {
   const [savingSettings, setSavingSettings] = useState(false)
 
   const revision = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
   /** 无参数，返回 Promise<void>。刷新失败只提示当前请求的错误，旧请求不能恢复过期的笔记内容。 */
   const load = useCallback(async () => {
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
     const current = ++revision.current
     setLoading(true)
     setError('')
     try {
-      const res = await api<WeeklyCurrentResponse>('/api/workspace/weekly/current')
-      if (current === revision.current) setData(res)
+      const res = await api<WeeklyCurrentResponse>('/api/workspace/weekly/current', { signal: ctl.signal })
+      if (!ctl.signal.aborted && current === revision.current) setData(res)
     } catch (e: any) {
-      if (current === revision.current) setError(e?.message || '加载每周回顾失败')
+      if (!ctl.signal.aborted && current === revision.current) setError(e?.message || '加载每周回顾失败')
     } finally {
-      if (current === revision.current) setLoading(false)
+      if (!ctl.signal.aborted && current === revision.current) setLoading(false)
     }
   }, [])
 
-  /** 切离首页或开关变更即作废原响应。无参数，清理函数只更新本地请求序号，不抛错。 */
+  /** 切离首页或开关变更即作废并中止在途请求，释放 HTTP/1.1 连接并清掉旧笔记视图。 */
   useEffect(() => {
     setData(null)
     if (active) void load()
-    return () => { revision.current += 1 }
+    return () => {
+      revision.current += 1
+      abortRef.current?.abort()
+    }
   }, [active, notesEnabled, load])
 
   /** 接收宿主事件，失权后立即隐藏关联内容。只在当前页面可见时刷新，错误由 load 提示。 */

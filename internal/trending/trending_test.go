@@ -1,12 +1,14 @@
 package trending
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -163,4 +165,72 @@ func TestTrendingCacheStaleAndHTTP(t *testing.T) {
 	if code, _, _ = get("/workspace/github-trending?language=../etc"); code != http.StatusBadRequest {
 		t.Fatalf("invalid language: got %d, want 400", code)
 	}
+}
+
+func TestTrendingSWRAndCallerCancel(t *testing.T) {
+	gate := make(chan struct{})
+	var hits atomic.Int32
+	w := New()
+	w.TrendingClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			hits.Add(1)
+			<-gate
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = rec.WriteString(sampleTrendingHTML)
+			return rec.Result(), nil
+		}),
+	}
+
+	// Cold request must respect caller context cancellation promptly.
+	cctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := w.Trending(cctx, "daily", "", false); err == nil {
+		t.Fatal("expected context deadline error on slow cold fetch")
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("caller cancel did not unblock promptly: %v", time.Since(start))
+	}
+
+	// Release the in-flight fetch so cache populates.
+	close(gate)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		w.trending.mu.Lock()
+		_, ok := w.trending.cache["daily|"]
+		w.trending.mu.Unlock()
+		if ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Expire cache and verify stale-while-revalidate returns immediately while refreshing in background.
+	gate2 := make(chan struct{})
+	w.TrendingClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			hits.Add(1)
+			<-gate2
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = rec.WriteString(sampleTrendingHTML)
+			return rec.Result(), nil
+		}),
+	}
+	w.trending.mu.Lock()
+	ent := w.trending.cache["daily|"]
+	ent.fetchedAt = time.Now().Add(-trendingCacheTTL - time.Minute)
+	w.trending.cache["daily|"] = ent
+	w.trending.mu.Unlock()
+
+	start = time.Now()
+	resp, err := w.Trending(context.Background(), "daily", "", false)
+	if err != nil || len(resp.Items) != 2 {
+		t.Fatalf("SWR response: %v %+v", err, resp)
+	}
+	if time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("SWR blocked on background refresh: %v", time.Since(start))
+	}
+	close(gate2)
 }

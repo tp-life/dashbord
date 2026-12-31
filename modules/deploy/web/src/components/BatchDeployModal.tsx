@@ -1,8 +1,6 @@
-/** 发布控制台只负责选择参数与显示当前任务，提交和断线核对由部署模块统一处理。 */
-import { environmentLabel, needsEnvironmentReview } from '../environments'
-import { ArchiveRunField } from './ArchiveRunField'
+/** 批量发布弹窗直接提交任务并实时展示各实例进度与日志。 */
+import { environmentLabel } from '../environments'
 import { useDeploySubmission } from '../deploySubmission'
-import { checkedArtifacts } from '../deliveryImpact'
 import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Layers, Loader2, Minimize2, MinusCircle, Rocket, Square, X, XCircle } from 'lucide-react'
 import { api } from '../runtime'
@@ -43,7 +41,6 @@ export function BatchDeployModal({
   const [mode, setMode] = useState<'build' | 'skip_build' | 'artifact' | 'config_sync'>('build')
   const [artifacts, setArtifacts] = useState<Artifact[]>([])
   const [archiveError, setArchiveError] = useState('')
-  const [ciRun, setCIRun] = useState('')
   const [artifactId, setArtifactId] = useState('')
   const [notes, setNotes] = useState('')
 
@@ -71,30 +68,26 @@ export function BatchDeployModal({
     setFilterDepId('all')
     setIncremental(true)
     setMode(project.service_type === 'legacy' ? 'config_sync' : project.build_command?.trim() ? 'build' : 'skip_build')
-    // 切换实例或项目时丢弃旧归档及运行号。迟到的列表不能为另一处发布自动选包。
     const request = new AbortController()
-    setCIRun('')
     setArtifacts([])
     setArchiveError('')
     setArtifactId('')
     api<Artifact[]>(`/api/projects/${project.id}/artifacts`, { signal: request.signal })
       .then((list) => {
         if (request.signal.aborted) return
-        setArtifacts(checkedArtifacts(project.id, list))
-        if (list.length > 0) setArtifactId(list[0].id)
+        const items = list || []
+        setArtifacts(items)
+        if (items.length > 0) setArtifactId(items[0].id)
       })
       .catch(() => {
-        if (!request.signal.aborted) setArchiveError('无法核对本项目的归档列表，如需分发已有包，请重新打开发布窗口。')
+        if (!request.signal.aborted) setArchiveError('无法加载本项目的归档列表，如需分发已有包，请重新打开发布窗口。')
       })
 
     const existing = deployTasks.find((t) => t.status === 'running' && t.kind === 'batch' && t.project_id === project.id)
     if (existing) {
       follow(existing.id)
-    } else {
-      // 整批核对后再开始，不能悄悄删去需确认的目标，导致滚动发布只执行一部分。
-      if (autoStart && ids.length > 0 && instances.every(d => !needsEnvironmentReview(d))) {
-        startBatch(ids, 'rolling', project.service_type === 'legacy' ? 'config_sync' : project.build_command?.trim() ? 'build' : 'skip_build', '', 1, 0)
-      }
+    } else if (autoStart && ids.length > 0) {
+      startBatch(ids, 'rolling', project.service_type === 'legacy' ? 'config_sync' : project.build_command?.trim() ? 'build' : 'skip_build', '', 1, 0)
     }
     return () => request.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -124,17 +117,10 @@ export function BatchDeployModal({
   ) => {
     // 空编号代表从头构建。已有包模式缺少选择时不能隐式改成执行构建命令。
     if (ids.length === 0 || (runMode === 'artifact' && !chosenArtId)) return
-    // 仅提交选中实例的版本。清单缺项由服务端拒绝，不能让部分选择静默回退到当前版本。
-    const versions: Record<string, string> = Object.create(null)
-    const selection = new Set(ids)
-    const targets = instances.filter(instance => selection.has(instance.id))
-    for (const instance of targets) versions[instance.id] = instance.updated_at
-    const archive = runMode === 'artifact' ? artifacts.find(item => item.id === chosenArtId) : undefined
     await submit({
       kind: 'batch',
       project_id: project.id,
       deployment_ids: ids,
-      expected_versions: versions,
       strategy: strat,
       stop_on_error: true,
       rollout: {
@@ -147,10 +133,8 @@ export function BatchDeployModal({
       skip_build: runMode === 'skip_build',
       incremental,
       artifact_id: runMode === 'artifact' ? chosenArtId : '',
-      artifact_sha256: archive?.sha256,
-      ci_run: runMode === 'artifact' && ciRun ? ciRun : undefined,
       notes: notes.trim(),
-    }, targets, archive)
+    })
   }
 
   /** 无参数，返回 Promise<void>。只中止已知正在运行的任务，请求失败时仍以后台状态为准。 */
@@ -345,7 +329,7 @@ export function BatchDeployModal({
                 <select
                   disabled={blocked}
                   value={artifactId}
-                  onChange={(e) => { setArtifactId(e.target.value); setCIRun('') }}
+                  onChange={(e) => setArtifactId(e.target.value)}
                   className="ui-select font-mono"
                 >
                   {artifacts.map((a) => (
@@ -354,8 +338,6 @@ export function BatchDeployModal({
                     </option>
                   ))}
                 </select>
-                <ArchiveRunField value={ciRun} change={setCIRun} disabled={blocked}
-                  commit={artifacts.find(item => item.id === artifactId)?.git_commit} />
               </div>
             ) : (
               <div className="sm:col-span-3">
@@ -392,7 +374,7 @@ export function BatchDeployModal({
                 className="ui-btn ui-btn-primary"
               >
                 {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
-                预览批量发布 ({selectedIds.length})
+                开始批量发布 ({selectedIds.length})
               </button>
             </div>
           </div>

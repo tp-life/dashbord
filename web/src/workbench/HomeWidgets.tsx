@@ -77,46 +77,90 @@ export function AgendaWidget({ active }: { active: boolean }) {
     writeWidgetCache<AgendaCache>('agenda', { ...prev, ...patch })
   }, [])
 
-  const load = useCallback(() => {
-    scheduleApi.upcoming(7).then(
+  const abortRef = useRef<AbortController | null>(null)
+  const todosAbortRef = useRef<AbortController | null>(null)
+  const liveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const loadTodos = useCallback((force = false) => {
+    if (!force && isWidgetCacheFresh('agenda:todos', 15_000)) return
+    todosAbortRef.current?.abort()
+    const ctl = new AbortController()
+    todosAbortRef.current = ctl
+    todoApi.list({ view: 'all' }, ctl.signal).then(
+      (next) => {
+        if (ctl.signal.aborted) return
+        writeWidgetCache('agenda:todos', true)
+        patchAgendaCache({ todos: next })
+        setTodos(next)
+      },
+      () => {
+        if (!ctl.signal.aborted) setTodos((p) => p ?? [])
+      },
+    )
+  }, [patchAgendaCache])
+
+  const load = useCallback((force = false) => {
+    if (!force && isWidgetCacheFresh('agenda', 15_000)) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    const { signal } = ctl
+    scheduleApi.upcoming(7, signal).then(
       (list) => {
+        if (signal.aborted) return
         const next = list.filter((o) => !o.done && (new Date(o.end) > new Date() || o.all_day))
         patchAgendaCache({ items: next })
         setItems(next)
       },
-      () => setItems((p) => p ?? []),
-    )
-    todoApi.list({ view: 'all' }).then(
-      (next) => {
-        patchAgendaCache({ todos: next })
-        setTodos(next)
+      () => {
+        if (!signal.aborted) setItems((p) => p ?? [])
       },
-      () => setTodos((p) => p ?? []),
     )
     todoApi.projectTasks({ status: 'open' }).then(
       (next) => {
+        if (signal.aborted) return
         patchAgendaCache({ projectTasks: next })
         setProjectTasks(next)
       },
       () => {},
     )
-    todoApi.lists().then(
+    todoApi.lists(signal).then(
       (r) => {
+        if (signal.aborted) return
         patchAgendaCache({ todoLists: r.lists, counts: r.counts })
         setTodoLists(r.lists)
         setCounts(r.counts)
       },
       () => {},
     )
-  }, [patchAgendaCache])
+    if (view === 'todos') loadTodos(force)
+  }, [patchAgendaCache, view, loadTodos])
+
   useEffect(() => {
-    if (!active) return
-    return startPolling(load, 60000) // drop finished events as time passes
+    if (!active) {
+      abortRef.current?.abort()
+      todosAbortRef.current?.abort()
+      return
+    }
+    const stop = startPolling(() => load(false), 60_000) // drop finished events as time passes
+    return () => {
+      stop()
+      abortRef.current?.abort()
+      todosAbortRef.current?.abort()
+    }
   }, [active, load])
+  useEffect(() => {
+    if (active && view === 'todos') loadTodos(false)
+  }, [active, view, loadTodos])
+  useEffect(() => () => {
+    if (liveTimer.current) clearTimeout(liveTimer.current)
+  }, [])
   useLiveEvent((m) => {
     if (m.type === 'schedule.changed' || m.type === 'projects.changed' || m.type === 'reset') {
       invalidateWidgetCache('agenda')
-      if (active) load()
+      if (!active) return
+      if (liveTimer.current) clearTimeout(liveTimer.current)
+      liveTimer.current = setTimeout(() => load(true), 400)
     }
   })
 
@@ -167,7 +211,7 @@ export function AgendaWidget({ active }: { active: boolean }) {
       const res = await todoApi.toggle(id, !curDone)
       if (res.next) notify(`已完成「${title}」，已生成下次待办`)
       else if (res.completed.done) notify(`已完成待办：${title}`)
-      load()
+      load(true)
     } catch (e: any) {
       notify('更新待办失败：' + e.message, true)
     }
@@ -177,7 +221,7 @@ export function AgendaWidget({ active }: { active: boolean }) {
     try {
       await planApi.updateTask(tk.id, { ...taskInput(tk), status: 'done' })
       notify(`已完成项目任务 #${tk.number}：${tk.title}`)
-      load()
+      load(true)
     } catch (e: any) {
       notify('更新项目任务失败：' + e.message, true)
     }
@@ -230,7 +274,7 @@ export function AgendaWidget({ active }: { active: boolean }) {
           defaultMode={view === 'todos' ? 'todo' : 'event'}
           lists={todoLists}
           compact
-          onCreated={load}
+          onCreated={() => load(true)}
           onDetail={(initial) => setDialog({ initial })}
           onDetailTodo={(initial, asTask) => setTodoDlg({ initial, asProjectTask: !!asTask })}
           placeholder={view === 'todos' ? '快记待办：买咖啡 / 周五 交周报 !高' : '明天 15:00 周会 / 输入「待办 」快记待办'}
@@ -363,7 +407,7 @@ export function AgendaWidget({ active }: { active: boolean }) {
         )}
       </div>
       <Suspense fallback={null}>
-        {dialog && <EventDialog event={dialog.event} initial={dialog.initial} onClose={() => setDialog(null)} onSaved={load} />}
+        {dialog && <EventDialog event={dialog.event} initial={dialog.initial} onClose={() => setDialog(null)} onSaved={() => load(true)} />}
         {todoDlg && (
           <TodoDialog
             todo={todoDlg.todo}
@@ -371,7 +415,7 @@ export function AgendaWidget({ active }: { active: boolean }) {
             defaultAsProjectTask={todoDlg.asProjectTask}
             lists={todoLists}
             onClose={() => setTodoDlg(null)}
-            onSaved={load}
+            onSaved={() => load(true)}
             onPromote={(td) => setPromoteTodo(td)}
           />
         )}
@@ -382,10 +426,10 @@ export function AgendaWidget({ active }: { active: boolean }) {
             task={editingTask}
             onOpenProject={() => openLink({ module: 'projects', tab: editingTask.project_id, ref: 'tab:plan' })}
             onClose={() => setEditingTask(null)}
-            onSaved={load}
+            onSaved={() => load(true)}
           />
         )}
-        {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={load} />}
+        {promoteTodo && <PromoteTodoDialog todo={promoteTodo} onClose={() => setPromoteTodo(null)} onPromoted={() => load(true)} />}
       </Suspense>
     </Widget>
   )
@@ -394,18 +438,30 @@ export function AgendaWidget({ active }: { active: boolean }) {
 /** Quick capture plus pinned and recently edited notes. */
 export function NotesWidget({ active }: { active: boolean }) {
   const [notes, setNotes] = useState<Note[] | null>(() => readWidgetCache<Note[]>('notes') ?? null)
+  const abortRef = useRef<AbortController | null>(null)
   const load = useCallback((force = false) => {
-    if (!force && isWidgetCacheFresh('notes', 3_000)) return
-    notesApi.list().then(
+    if (!force && isWidgetCacheFresh('notes', 15_000)) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    notesApi.list('', ctl.signal).then(
       (next) => {
+        if (ctl.signal.aborted) return
         writeWidgetCache('notes', next)
         setNotes(next)
       },
-      () => setNotes((p) => p ?? []),
+      () => {
+        if (!ctl.signal.aborted) setNotes((p) => p ?? [])
+      },
     )
   }, [])
   useEffect(() => {
-    if (active) load(false)
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    load(false)
+    return () => abortRef.current?.abort()
   }, [active, load])
   useLiveEvent((m) => {
     if (m.type === 'notes.changed' || m.type === 'reset') {
@@ -463,20 +519,29 @@ export function RSSWidget({ active }: { active: boolean }) {
   const initial = readWidgetCache<RssCache>('rss')
   const [items, setItems] = useState<Article[] | null>(() => initial?.items ?? null)
   const [unread, setUnread] = useState(() => initial?.unread ?? 0)
+  const abortRef = useRef<AbortController | null>(null)
   const load = useCallback((force = false) => {
-    if (!force && isWidgetCacheFresh('rss', 3_000)) return
+    if (!force && isWidgetCacheFresh('rss', 15_000)) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    const { signal } = ctl
     rssApi
-      .articles({ selection: { kind: 'unread' }, unreadOnly: true, q: '' }, undefined, 8)
+      .articles({ selection: { kind: 'unread' }, unreadOnly: true, q: '' }, undefined, 8, signal)
       .then(
         (r) => {
+          if (signal.aborted) return
           const prev = readWidgetCache<RssCache>('rss') ?? { items: null, unread: 0 }
           writeWidgetCache<RssCache>('rss', { ...prev, items: r.articles })
           setItems(r.articles)
         },
-        () => setItems((p) => p ?? []),
+        () => {
+          if (!signal.aborted) setItems((p) => p ?? [])
+        },
       )
-    rssApi.feeds().then(
+    rssApi.feeds(signal).then(
       (f) => {
+        if (signal.aborted) return
         const nextUnread = f.reduce((s, x) => s + x.unread, 0)
         const prev = readWidgetCache<RssCache>('rss') ?? { items: null, unread: 0 }
         writeWidgetCache<RssCache>('rss', { ...prev, unread: nextUnread })
@@ -486,7 +551,12 @@ export function RSSWidget({ active }: { active: boolean }) {
     )
   }, [])
   useEffect(() => {
-    if (active) load(false)
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    load(false)
+    return () => abortRef.current?.abort()
   }, [active, load])
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
@@ -674,12 +744,17 @@ export function GitHubTrendingWidget({ active }: { active: boolean }) {
 
   useEnterOnChange(listRef, since, ENTER_Y, 180)
 
+  const abortRef = useRef<AbortController | null>(null)
   const fetchSince = useCallback(async (target: TrendingSince, fresh = false) => {
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
     setLoading(true)
     try {
       const qs = new URLSearchParams({ since: target })
       if (fresh) qs.set('fresh', '1')
-      const res = await api<TrendingResponse>(`/api/workspace/github-trending?${qs.toString()}`)
+      const res = await api<TrendingResponse>(`/api/workspace/github-trending?${qs.toString()}`, { signal: ctl.signal, timeoutMs: 18_000 })
+      if (ctl.signal.aborted) return
       setCache((prev) => {
         const next = { ...prev, [target]: res }
         writeWidgetCache('github-trending', next)
@@ -687,17 +762,25 @@ export function GitHubTrendingWidget({ active }: { active: boolean }) {
       })
       setErrors((prev) => ({ ...prev, [target]: undefined }))
     } catch (e: any) {
+      if (ctl.signal.aborted) return
       setErrors((prev) => ({ ...prev, [target]: e?.message || '请求失败' }))
     } finally {
-      setLoading(false)
+      if (abortRef.current === ctl) {
+        abortRef.current = null
+        setLoading(false)
+      }
     }
   }, [])
 
   useEffect(() => {
-    if (!active) return
-    if (!cache[since]) {
-      fetchSince(since, false)
+    if (!active) {
+      abortRef.current?.abort()
+      return
     }
+    if (!cache[since]) {
+      void fetchSince(since, false)
+    }
+    return () => abortRef.current?.abort()
   }, [active, since, cache, fetchSince])
 
   const selectSince = (next: TrendingSince) => {

@@ -15,7 +15,7 @@ function ensureHotCacheAuthReset() {
   window.addEventListener(authLostEvent(), () => hotWidgetCache.clear())
 }
 
-const HOT_DEDUP_MS = 3_000
+const HOT_DEDUP_MS = 15_000
 
 export function HotRisingWidget({ active }: { active: boolean }) {
   ensureHotCacheAuthReset()
@@ -25,6 +25,7 @@ export function HotRisingWidget({ active }: { active: boolean }) {
   const [selected, setSelected] = useState<HotCluster | null>(null)
   const [seen, setSeen] = useState<Set<string>>(() => new Set())
   const seq = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
 
   const load = useCallback((force = false) => {
     const cached = hotWidgetCache.get(cat)
@@ -32,10 +33,13 @@ export function HotRisingWidget({ active }: { active: boolean }) {
       setItems(cached.items)
       if (!force && Date.now() - cached.at < HOT_DEDUP_MS) return
     }
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
     const n = ++seq.current
-    hotApi.aggregate({ category: cat }).then(
+    hotApi.aggregate({ category: cat }, ctl.signal).then(
       (r) => {
-        if (n !== seq.current) return
+        if (ctl.signal.aborted || n !== seq.current) return
         const list = r.clusters || []
         const rising = list.filter((c) => c.rising || c.is_new).slice(0, 8)
         // Top topics fill up a quiet hour, marked as such.
@@ -45,15 +49,21 @@ export function HotRisingWidget({ active }: { active: boolean }) {
         setItems(next)
         setError('')
       },
-      (e) => n === seq.current && setError(e.message),
+      (e) => {
+        if (!ctl.signal.aborted && n === seq.current) setError(e.message)
+      },
     )
   }, [cat])
 
   useEffect(() => {
-    if (!active) return
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
     const cached = hotWidgetCache.get(cat)
     setItems(cached?.items ?? null)
     load(false)
+    return () => abortRef.current?.abort()
   }, [active, cat, load])
   useLiveEvent((m) => {
     if (m.type === 'hot.changed' || m.type === 'reset') {

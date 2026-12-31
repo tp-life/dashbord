@@ -70,6 +70,10 @@ func InspectInstanceChecked(ctx context.Context, st records.Records, ctrl LocalP
 // inspectPointer 接收 client（当前连接）和 d（实例），返回版本目录匹配、漂移或空值，无异常。
 // 仅读取本实例的 current 链接。直接镜像、存量服务和未确认过版本的目标没有可信目录基线，不猜测运行版本。
 func inspectPointer(client sshkit.Target, d *deploymodel.Deployment) string {
+	return inspectPointerContext(context.Background(), client, d)
+}
+
+func inspectPointerContext(ctx context.Context, client sshkit.Target, d *deploymodel.Deployment) string {
 	version := d.CurrentRelease
 	if version == "" || version == "." || version == ".." || path.Base(version) != version || d.ProcessMode == "legacy" ||
 		d.ProcessMode == "docker" && (d.DockerConfig.DeployMode == "image" || d.DockerConfig.DeployMode == "" && d.DockerConfig.Image != "") {
@@ -77,7 +81,7 @@ func inspectPointer(client sshkit.Target, d *deploymodel.Deployment) string {
 	}
 	dir := d.EffectiveRemoteDir()
 	link := sshkit.ShellQuote(path.Join(dir, "current"))
-	target, err := client.Run("test -d " + link + " && readlink " + link)
+	target, err := sshkit.RunTargetContext(ctx, client, "test -d "+link+" && readlink "+link)
 	if err != nil {
 		return ""
 	}

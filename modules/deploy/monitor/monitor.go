@@ -17,7 +17,6 @@ import (
 	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/records"
 	"dashbord/modules/deploy/svcmgr"
-	"dashbord/modules/deploy/targetguard"
 	"dashbord/modules/hostkit/model"
 	"dashbord/modules/hostkit/sshkit"
 	hostsvc "dashbord/modules/hostkit/svcmgr"
@@ -141,7 +140,9 @@ func probeAndKeepClient(ctx context.Context, st records.Records, host *deploymod
 // probeWithClient 以 ctx（上下文）、st（仓储）、host（档案）、client（连接）、probe（可选组件端口）和 started（time.Time，拨号前时刻）刷新状态。
 // 返回本轮快照及保存错误。网络探测不占用数据库事务，组件不可用不影响通用巡检。
 func probeWithClient(ctx context.Context, st records.Records, host *deploymodel.Host, client *sshkit.Client, probe ComponentProbe, started time.Time) (*ProbeResult, error) {
-	out, runErr := client.RunPOSIXScript(hostProbeScript)
+	scriptCtx, cancelScript := context.WithTimeout(ctx, 20*time.Second)
+	out, runErr := client.RunPOSIXScriptContext(scriptCtx, hostProbeScript)
+	cancelScript()
 	if runErr != nil {
 		return recordProbeFailure(ctx, st, host, started, true, runErr)
 	}
@@ -158,7 +159,9 @@ func probeWithClient(ctx context.Context, st records.Records, host *deploymodel.
 	sudoOK := true
 	sudoNotice := ""
 	if host.Username != "root" {
-		sOut, sErr := client.RunSudo("id -u")
+		sudoCtx, cancelSudo := context.WithTimeout(ctx, 10*time.Second)
+		sOut, sErr := client.RunSudoStream(sudoCtx, "id -u", nil)
+		cancelSudo()
 		if sErr != nil || lastLine(sOut) != "0" {
 			sudoOK = false
 			sudoNotice = sudoFailureNotice(host, kv["OS_FAMILY"], sOut, sErr)
@@ -187,10 +190,14 @@ func probeWithClient(ctx context.Context, st records.Records, host *deploymodel.
 }
 
 func runDockerOnTarget(client sshkit.Target, cmd string) (string, error) {
+	return runDockerOnTargetContext(context.Background(), client, cmd)
+}
+
+func runDockerOnTargetContext(ctx context.Context, client sshkit.Target, cmd string) (string, error) {
 	if client.IsLocal() && !sshkit.LocalDockerNeedsSudo(client) {
-		return client.Run(cmd)
+		return sshkit.RunTargetContext(ctx, client, cmd)
 	}
-	return client.RunSudo(cmd)
+	return client.RunSudoStream(ctx, cmd, nil)
 }
 
 // CheckDeploymentStatus 使用 ctx（请求上下文）与 st（仓储）按 deploymentID（实例标识）检查目标，返回实例或读取错误。缺少本机端口时报告未知。
@@ -217,9 +224,16 @@ func CheckDeploymentWithController(ctx context.Context, st records.Records, clie
 	return sampleInstance(ctx, st, client, ctrl, dep, time.Now().UTC(), nil)
 }
 
+// SampleInstanceWithProbe 在已有连接上对实例执行运行采样与可选健康证明写入，供发版或回滚完成后即时更新运行证据。
+func SampleInstanceWithProbe(ctx context.Context, st records.Records, client sshkit.Target, ctrl LocalProcessController, dep *deploymodel.Deployment, probe HealthProbe) (*deploymodel.Deployment, error) {
+	return sampleInstance(ctx, st, client, ctrl, dep, time.Now().UTC(), probe)
+}
+
 // sampleInstance 接收 ctx（请求上下文）、st（仓储）、client（已连接目标）、ctrl（本机进程端口）、dep（实例）、started（采样起点）和 probe（可选健康检查）。
 // 返回当前实例或取消、目标漂移和写入错误。运行检查和手动探活共享一次连接，普通巡检不主动访问配置中的地址。
 func sampleInstance(ctx context.Context, st records.Records, client sshkit.Target, ctrl LocalProcessController, dep *deploymodel.Deployment, started time.Time, probe HealthProbe) (*deploymodel.Deployment, error) {
+	cmdCtx, cancelCmd := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelCmd()
 	depDir := dep.EffectiveRemoteDir()
 	var status, msg, unitState string
 	switch dep.ProcessMode {
@@ -228,14 +242,14 @@ func sampleInstance(ctx context.Context, st records.Records, client sshkit.Targe
 			status = "unknown"
 			msg = "本机服务管理组件未启用"
 		} else {
-			status, msg = ctrl.ProcessStatus(ctx, dep)
+			status, msg = ctrl.ProcessStatus(cmdCtx, dep)
 		}
 	case "systemd":
-		status, msg, unitState = svcmgr.Status(client, dep)
+		status, msg, unitState = svcmgr.StatusContext(cmdCtx, client, dep)
 	case "docker":
 		cname := dep.EffectiveContainerName()
 		if dep.DockerConfig.DeployMode == "compose" {
-			out, err := runDockerOnTarget(client, fmt.Sprintf("docker compose -p %s ps --all --format '{{.Name}}|{{.State}}|{{.Status}}' 2>/dev/null", sshkit.ShellQuote(cname)))
+			out, err := runDockerOnTargetContext(cmdCtx, client, fmt.Sprintf("docker compose -p %s ps --all --format '{{.Name}}|{{.State}}|{{.Status}}' 2>/dev/null", sshkit.ShellQuote(cname)))
 			lines := []string{}
 			runningCount := 0
 			for _, ln := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -263,7 +277,7 @@ func sampleInstance(ctx context.Context, st records.Records, client sshkit.Targe
 				msg = "docker compose 尚未部署或已清理"
 			}
 		} else {
-			out, err := runDockerOnTarget(client, fmt.Sprintf("docker inspect -f '{{.State.Status}}|{{.State.Running}}|{{.Config.Image}}' %s 2>/dev/null", sshkit.ShellQuote(cname)))
+			out, err := runDockerOnTargetContext(cmdCtx, client, fmt.Sprintf("docker inspect -f '{{.State.Status}}|{{.State.Running}}|{{.Config.Image}}' %s 2>/dev/null", sshkit.ShellQuote(cname)))
 			if err != nil {
 				// 查询失败可能是权限或守护进程不可用，不足以证明该服务已经停机。
 				status, msg = "unknown", "容器不存在或无法读取状态"
@@ -289,15 +303,20 @@ func sampleInstance(ctx context.Context, st records.Records, client sshkit.Targe
 		}
 	case "static":
 		checkScript := fmt.Sprintf("test -L %s/current && readlink %s/current", sshkit.ShellQuote(depDir), sshkit.ShellQuote(depDir))
-		out, err := client.Run(checkScript)
+		out, err := sshkit.RunTargetContext(cmdCtx, client, checkScript)
 		if err != nil {
-			status = "stopped"
-			msg = "尚未部署静态目录"
+			if cmdCtx.Err() != nil {
+				status = "unknown"
+				msg = "检查静态目录超时"
+			} else {
+				status = "stopped"
+				msg = "尚未部署静态目录"
+			}
 		} else {
 			status = "running"
 			msg = "静态版本生效中 (" + strings.TrimSpace(out) + ")"
 			if dep.CaddyEnabled {
-				cOut, _ := client.Run(hostsvc.CaddyActiveCmd(client.Host()))
+				cOut, _ := sshkit.RunTargetContext(cmdCtx, client, hostsvc.CaddyActiveCmd(client.Host()))
 				if strings.TrimSpace(cOut) != "active" {
 					status = "failed"
 					msg = "静态目录就绪，但 Caddy 未运行 (" + strings.TrimSpace(cOut) + ")"
@@ -309,13 +328,16 @@ func sampleInstance(ctx context.Context, st records.Records, client sshkit.Targe
 			status = "unknown"
 			msg = "未配置存量服务状态检测命令"
 		} else {
-			out, err := client.Run(dep.LegacyCheckCmd)
+			out, err := sshkit.RunTargetContext(cmdCtx, client, dep.LegacyCheckCmd)
 			if err == nil {
 				status = "running"
 				msg = "存量检测通过"
 				if trim := strings.TrimSpace(out); trim != "" && len(trim) < 80 {
 					msg += ": " + trim
 				}
+			} else if cmdCtx.Err() != nil {
+				status = "unknown"
+				msg = "存量检测超时"
 			} else {
 				status = "stopped"
 				msg = "存量进程未运行"
@@ -329,7 +351,7 @@ func sampleInstance(ctx context.Context, st records.Records, client sshkit.Targe
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sample := delivery.Inspection{Started: started, Status: status, UnitState: unitState, Reachable: true, Pointer: inspectPointer(client, dep)}
+	sample := delivery.Inspection{Started: started, Status: status, UnitState: unitState, Reachable: true, Pointer: inspectPointerContext(cmdCtx, client, dep)}
 	if probe != nil {
 		sample.HealthAt = time.Now().UTC()
 		sample.Health = probe(ctx, client, dep)
@@ -367,17 +389,6 @@ func ControlDeploymentWithController(ctx context.Context, st records.Records, ct
 	return controlTarget(ctx, st, ctrl, dep, host, action, nil)
 }
 
-// ControlReviewedTarget 接收 ctx（请求上下文）、st（实例仓储）、ctrl（本机控制端口）、dep 和 host（已确认的实例与主机）、
-// action（手动动作）以及 valid（发送前复核函数），返回最新状态或操作错误。调用方在整个操作期间持有恢复互斥登记。
-// 只连接已核对的主机，禁止重新按标识查出另一台设备后直接执行。HTTP 层不返回命令输出。
-func ControlReviewedTarget(ctx context.Context, st records.Records, ctrl LocalProcessController, dep *deploymodel.Deployment, host *deploymodel.Host, action string, valid func() bool) (*deploymodel.Deployment, error) {
-	if valid == nil || !valid() {
-		return nil, delivery.ErrTargetChanged
-	}
-	updated, _, err := controlTarget(ctx, st, ctrl, dep, host, action, valid)
-	return updated, err
-}
-
 // controlTarget 接收上下文、仓储、本机控制端口、固定实例和主机、动作及可选的复核回调，返回探活结果、原始输出或错误。
 // 拨号最长等待十二秒。仅内部直接调用可省略复核，预览确认路径在拨号后再次核对，失败不补发。
 func controlTarget(ctx context.Context, st records.Records, ctrl LocalProcessController, dep *deploymodel.Deployment, host *deploymodel.Host, action string, valid func() bool) (result *deploymodel.Deployment, output string, resultErr error) {
@@ -389,22 +400,6 @@ func controlTarget(ctx context.Context, st records.Records, ctrl LocalProcessCon
 
 	if ctx.Err() != nil || valid != nil && !valid() {
 		return nil, "", delivery.ErrTargetChanged
-	}
-	// 手工控制与远端发布、自动恢复共用实例占用。独占请求不写发布回执，失败时不得越过占用继续执行。
-	if valid != nil {
-		claim, err := targetguard.Acquire(ctx, client, dep.ID, false)
-		if err != nil {
-			return nil, "", err
-		}
-		// 无参收尾在关闭连接前释放。无法核对释放结果时不报告操作成功，也不重连重做。
-		defer func() {
-			if err := claim.Finish(""); err != nil {
-				resultErr = err
-			}
-		}()
-		if !valid() {
-			return nil, "", delivery.ErrTargetChanged
-		}
 	}
 	// checkResult 无参数，返回采样后的实例或未能核实结果的错误。发出命令后撤权不能再借旧连接
 	// 探活，也不能返回“尚未执行”的目标变更错误。目标占用仍由上方的延迟清理释放。

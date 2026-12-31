@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
+import { Component, lazy, memo, Suspense, useEffect, useRef, useState, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
 import { useFeatures, useLive, registerHomeBlock, type HomeBlockRegistration, type HomeBlockRenderContext } from '@workbench/shell'
 import {
   Bell,
@@ -120,20 +120,98 @@ function WidgetSkeleton({ title }: { title: string }) {
 }
 
 /**
+ * Wave-based mount scheduler for Home widgets:
+ * Browsers only allow 6 concurrent HTTP/1.1 connections per origin (and SSE permanently holds 1),
+ * so hydrating 12+ visible widgets in the same tick blasts 25-35 requests + lazy JS chunks at once,
+ * starving above-the-fold cards and stalling navigation to other pages.
+ * Releasing visible widgets in small prioritized waves (3 per wave, 100ms apart) keeps the first
+ * cards fast and cancels all remaining queued mounts immediately if the user leaves Home.
+ */
+const HOME_MOUNT_WAVE_SIZE = 3
+const HOME_MOUNT_WAVE_DELAY_MS = 100
+
+interface MountQueueEntry {
+  priority: number
+  run: () => void
+}
+
+const mountQueue: MountQueueEntry[] = []
+let mountWaveTimer: ReturnType<typeof setTimeout> | null = null
+let mountWaveInFlight = 0
+
+function drainMountQueue() {
+  mountWaveTimer = null
+  if (mountQueue.length === 0) {
+    mountWaveInFlight = 0
+    return
+  }
+  mountQueue.sort((a, b) => a.priority - b.priority)
+  const batch = mountQueue.splice(0, HOME_MOUNT_WAVE_SIZE)
+  mountWaveInFlight = batch.length
+  for (const entry of batch) {
+    entry.run()
+  }
+  if (mountQueue.length > 0) {
+    mountWaveTimer = setTimeout(drainMountQueue, HOME_MOUNT_WAVE_DELAY_MS)
+  } else {
+    mountWaveTimer = setTimeout(() => {
+      mountWaveTimer = null
+      mountWaveInFlight = 0
+    }, HOME_MOUNT_WAVE_DELAY_MS)
+  }
+}
+
+function enqueueHomeMount(priority: number, run: () => void): () => void {
+  // Fast path: if no wave is currently draining, release the first batch immediately.
+  if (mountWaveTimer === null && mountWaveInFlight < HOME_MOUNT_WAVE_SIZE) {
+    mountWaveInFlight++
+    run()
+    if (mountWaveInFlight >= HOME_MOUNT_WAVE_SIZE && mountWaveTimer === null) {
+      mountWaveTimer = setTimeout(drainMountQueue, HOME_MOUNT_WAVE_DELAY_MS)
+    }
+    return () => {}
+  }
+  const entry: MountQueueEntry = { priority, run }
+  mountQueue.push(entry)
+  if (mountWaveTimer === null) {
+    mountWaveTimer = setTimeout(drainMountQueue, HOME_MOUNT_WAVE_DELAY_MS)
+  }
+  return () => {
+    const idx = mountQueue.indexOf(entry)
+    if (idx >= 0) mountQueue.splice(idx, 1)
+  }
+}
+
+/**
+ * Prevents mounted Home widgets inside HomeModule's off-screen portal from re-rendering when
+ * the user is working on other pages (tasks/summary/route changes keep re-rendering HomeModule).
+ * Transitioning active true -> false still propagates once so widgets abort fetches & pause timers.
+ */
+const InactiveFreeze = memo(
+  function InactiveFreeze({ children }: { active: boolean; editing: boolean; children: ReactNode }) {
+    return <>{children}</>
+  },
+  (prev, next) => !prev.active && !next.active && !prev.editing && !next.editing,
+)
+
+/**
  * Viewport & visibility gate for every home widget:
  * - Blocks in `summary.layout.hidden` never mount, download lazy chunks, or issue network requests.
  * - Off-screen widgets defer chunk loading & data fetching until scrolled near the viewport
- *   (rootMargin 200px), keeping initial HTTP/1.1 connection slots free for above-the-fold cards.
+ *   (rootMargin 60px), and visible widgets hydrate in prioritized waves to protect HTTP/1.1 slots.
+ * - While Home is inactive in the background portal, mounted widgets skip re-renders completely.
  */
 function HomeWidgetSlot({
   blockId,
   title,
+  priority,
   active,
   editing,
   children,
 }: {
   blockId: string
   title: string
+  priority: number
   active: boolean
   editing: boolean
   children: ReactNode
@@ -148,25 +226,29 @@ function HomeWidgetSlot({
     if (!active || hiddenNow || inView) return
     const el = hostRef.current
     if (!el || typeof IntersectionObserver === 'undefined') {
-      setInView(true)
-      return
+      return enqueueHomeMount(priority, () => setInView(true))
     }
+    let cancelQueued: (() => void) | null = null
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
-          setInView(true)
           io.disconnect()
+          cancelQueued = enqueueHomeMount(priority, () => setInView(true))
         }
       },
-      { rootMargin: '200px 0px' },
+      { rootMargin: '60px 0px' },
     )
     io.observe(el)
-    return () => io.disconnect()
-  }, [active, hiddenNow, inView])
+    return () => {
+      io.disconnect()
+      cancelQueued?.()
+    }
+  }, [active, hiddenNow, inView, priority])
 
   // Hidden blocks must never mount, download lazy chunks, or trigger network requests.
   // When HomeModule is kept alive in the background (active=false), already-mounted visible
-  // widgets stay mounted and receive active=false so their DOM & state survive tab switches.
+  // widgets stay mounted and receive active=false once so they abort fetches and pause polling,
+  // then stay frozen (zero re-renders) until Home becomes active again.
   if (hiddenNow) return null
 
   const fallback = <WidgetSkeleton title={title} />
@@ -179,15 +261,17 @@ function HomeWidgetSlot({
   }
 
   return (
-    <WidgetErrorBoundary>
-      <Suspense fallback={fallback}>{children}</Suspense>
-    </WidgetErrorBoundary>
+    <InactiveFreeze active={active} editing={editing}>
+      <WidgetErrorBoundary>
+        <Suspense fallback={fallback}>{children}</Suspense>
+      </WidgetErrorBoundary>
+    </InactiveFreeze>
   )
 }
 
 function lazyRender(blockId: string, title: string, Comp: ComponentType<{ active: boolean }>) {
-  return ({ active, editing }: HomeBlockRenderContext) => (
-    <HomeWidgetSlot blockId={blockId} title={title} active={active} editing={editing}>
+  return ({ active, editing, index }: HomeBlockRenderContext) => (
+    <HomeWidgetSlot blockId={blockId} title={title} priority={index} active={active} editing={editing}>
       <Comp active={active} />
     </HomeWidgetSlot>
   )

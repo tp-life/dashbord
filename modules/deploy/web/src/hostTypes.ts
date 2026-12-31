@@ -153,11 +153,8 @@ export interface DeployLogEntry {
   message: string
 }
 
-/** 当前设备的交付任务状态。只读回执没有日志或可操作的运行现场，未知结果不能视作失败后重试。 */
+/** 当前设备的交付任务状态。 */
 export interface DeployTask {
-  receipt_only?: boolean
-  /** 仅本机回执提供，外层按批次，内层按确认页的位置排序。旧版不含此字段。 */
-  batch_progress?: string[][]
   id: string
   kind: 'single' | 'batch'
   project_id: string

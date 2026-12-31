@@ -19,7 +19,6 @@ import (
 	"github.com/tp-life/workbench/events"
 
 	"dashbord/modules/deploy/deployer"
-	"dashbord/modules/deploy/domain/delivery"
 	deploymodel "dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
 	"dashbord/modules/deploy/svcmgr"
@@ -36,19 +35,15 @@ type wsWriter = wsx.WSWriter
 
 var splitIncompleteUTF8 = wsx.SplitIncompleteUTF8
 
-// handleWSDeploy 接收 w（响应）、r（实例连接），无返回值。单项发布和回滚也必须完成一次确认。
-func (s *Server) handleWSDeploy(w http.ResponseWriter, r *http.Request) { s.reviewSocket(w, r, false) }
+// handleWSDeploy 接收 w（响应）、r（实例连接），直接启动单项发布并推送日志。
+func (s *Server) handleWSDeploy(w http.ResponseWriter, r *http.Request) { s.startSocket(w, r, false) }
 
-// handleWSDeployBatch 接收 w（响应）、r（项目批量连接），无返回值。沿用同一目标集、策略与后台受理回执。
+// handleWSDeployBatch 接收 w（响应）、r（项目批量连接），直接启动批量发布并推送日志。
 func (s *Server) handleWSDeployBatch(w http.ResponseWriter, r *http.Request) {
-	s.reviewSocket(w, r, true)
+	s.startSocket(w, r, true)
 }
 
-// reviewSocket 接收 w（响应）、r（升级请求）、batch（是否按项目批量发布），无返回值。
-// 第一帧只申请预览，第二帧回传确认号和警告确认，不接受替换计划。旧客户端仅发送第一帧时绝不会启动构建或连接主机。
-func (s *Server) reviewSocket(w http.ResponseWriter, r *http.Request, batch bool) {
-	// 升级握手和首帧均可能等待用户，不能让停用前建立的连接借用重启后的许可。
-	attempt := s.DeployTasks.BeginReview()
+func (s *Server) startSocket(w http.ResponseWriter, r *http.Request, batch bool) {
 	id := chi.URLParam(r, "id")
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -57,25 +52,12 @@ func (s *Server) reviewSocket(w http.ResponseWriter, r *http.Request, batch bool
 	defer conn.Close()
 	conn.SetReadLimit(1 << 20)
 	out := &wsWriter{Conn: conn}
-	// fail 接收 err（协议或业务错误），尽力发送一次失败提示，无返回值。连接断开时不得重试交付。
 	fail := func(err error) { _ = out.SendJSON(map[string]any{"type": "error", "message": err.Error()}) }
-	var first struct {
-		tasks.DeployTaskRequest
-		ExpectedUpdatedAt time.Time `json:"expected_updated_at"`
-	}
-	_, message, err := conn.NextReader()
-	if err != nil || !decodeDeliveryInput(message, &first, false) {
-		fail(delivery.ErrReviewRequired)
+
+	var req tasks.DeployTaskRequest
+	if err := conn.ReadJSON(&req); err != nil {
+		fail(err)
 		return
-	}
-	req := first.DeployTaskRequest
-	// 旧实时协议不能展示定时窗口及服务器派生的任务号，拒绝取得定时授权。
-	if req.Level == delivery.Conditional {
-		fail(delivery.ErrAutomationUnavailable)
-		return
-	}
-	if req.RequestID == "" {
-		req.RequestID = uuid.NewString()
 	}
 	if batch {
 		req.ProjectID = id
@@ -83,55 +65,28 @@ func (s *Server) reviewSocket(w http.ResponseWriter, r *http.Request, batch bool
 	} else {
 		req.DeploymentID = id
 		req.Kind = "single"
-		if req.ExpectedVersions == nil && !first.ExpectedUpdatedAt.IsZero() {
-			req.ExpectedVersions = delivery.TargetVersions{id: first.ExpectedUpdatedAt}
+	}
+	checkIDs := append([]string(nil), req.DeploymentIDs...)
+	if req.DeploymentID != "" {
+		checkIDs = append(checkIDs, req.DeploymentID)
+	}
+	for _, did := range checkIDs {
+		if dep, err := s.Store.GetDeployment(did); err == nil && dep != nil {
+			if model.IsLocalHostID(dep.HostID) {
+				if guard := s.effectiveLocalGuard(); guard != nil {
+					if gErr := guard(); gErr != nil {
+						fail(gErr)
+						return
+					}
+				}
+			}
 		}
 	}
-	if _, err = s.deliveryAccess(req); err != nil {
-		fail(err)
-		return
-	}
-	review, err := attempt.Prepare(r.Context(), req)
+	accepted, err := s.DeployTasks.Start(req)
 	if err != nil {
 		fail(err)
 		return
 	}
-	// 第二帧缺失、断线或权限变化时撤销这条连接的预览。已受理的任务只保留独立回执。
-	defer s.DeployTasks.DiscardReview(review.Confirmation)
-	if err = out.SendJSON(map[string]any{"type": "review", "review": review}); err != nil {
-		return
-	}
-	// 确认窗口到期即停止等待，失联后不保留任何自动执行意图。
-	if err = conn.SetReadDeadline(review.Expires); err != nil {
-		return
-	}
-	var next struct {
-		AcknowledgeWarnings bool   `json:"acknowledge_warnings"`
-		Confirmation        string `json:"confirmation"`
-		RequestID           string `json:"request_id"`
-	}
-	// 第二帧只允许声明已核对的任务号、确认号和警告选择，不允许夹带替换后的计划。
-	_, message, err = conn.NextReader()
-	if err != nil || !decodeDeliveryInput(message, &next, true) || next.Confirmation != review.Confirmation || next.RequestID != review.RequestID {
-		fail(delivery.ErrReviewRequired)
-		return
-	}
-	if err = conn.SetReadDeadline(time.Time{}); err != nil {
-		return
-	}
-	req.Confirmation = next.Confirmation
-	req.AcknowledgeWarnings = next.AcknowledgeWarnings
-	authorized, err := s.deliveryAccess(req)
-	if err != nil {
-		fail(err)
-		return
-	}
-	accepted, err := s.DeployTasks.StartAuthorized(r.Context(), req, authorized)
-	if err != nil {
-		fail(err)
-		return
-	}
-	// 首次受理后连接仅用于订阅，断线不重放也不猜测执行结果。任务号可经统一回执接口核对。
 	snap, ch, unsub, err := s.DeployTasks.Subscribe(accepted.ID)
 	if err != nil {
 		fail(err)

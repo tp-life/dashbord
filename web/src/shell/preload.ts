@@ -89,17 +89,23 @@ export function ModulePreloader() {
       const run = () => {
         idleHandle = null
         if (cancelled) return
+        if (document.hidden) {
+          stepTimer = setTimeout(scheduleNext, 2000)
+          return
+        }
         while (idx < queue.length && started.has(queue[idx])) idx++
         if (idx < queue.length) {
           preloadModule(queue[idx++])
-          stepTimer = setTimeout(scheduleNext, 120)
+          stepTimer = setTimeout(scheduleNext, 600)
         }
       }
-      if (ric) idleHandle = ric(run, { timeout: 2500 })
-      else stepTimer = setTimeout(run, 150)
+      if (ric) idleHandle = ric(run, { timeout: 3000 })
+      else stepTimer = setTimeout(run, 600)
     }
 
-    const startTimer = setTimeout(scheduleNext, 1500)
+    // Wait until initial Home/page API fetches settle so megabyte module bundles never compete
+    // with above-the-fold requests for HTTP/1.1 connection slots or main-thread parse CPU.
+    const startTimer = setTimeout(scheduleNext, 6000)
     return () => {
       cancelled = true
       clearTimeout(startTimer)

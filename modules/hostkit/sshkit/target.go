@@ -71,9 +71,40 @@ func pickLocalBashOrSh() string {
 const localUserPrelude = `export PATH="$HOME/Library/pnpm:$HOME/.local/share/pnpm:/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:$HOME/.local/bin:$HOME/go/bin:$HOME/.cargo/bin:$PATH"
 `
 
+// ContextRunner 是可选的带上下文执行端口，供部署与巡检在不破坏既有 Target 合约的前提下施加超时和取消。
+type ContextRunner interface {
+	RunContext(ctx context.Context, cmd string) (string, error)
+}
+
+// SudoStdoutRunner 是可选的分流提权执行端口，将 stdout 与 stderr 严格分离，避免 sudo/shell 告警污染协议输出。
+type SudoStdoutRunner interface {
+	RunSudoStdout(ctx context.Context, script string) (stdout, stderr string, err error)
+}
+
+// RunTargetContext 优先经 ContextRunner 在 ctx 约束下执行非提权命令，自定义测试替身回退到 Target.Run。
+func RunTargetContext(ctx context.Context, target Target, cmd string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if cr, ok := target.(ContextRunner); ok {
+		return cr.RunContext(ctx, cmd)
+	}
+	return target.Run(cmd)
+}
+
 func (c *LocalClient) Run(cmdStr string) (string, error) {
+	return c.RunContext(context.Background(), cmdStr)
+}
+
+func (c *LocalClient) RunContext(ctx context.Context, cmdStr string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	sh := pickLocalBashOrSh()
-	cmd := exec.Command(sh, "-c", scriptPrelude+localUserPrelude+cmdStr)
+	cmd := exec.CommandContext(ctx, sh, "-c", scriptPrelude+localUserPrelude+cmdStr)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Check, CheckCircle2, Circle, Clock, Compass, Loader2, Sparkles, Target, Zap } from 'lucide-react'
 import { Widget } from '@workbench/ui'
 import { useLiveEvent, useShellChrome } from '@workbench/shell'
@@ -18,19 +18,31 @@ export function TodayFocusWidget({ active }: { active: boolean }) {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [whatNowOpen, setWhatNowOpen] = useState(false)
 
+  const abortRef = useRef<AbortController | null>(null)
   const load = useCallback((force = false) => {
-    if (!force && isWidgetCacheFresh('today-focus', 3_000)) return
-    plannerApi.getPlan('today').then(
+    if (!force && isWidgetCacheFresh('today-focus', 15_000)) return
+    abortRef.current?.abort()
+    const ctl = new AbortController()
+    abortRef.current = ctl
+    plannerApi.getPlan('today', ctl.signal).then(
       (r) => {
+        if (ctl.signal.aborted) return
         writeWidgetCache('today-focus', r.plan)
         setPlan(r.plan)
       },
-      () => setPlan((p) => (p === undefined ? null : p)),
+      () => {
+        if (!ctl.signal.aborted) setPlan((p) => (p === undefined ? null : p))
+      },
     )
   }, [])
 
   useEffect(() => {
-    if (active) load(false)
+    if (!active) {
+      abortRef.current?.abort()
+      return
+    }
+    load(false)
+    return () => abortRef.current?.abort()
   }, [active, load])
 
   useLiveEvent((m) => {

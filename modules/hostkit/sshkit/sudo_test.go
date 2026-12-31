@@ -177,3 +177,18 @@ func TestRunSudoAsRoot(t *testing.T) {
 		t.Fatalf("root RunSudo: err=%v out=%q", err, out)
 	}
 }
+
+func TestRunSudoStdoutSeparatesStderrAndRedactsPassword(t *testing.T) {
+	client, _ := newBashClient(t, "deploy")
+	script := "echo 'sudo: unable to resolve host demo: s3cr3t-pass' >&2\necho clean-token\n"
+	stdout, stderr, err := client.RunSudoStdout(context.Background(), script)
+	if err != nil {
+		t.Fatalf("RunSudoStdout: %v (stdout=%q stderr=%q)", err, stdout, stderr)
+	}
+	if strings.TrimSpace(stdout) != "clean-token" {
+		t.Fatalf("stdout polluted by stderr: %q", stdout)
+	}
+	if !strings.Contains(stderr, "unable to resolve host") || strings.Contains(stderr, "s3cr3t-pass") {
+		t.Fatalf("unexpected stderr: %q", stderr)
+	}
+}

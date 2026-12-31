@@ -1,7 +1,7 @@
 import { api as rawApi } from './runtime';
 
 const api = {
-  get: <T,>(p: string) => rawApi<T>(`/api${p}`),
+  get: <T,>(p: string, signal?: AbortSignal) => rawApi<T>(`/api${p}`, { signal }),
   post: <T = any,>(p: string, body?: unknown) =>
     rawApi<T>(`/api${p}`, { method: 'POST', body: body !== undefined ? JSON.stringify(body) : undefined }),
   put: <T = any,>(p: string, body?: unknown) =>
@@ -433,7 +433,7 @@ export const codelabApi = {
   getSettings: () => api.get<{ settings: { call_graph_depth: number; auto_gen_map: boolean }; local: { clone_root: string }; effective_clone_dir: string }>('/codelab/settings'),
   saveSettings: (body: { settings?: { call_graph_depth: number; auto_gen_map: boolean }; local?: { clone_root: string } }) => api.put('/codelab/settings', body),
 
-  listRepos: () => api.get<{ items: CodelabRepo[] }>('/codelab/repos'),
+  listRepos: (signal?: AbortSignal) => api.get<{ items: CodelabRepo[] }>('/codelab/repos', signal),
   addRepo: (body: { remote_url?: string; display_name?: string; ref?: string; subdir?: string; project_id?: string; local_dir?: string; auto_clone?: boolean }) =>
     api.post<{ repo: CodelabRepo; existed?: boolean }>('/codelab/repos', body),
   getRepo: (id: string) =>

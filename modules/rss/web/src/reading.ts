@@ -79,7 +79,7 @@ export const readingApi = {
     for (const [k, v] of Object.entries(f)) if (v) p.set(k, String(v))
     return api<{ highlights: Highlight[] }>(`/api/rss/highlights?${p}`, { signal }).then((r) => r.highlights)
   },
-  review: (date: string) => api<{ highlights: Highlight[] }>(`/api/rss/highlights/review?date=${date}`).then((r) => r.highlights),
+  review: (date: string, signal?: AbortSignal) => api<{ highlights: Highlight[] }>(`/api/rss/highlights/review?date=${date}`, { signal }).then((r) => r.highlights),
   rules: () => api<{ rules: Rule[] }>('/api/rss/rules').then((r) => r.rules),
   saveRule: (r: Rule) => api<Rule>(r.id ? `/api/rss/rules/${r.id}` : '/api/rss/rules', { method: r.id ? 'PUT' : 'POST', body: body(r) }),
   deleteRule: (id: string) => api(`/api/rss/rules/${id}`, { method: 'DELETE' }),

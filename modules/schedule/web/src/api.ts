@@ -356,7 +356,7 @@ function scopeQuery(at?: { scope: RepeatScope; date?: string }): string {
 export const scheduleApi = {
   occurrences: (from: Date, to: Date) =>
     api<{ occurrences: Occurrence[] }>(`/api/schedule/occurrences?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`).then((r) => r.occurrences),
-  upcoming: (days = 7) => api<{ occurrences: Occurrence[] }>(`/api/schedule/upcoming?days=${days}`).then((r) => r.occurrences),
+  upcoming: (days = 7, signal?: AbortSignal) => api<{ occurrences: Occurrence[] }>(`/api/schedule/upcoming?days=${days}`, { signal }).then((r) => r.occurrences),
   search: (q: string, signal?: AbortSignal) => api<{ events: Occurrence[]; todos: ScheduleTodo[] }>(`/api/schedule/search?q=${encodeURIComponent(q)}`, { signal }),
   /** The event at its current or next occurrence (the last known time when it is over). */
   get: (id: string) => api<Occurrence>(`/api/schedule/events/${id}?occurrence=next`),
@@ -373,12 +373,12 @@ export const scheduleApi = {
 export type TodoPatch = { id: string } & Partial<Pick<TodoInput, 'due_at' | 'all_day' | 'remind_minutes' | 'priority' | 'list_id' | 'repeat_days'>>
 
 export const todoApi = {
-  lists: () => api<{ lists: TodoList[]; counts: TodoCounts }>('/api/schedule/todo-lists'),
+  lists: (signal?: AbortSignal) => api<{ lists: TodoList[]; counts: TodoCounts }>('/api/schedule/todo-lists', { signal }),
   createList: (l: Partial<TodoListInput> & { name: string }) => api<TodoList>('/api/schedule/todo-lists', { method: 'POST', body: JSON.stringify(l) }),
   updateList: (id: string, l: Partial<TodoListInput> & { name: string }) => api<TodoList>(`/api/schedule/todo-lists/${id}`, { method: 'PUT', body: JSON.stringify(l) }),
   removeList: (id: string) => api(`/api/schedule/todo-lists/${id}`, { method: 'DELETE' }),
 
-  list: (params: { view?: TodoSmartView; list_id?: string; project_id?: string; goal_id?: string; tag?: string; priority?: number; q?: string; include_done?: boolean } = {}) => {
+  list: (params: { view?: TodoSmartView; list_id?: string; project_id?: string; goal_id?: string; tag?: string; priority?: number; q?: string; include_done?: boolean } = {}, signal?: AbortSignal) => {
     const q = new URLSearchParams()
     if (params.view) q.set('view', params.view)
     if (params.list_id) q.set('list_id', params.list_id)
@@ -389,7 +389,7 @@ export const todoApi = {
     if (params.q) q.set('q', params.q)
     if (params.include_done) q.set('include_done', '1')
     const qs = q.toString()
-    return api<{ todos: ScheduleTodo[] }>(`/api/schedule/todos${qs ? '?' + qs : ''}`).then((r) => r.todos)
+    return api<{ todos: ScheduleTodo[] }>(`/api/schedule/todos${qs ? '?' + qs : ''}`, { signal }).then((r) => r.todos)
   },
   get: (id: string) => api<ScheduleTodo>(`/api/schedule/todos/${id}`),
   create: (t: TodoInput) => api<ScheduleTodo>('/api/schedule/todos', { method: 'POST', body: JSON.stringify(t) }),
@@ -794,7 +794,7 @@ export const goalsApi = {
 }
 
 export const plannerApi = {
-  getPlan: (date = 'today') => api<{ plan: DailyPlan | null; date: string }>(`/api/schedule/planner/plans/${date}`),
+  getPlan: (date = 'today', signal?: AbortSignal) => api<{ plan: DailyPlan | null; date: string }>(`/api/schedule/planner/plans/${date}`, { signal }),
   listPlans: (limit = 14) => api<{ plans: DailyPlan[] }>(`/api/schedule/planner/plans?limit=${limit}`).then((r) => r.plans),
   generate: (req: {
     date?: string

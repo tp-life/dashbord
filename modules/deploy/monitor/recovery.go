@@ -9,7 +9,6 @@ import (
 
 	"dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/records"
-	"dashbord/modules/deploy/targetguard"
 	"dashbord/modules/hostkit/sshkit"
 )
 
@@ -26,17 +25,6 @@ func RecoverSystemd(ctx context.Context, st records.Records, h *deploymodel.Host
 	defer func() {
 		if stop() {
 			_ = client.Close()
-		}
-	}()
-	// 其他设备可能正在发布同一实例。取不到目标独占权即停止，不能消耗本地启动次数。
-	ownership, err := targetguard.Acquire(ctx, client, d.ID, false)
-	if err != nil {
-		return false
-	}
-	// 无参数的收尾只释放本次所有权。无法核实释放时保持保守结果，绝不重连启动。
-	defer func() {
-		if ownership.Finish("") != nil {
-			running = false
 		}
 	}()
 	if !startFailedUnit(ctx, client, d, claim) {

@@ -2,12 +2,14 @@
 package svcmgr
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"dashbord/modules/deploy/model"
 	"dashbord/modules/hostkit/model"
@@ -206,12 +208,19 @@ launchctl kickstart -k %s
 // Status 接收 client（sshkit.Target，当前目标）和 dep（*deploymodel.Deployment，实例），返回进程状态、说明和单元启用证据。
 // 读取失败通过未知状态表示。仅 systemd 提供恢复需要的启用状态，不能从自启配置或展示文案反推现场事实。
 func Status(client sshkit.Target, dep *deploymodel.Deployment) (string, string, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return StatusContext(ctx, client, dep)
+}
+
+// StatusContext 在 ctx 约束下检查系统服务状态，超时或取消时立即中止而不挂起巡检。
+func StatusContext(ctx context.Context, client sshkit.Target, dep *deploymodel.Deployment) (string, string, string) {
 	if client.Host().IsDarwin() {
-		status, msg := statusLaunchd(client, dep)
+		status, msg := statusLaunchdContext(ctx, client, dep)
 		return status, msg, ""
 	}
 	unit := sshkit.ShellQuote(dep.ServiceName)
-	out, err := client.Run(fmt.Sprintf(`systemctl is-active %s 2>/dev/null; echo "|$(systemctl is-enabled %s 2>/dev/null)"`, unit, unit))
+	out, err := sshkit.RunTargetContext(ctx, client, fmt.Sprintf(`systemctl is-active %s 2>/dev/null; echo "|$(systemctl is-enabled %s 2>/dev/null)"`, unit, unit))
 	return parseSystemdStatus(out, err)
 }
 
@@ -251,13 +260,16 @@ var (
 	reLaunchdExit  = regexp.MustCompile(`(?m)^\s*last exit code = (-?\d+)`)
 )
 
-// statusLaunchd 用 client（目标连接）检查 dep（实例）的作业，返回解析后的状态与说明，缺失作业按停止处理。
-func statusLaunchd(client sshkit.Target, dep *deploymodel.Deployment) (string, string) {
+// statusLaunchdContext 用 client（目标连接）在 ctx 约束下检查 dep（实例）的作业，返回解析后的状态与说明，缺失作业按停止处理。
+func statusLaunchdContext(ctx context.Context, client sshkit.Target, dep *deploymodel.Deployment) (string, string) {
 	label := LaunchdLabel(dep.ServiceName)
 	plistPath := launchdPlistPath(dep.ServiceName)
-	out, _ := client.Run(fmt.Sprintf(
+	out, err := sshkit.RunTargetContext(ctx, client, fmt.Sprintf(
 		"if [ ! -f %s ]; then echo __MISSING__; exit 0; fi; launchctl print %s 2>/dev/null || echo __UNLOADED__; echo \"__RUNATLOAD__=$(/usr/libexec/PlistBuddy -c 'Print :RunAtLoad' %s 2>/dev/null)\"",
 		sshkit.ShellQuote(plistPath), sshkit.ShellQuote("system/"+label), sshkit.ShellQuote(plistPath)))
+	if err != nil && ctx.Err() != nil {
+		return "unknown", "检查 launchd 状态超时或已取消"
+	}
 	return parseLaunchdStatus(out)
 }
 

@@ -1,9 +1,9 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Bot, CheckCircle2, Circle, CloudUpload, FolderGit2, KeyRound, Rocket, Server, X } from 'lucide-react'
 import { api } from '../api'
 import { Widget } from '@workbench/ui'
 import { usePolling, useFeatures, useLive, useLiveEvent, useShellChrome } from '@workbench/shell'
-import { invalidateWidgetCache, readWidgetCache, writeWidgetCache } from './widgetCache'
+import { invalidateWidgetCache, isWidgetCacheFresh, readWidgetCache, writeWidgetCache } from './widgetCache'
 
 /*
  * 「开始使用」清单 on the workbench (block id "getting-started").
@@ -49,7 +49,10 @@ export function useOnboarding(active: boolean): { steps: OnboardingStep[] | null
   const hidden = !layoutLoaded || (summary.layout.hidden?.includes(GETTING_STARTED_BLOCK) ?? false)
   const shouldFetch = active && !hidden
 
-  const load = useCallback(async () => {
+  const loadSeq = useRef(0)
+  const load = useCallback(async (force = false) => {
+    if (!force && isWidgetCacheFresh(ONBOARDING_CACHE_KEY, 30_000)) return
+    const seq = ++loadSeq.current
     const [hosts, projects, aiReady, syncConfigured] = await Promise.all([
       projectsOn ? count(api<unknown[]>('/api/hosts')) : Promise.resolve(null),
       projectsOn ? count(api<unknown[]>('/api/projects-hub')) : Promise.resolve(null),
@@ -60,81 +63,87 @@ export function useOnboarding(active: boolean): { steps: OnboardingStep[] | null
         .then((s) => !!s.configured)
         .catch(() => null),
     ])
+    if (seq !== loadSeq.current) return
     const next = { hosts, projects, aiReady, syncConfigured }
     writeWidgetCache(ONBOARDING_CACHE_KEY, next)
     setFacts(next)
   }, [projectsOn])
 
   // Cheap local reads; only active while the workbench is on screen and the block is not hidden.
-  usePolling(load, 30_000, shouldFetch)
+  usePolling(() => load(false), 120_000, shouldFetch)
   useLiveEvent((m) => {
     if (m.type === 'reset' || m.type === 'projects.changed') {
       invalidateWidgetCache(ONBOARDING_CACHE_KEY)
-      if (shouldFetch) void load()
+      if (shouldFetch) void load(true)
     }
   })
 
-  if (hidden || !facts) return { steps: null, hidden, layoutLoaded, reload: load }
+  const pwDone = authStatus ? Boolean(authStatus.password_enabled || authStatus.env_token_enabled) : null
+  // Memoize steps so HomeModule's lead/blocks memos stay stable across unrelated renders.
+  const steps = useMemo<OnboardingStep[] | null>(() => {
+    if (hidden || !facts) return null
+    const list: OnboardingStep[] = []
+    if (facts.hosts !== null) {
+      list.push({
+        id: 'host',
+        title: '添加第一台机器',
+        desc: '通过 SSH 管理服务器，部署、终端、文件和监控都从这里开始。',
+        icon: Server,
+        done: facts.hosts > 0,
+        action: '添加机器',
+        run: () => void import('@workbench-modules/deploy/runtime').then((m) => m.openDeployHost({ kind: 'create', input: {} })),
+      })
+    }
+    if (facts.projects !== null) {
+      list.push({
+        id: 'project',
+        title: '导入一个项目',
+        desc: '从本地目录、Git 地址或 GitHub 导入仓库，查看提交、CI 与部署实例。',
+        icon: FolderGit2,
+        done: facts.projects > 0,
+        action: '去导入',
+        run: () => setModule('projects'),
+      })
+    }
+    if (facts.syncConfigured !== null) {
+      list.push({
+        id: 'sync',
+        title: '开启多端同步与备份',
+        desc: '连接对象存储，笔记、日程、项目等数据在多台设备间同步并加密备份。',
+        icon: CloudUpload,
+        done: facts.syncConfigured,
+        action: '去设置',
+        run: () => openPanelSettings('sync'),
+      })
+    }
+    if (facts.aiReady !== null) {
+      list.push({
+        id: 'ai',
+        title: '配置 AI 模型',
+        desc: '用于文章摘要、热点解读、每周回顾和学习模块的 AI 功能。',
+        icon: Bot,
+        optional: true,
+        done: facts.aiReady,
+        action: '去配置',
+        run: () => openPanelSettings('ai'),
+      })
+    }
+    if (pwDone !== null) {
+      list.push({
+        id: 'password',
+        title: '设置面板访问口令',
+        desc: '只在本机使用可以跳过；需要从其他设备或经内网穿透访问时建议设置。',
+        icon: KeyRound,
+        optional: true,
+        done: pwDone,
+        action: '去设置',
+        run: () => openPanelSettings('general'),
+      })
+    }
+    return list
+  }, [hidden, facts, pwDone, setModule, openPanelSettings])
 
-  const steps: OnboardingStep[] = []
-  if (facts.hosts !== null) {
-    steps.push({
-      id: 'host',
-      title: '添加第一台机器',
-      desc: '通过 SSH 管理服务器，部署、终端、文件和监控都从这里开始。',
-      icon: Server,
-      done: facts.hosts > 0,
-      action: '添加机器',
-      run: () => void import('@workbench-modules/deploy/runtime').then((m) => m.openDeployHost({ kind: 'create', input: {} })),
-    })
-  }
-  if (facts.projects !== null) {
-    steps.push({
-      id: 'project',
-      title: '导入一个项目',
-      desc: '从本地目录、Git 地址或 GitHub 导入仓库，查看提交、CI 与部署实例。',
-      icon: FolderGit2,
-      done: facts.projects > 0,
-      action: '去导入',
-      run: () => setModule('projects'),
-    })
-  }
-  if (facts.syncConfigured !== null) {
-    steps.push({
-      id: 'sync',
-      title: '开启多端同步与备份',
-      desc: '连接对象存储，笔记、日程、项目等数据在多台设备间同步并加密备份。',
-      icon: CloudUpload,
-      done: facts.syncConfigured,
-      action: '去设置',
-      run: () => openPanelSettings('sync'),
-    })
-  }
-  if (facts.aiReady !== null) {
-    steps.push({
-      id: 'ai',
-      title: '配置 AI 模型',
-      desc: '用于文章摘要、热点解读、每周回顾和学习模块的 AI 功能。',
-      icon: Bot,
-      optional: true,
-      done: facts.aiReady,
-      action: '去配置',
-      run: () => openPanelSettings('ai'),
-    })
-  }
-  if (authStatus) {
-    steps.push({
-      id: 'password',
-      title: '设置面板访问口令',
-      desc: '只在本机使用可以跳过；需要从其他设备或经内网穿透访问时建议设置。',
-      icon: KeyRound,
-      optional: true,
-      done: authStatus.password_enabled || authStatus.env_token_enabled,
-      action: '去设置',
-      run: () => openPanelSettings('general'),
-    })
-  }
-  return { steps, hidden, layoutLoaded, reload: load }
+  return { steps, hidden, layoutLoaded, reload: () => load(true) }
 }
 
 export function allStepsDone(steps: OnboardingStep[] | null): boolean {

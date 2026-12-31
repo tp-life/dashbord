@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tp-life/workbench/events"
 )
 
 type rtFunc func(*http.Request) (*http.Response, error)
@@ -222,5 +223,141 @@ func TestSyncStarsDetachedFromRequestCancelAndNoStickyCancelError(t *testing.T) 
 	}
 	if got := m.starsState().Error; got != "" {
 		t.Fatalf("context canceled must not be persisted in starsState.Error, got %q", got)
+	}
+}
+
+func TestHandleInboxNonBlockingAndNoEventLoopOnMissingAuth(t *testing.T) {
+	_, st := openTestGitHubStore(t)
+	m := NewWithStore(st)
+	bus := events.New()
+	m.Events = bus
+
+	var ghCalls atomic.Int32
+	auth := NewAuth(st)
+	auth.GHToken = func(context.Context) (string, error) {
+		ghCalls.Add(1)
+		return "", ErrNoAuth
+	}
+	m.GH = NewClient(auth)
+
+	var changedCount atomic.Int32
+	bus.Tap(func(ev events.Event) {
+		if ev.Type == TypeGitHubChanged {
+			changedCount.Add(1)
+		}
+	})
+
+	r := chi.NewRouter()
+	m.Mount(r)
+
+	// Cold GET /github/inbox must return immediately and trigger a single background check.
+	start := time.Now()
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/github/inbox", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /github/inbox: %d %s", rec.Code, rec.Body.String())
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("GET /github/inbox blocked: %v", time.Since(start))
+	}
+
+	// Wait briefly for the single background refresh to settle.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		m.inboxRefreshMu.Lock()
+		done := !m.inboxRefreshing && !m.inboxLastAttemptAt.IsZero()
+		m.inboxRefreshMu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := changedCount.Load(); got != 1 {
+		t.Fatalf("expected at most 1 github.changed event on initial error transition, got %d", got)
+	}
+
+	// Subsequent GET /github/inbox calls (e.g. triggered by the widget reacting to github.changed)
+	// must NOT trigger another refresh or emit another github.changed event.
+	for i := 0; i < 5; i++ {
+		rec2 := httptest.NewRecorder()
+		r.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/github/inbox", nil))
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("repeat %d: %d", i, rec2.Code)
+		}
+		var snap InboxSnapshot
+		if err := json.Unmarshal(rec2.Body.Bytes(), &snap); err != nil {
+			t.Fatalf("decode repeat %d: %v", i, err)
+		}
+		if snap.Error == "" {
+			t.Fatalf("repeat %d: expected cached error message, got empty", i)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := changedCount.Load(); got != 1 {
+		t.Fatalf("event storm detected: github.changed count grew to %d", got)
+	}
+	if got := ghCalls.Load(); got != 1 {
+		t.Fatalf("expected gh CLI token lookup to be negative-cached (1 call), got %d", got)
+	}
+}
+
+func TestHandleInboxAsyncRefreshPopulatesCacheWithoutBlocking(t *testing.T) {
+	gate := make(chan struct{})
+	f := &fakeGitHub{login: "me", notModOK: true}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-gate
+		f.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	_, st := openTestGitHubStore(t)
+	m := NewWithStore(st)
+	bus := events.New()
+	m.Events = bus
+	auth := NewAuth(st)
+	auth.Fixed = "fake"
+	m.GH = NewClient(auth)
+	m.GH.Base = srv.URL
+
+	notified := make(chan struct{}, 4)
+	bus.Tap(func(ev events.Event) {
+		if ev.Type == TypeGitHubChanged {
+			select {
+			case notified <- struct{}{}:
+			default:
+			}
+		}
+	})
+
+	r := chi.NewRouter()
+	m.Mount(r)
+
+	// Cold GET must return immediately even while upstream GitHub is blocked on `gate`.
+	start := time.Now()
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/github/inbox", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cold inbox: %d", rec.Code)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("cold GET /github/inbox blocked on upstream: %v", elapsed)
+	}
+
+	// Unblock upstream: background fetch completes, caches snapshot, and notifies once.
+	close(gate)
+	select {
+	case <-notified:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for async inbox refresh notification")
+	}
+
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/github/inbox", nil))
+	var snap InboxSnapshot
+	if err := json.Unmarshal(rec2.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("decode populated inbox: %v", err)
+	}
+	if snap.FetchedAt == 0 || snap.UnreadNotifs != 1 {
+		t.Fatalf("expected populated cached inbox, got %+v", snap)
 	}
 }

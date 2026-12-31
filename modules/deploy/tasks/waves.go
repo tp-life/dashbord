@@ -10,10 +10,7 @@ import (
 	"dashbord/modules/deploy/domain/delivery"
 )
 
-// errWavePackages 只向用户说明本批归档准备失败，不将底层文件路径或数据库内容带入摘要。
-var errWavePackages = errors.New("本批归档已变化或无法暂存")
-
-// waveResult 是单目标在本次交付中的结论。执行完但无法核实的实例单列，不当作未开始或成功。
+// waveResult 是单目标在本次交付中的结论。
 type waveResult struct{ status, message string }
 
 // runWaves 接收 ctx（任务生命周期）、plan（已确认批次）、run（单项发布与观察）、report（状态回调）与 recheck（可选的整批启动前核对），返回汇总状态和说明。
@@ -27,11 +24,8 @@ func runWaves(ctx context.Context, plan delivery.WavePlan, run func(string) wave
 		if stopReason == "" && recheck != nil && ctx.Err() == nil && failed+unknown+skipped < plan.FailureThreshold {
 			if err := recheck(index, ids); err != nil {
 				stopReason = "发布目标、授权或预检结论已变化或无法核实"
-				switch {
-				case errors.Is(err, delivery.ErrRunEvidence):
+				if errors.Is(err, delivery.ErrRunEvidence) {
 					stopReason = "指定 CI 运行已变化或无法核实"
-				case errors.Is(err, errWavePackages):
-					stopReason = errWavePackages.Error()
 				}
 			}
 		}
@@ -104,26 +98,4 @@ func runWaves(ctx context.Context, plan delivery.WavePlan, run func(string) wave
 		return "error", "批量发布已停止，" + summary
 	}
 	return "success", "批量发布完成，" + summary
-}
-
-// runRecorded 接收 ctx（任务上下文）、slot（确认位置）、id（实例标识）和 run（含观察窗的单实例执行函数）。
-// 返回可用于批次决策的结果。受理后先登记启动，再调用执行器；回执异常不重试，禁止下一批借用内存成功结论。
-func (t *deployTask) runRecorded(ctx context.Context, slot delivery.ReceiptSlot, id string, run func(string) waveResult) waveResult {
-	if ctx.Err() != nil {
-		return waveResult{"skipped", "用户已中止，未开始"}
-	}
-	slot.State = "started"
-	if err := t.receipts.AdvanceDeliverySlot(t.id, t.digest, slot); err != nil {
-		// 写入报错不证明未提交。本次不再调用执行器，保留原号并提示核对。
-		return waveResult{"unverified", "无法登记启动回执，未调用执行器，请核对原任务"}
-	}
-	result := waveResult{"unverified", "登记后任务已中止，请核对原任务"}
-	if ctx.Err() == nil {
-		result = run(id)
-	}
-	slot.State = result.status
-	if err := t.receipts.AdvanceDeliverySlot(t.id, t.digest, slot); err != nil {
-		return waveResult{"unverified", "无法保存实例结果，请核对目标机回执和发布历史"}
-	}
-	return result
 }

@@ -243,12 +243,39 @@ func (s *Store) scanWarning(r rowScanner) (Warning, error) {
 
 const warningCols = `id, text, detail, level, status, paused_until, scenes, source_kind, source_note_id, created_at, resolved_at, reflection, sort, updated_at`
 
-func (s *Store) hydrateWarning(w *Warning, now time.Time) {
-	evs, _ := s.ListWarningEvents(w.ID)
+func (s *Store) hydrateWarningWithEvents(w *Warning, evs []WarningEvent, now time.Time) {
 	ReplayWarningState(w, evs, now)
 	if w.SourceNoteID != "" {
 		w.SourceNoteDeleted = s.NoteExists != nil && !s.NoteExists(w.SourceNoteID)
 	}
+}
+
+func (s *Store) hydrateWarning(w *Warning, now time.Time) {
+	evs, _ := s.ListWarningEvents(w.ID)
+	s.hydrateWarningWithEvents(w, evs, now)
+}
+
+// ListAllWarningEventsGrouped loads every warning's events in one query to avoid N+1 scans.
+func (s *Store) ListAllWarningEventsGrouped() (map[string][]WarningEvent, error) {
+	rows, err := s.db.Query(`SELECT id, warning_id, kind, note, paused_until, at FROM warning_events ORDER BY warning_id ASC, at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]WarningEvent{}
+	for rows.Next() {
+		var ev WarningEvent
+		var pUntil sql.NullTime
+		if err := rows.Scan(&ev.ID, &ev.WarningID, &ev.Kind, &ev.Note, &pUntil, &ev.At); err != nil {
+			return nil, err
+		}
+		if pUntil.Valid {
+			t := pUntil.Time
+			ev.PausedUntil = &t
+		}
+		out[ev.WarningID] = append(out[ev.WarningID], ev)
+	}
+	return out, rows.Err()
 }
 
 // ListWarnings returns warnings filtered by optional status and scene, hydrated with computed fields.
@@ -272,11 +299,12 @@ func (s *Store) ListWarnings(status, scene string) ([]Warning, error) {
 	}
 	_ = rows.Close()
 
+	evMap, _ := s.ListAllWarningEventsGrouped()
 	now := time.Now()
 	out := make([]Warning, 0, len(raw))
 	for i := range raw {
 		w := raw[i]
-		s.hydrateWarning(&w, now)
+		s.hydrateWarningWithEvents(&w, evMap[w.ID], now)
 		if status != "" && w.Status != status {
 			continue
 		}
