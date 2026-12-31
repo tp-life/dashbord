@@ -1,3 +1,4 @@
+// 每日笔记的双设备同步测试覆盖离线创建、正文冲突与收敛后的零上传。
 package adapters_test
 
 import (
@@ -13,9 +14,8 @@ import (
 	"dashbord/modules/notes"
 )
 
-// Two devices append flash notes to the same day offline: the deterministic daily note and folder
-// IDs make them one note (plus at most a conflict copy for the concurrent body), nothing is lost,
-// the daily settings sync without touching the local image store, and a second sync uploads 0 bytes.
+// TestNotesSync_DailyNoteDeterministic 使用 t（*testing.T）模拟双端离线追加同一天的闪记，无返回值。
+// 同步失败、正文丢失、目录重复、图床配置被覆盖或收敛后继续上传时终止测试。
 func TestNotesSync_DailyNoteDeterministic(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	mods := map[string]bool{store.SyncModNotes: true}
@@ -82,5 +82,56 @@ func TestNotesSync_DailyNoteDeterministic(t *testing.T) {
 	}
 	if be.UploadedBytes != 0 {
 		t.Fatalf("second sync uploaded %d bytes", be.UploadedBytes)
+	}
+}
+
+// TestNotesSync_DailyNoteCreatedAt 使用 t（*testing.T）验证跨秒创建的同一篇日记能收敛，无返回值。
+// 写入或同步失败、创建时间未统一、再次同步产生上传时终止测试。
+func TestNotesSync_DailyNoteCreatedAt(t *testing.T) {
+	be := syncer.NewMemoryBackend()
+	mods := map[string]bool{store.SyncModNotes: true}
+	a := newTestDevice(t, be, "A", mods)
+	b := newTestDevice(t, be, "B", mods)
+	applyNotesMigrationsToV3(t, a.st)
+	applyNotesMigrationsToV3(t, b.st)
+
+	// 载荷时间精确到秒。固定两端创建时间，只让这个字段不同，避免依赖机器速度或碰巧跨秒。
+	const day = "2026-12-14"
+	id := notes.DailyNoteID(day)
+	at := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	for i, d := range []*testDevice{a, b} {
+		_, err := d.st.NotesStore().CreateNoteWithID(notes.Note{
+			ID: id, Title: day, CreatedAt: at.Add(time.Duration(i) * time.Second),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []*testDevice{a, b, a} {
+		if _, err := d.eng.RunSync(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 先检查两端实际落库的时间，避免多跑一轮同步掩盖首次合入后的差异。
+	left, err := a.st.NotesStore().GetNote(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := b.st.NotesStore().GetNote(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !left.CreatedAt.Equal(right.CreatedAt) {
+		t.Fatalf("每日笔记创建时间未收敛：A=%v B=%v", left.CreatedAt, right.CreatedAt)
+	}
+	be.ResetStats()
+	for _, d := range []*testDevice{a, b} {
+		if _, err := d.eng.RunSync(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if be.UploadedBytes != 0 {
+		t.Fatalf("跨秒创建后再次同步上传了 %d 字节", be.UploadedBytes)
 	}
 }

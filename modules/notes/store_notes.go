@@ -1,3 +1,4 @@
+// 笔记仓储负责页面读写、层级约束与远端合并结果的持久化。
 package notes
 
 import (
@@ -1060,8 +1061,8 @@ func (s *Store) GetNoteForSync(id string) (*NoteSyncRow, error) {
 	return &r, nil
 }
 
-// SyncUpsertNote writes a note from sync/restore without emitting to sync_outbox.
-// If ParentID does not yet exist locally or would create an ancestor cycle, it attaches at root.
+// SyncUpsertNote 将同步合并或快照恢复选定的 r（NoteSyncRow）写入本机，不产生新的同步事件。
+// 成功返回 nil，写入或事务失败返回相应错误。父节点缺失或会形成循环时将笔记挂到根目录。
 func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 	parentID := r.ParentID
 	if parentID != "" {
@@ -1073,7 +1074,7 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 			if exists == 0 {
 				parentID = ""
 			} else {
-				// Prevent multi-hop cycles from concurrent offline reparenting (A->B on dev1, B->A on dev2).
+				// 两端离线改动父节点可能形成多级环，沿祖先链检查并限制异常数据的遍历深度。
 				cur := parentID
 				for depth := 0; cur != "" && depth < 128; depth++ {
 					if cur == r.ID {
@@ -1090,7 +1091,9 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 		}
 	}
 	now := time.Now().UTC()
-	if r.CreatedAt.IsZero() {
+	// 旧载荷可能没有创建时间。此时仅新插入的笔记使用当前时间，已有笔记保留原值。
+	hasCreatedAt := !r.CreatedAt.IsZero()
+	if !hasCreatedAt {
 		r.CreatedAt = now
 	}
 	if r.UpdatedAt.IsZero() {
@@ -1120,6 +1123,9 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 	if r.LockIter == 0 {
 		excerpt = NoteExcerpt(r.Content)
 	}
+	// 每日笔记可能在两端以同一 ID 跨秒创建。创建时间参与同步哈希，两种表结构都必须
+	// 写入合并结果的时间，避免下轮导出把本机旧时间误判为编辑。由 remoteExec 在同一事务
+	// 内抑制本地投递并原子更新，是否保留旧值由 SQLite 判定，无需额外读锁。
 	var err error
 	if s.hasExcerptColumn() {
 		_, err = s.remoteExec(`
@@ -1130,8 +1136,9 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 			pinned=excluded.pinned, sort_order=excluded.sort_order, ai_exclude=excluded.ai_exclude,
 			lock_iter=excluded.lock_iter, lock_salt=excluded.lock_salt, lock_data=excluded.lock_data, lock_aad=excluded.lock_aad,
 			deleted_at=excluded.deleted_at, trash_batch=excluded.trash_batch, trash_device=excluded.trash_device, tags_json=excluded.tags_json,
+			created_at=CASE WHEN ? THEN excluded.created_at ELSE notes_pages.created_at END,
 			updated_at=excluded.updated_at
-	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, excerpt, r.Pinned, r.SortOrder, r.AIExclude, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, marshalNoteTags(r.Tags), r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, excerpt, r.Pinned, r.SortOrder, r.AIExclude, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, marshalNoteTags(r.Tags), r.CreatedAt.UTC(), r.UpdatedAt.UTC(), hasCreatedAt)
 	} else {
 		_, err = s.remoteExec(`
 		INSERT INTO notes_pages (id, parent_id, title, icon, content, pinned, sort_order, ai_exclude, lock_iter, lock_salt, lock_data, lock_aad, deleted_at, trash_batch, trash_device, tags_json, created_at, updated_at)
@@ -1141,11 +1148,12 @@ func (s *Store) SyncUpsertNote(r NoteSyncRow) error {
 			pinned=excluded.pinned, sort_order=excluded.sort_order, ai_exclude=excluded.ai_exclude,
 			lock_iter=excluded.lock_iter, lock_salt=excluded.lock_salt, lock_data=excluded.lock_data, lock_aad=excluded.lock_aad,
 			deleted_at=excluded.deleted_at, trash_batch=excluded.trash_batch, trash_device=excluded.trash_device, tags_json=excluded.tags_json,
+			created_at=CASE WHEN ? THEN excluded.created_at ELSE notes_pages.created_at END,
 			updated_at=excluded.updated_at
-	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.AIExclude, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, marshalNoteTags(r.Tags), r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+	`, r.ID, nullID(parentID), r.Title, r.Icon, r.Content, r.Pinned, r.SortOrder, r.AIExclude, r.LockIter, saltArg, dataArg, lockAAD, delArg, r.TrashBatch, r.TrashDevice, marshalNoteTags(r.Tags), r.CreatedAt.UTC(), r.UpdatedAt.UTC(), hasCreatedAt)
 	}
 	if err == nil {
-		// Local-only index; r.Content is empty for locked notes.
+		// 链接索引只在本机重建，加密笔记的正文已清空，不会将明文写入索引。
 		s.rebuildNoteLinks(r.ID, r.Content)
 	}
 	if err == nil && r.LockIter == 0 {

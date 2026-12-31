@@ -29,17 +29,26 @@ func TestProjectsReleasePlansRoundTrip(t *testing.T) {
 	// git 在 dir（string，临时目录）执行 args（...string），返回去除换行的输出，命令异常时失败。
 	git := func(dir string, args ...string) string {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid"}, args...)...)
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("Git 测试失败 %s %v", out, err)
 		}
 		return strings.TrimSpace(string(out))
 	}
+	// 配置临时仓库 dir（string）的测试身份，无返回值，写入失败由 git 终止测试。
+	// 发布接口另起 Git 进程创建附注标签，无法继承单次命令的 -c 参数。克隆也不会复制源仓库的本地配置。
+	setIdentity := func(dir string) {
+		t.Helper()
+		git(dir, "config", "--local", "user.name", "fixture")
+		git(dir, "config", "--local", "user.email", "fixture@example.invalid")
+	}
 	da, db := t.TempDir(), t.TempDir()
 	git(da, "init", "-b", "main")
+	setIdentity(da)
 	git(da, "commit", "--allow-empty", "-m", "初始")
 	git(db, "clone", da, ".")
+	setIdentity(db)
 	git(db, "remote", "remove", "origin")
 	p, err := a.st.ProjectsStore().CreateProject(modprojects.Project{Name: "版本计划", LocalDir: da})
 	if err != nil {
