@@ -18,6 +18,8 @@ export function projectSummary(item: ProjectSummary): ProjectSummary {
     git: git && { is_repo: git.is_repo, branch: git.branch, detached: git.detached, upstream: git.upstream,
       ahead: git.ahead, behind: git.behind, changed: git.changed, untracked: git.untracked, conflicted: git.conflicted,
       head_sha: git.head_sha, head_msg: git.head_msg, head_at: git.head_at, checked_at: git.checked_at,
+      // 未提交时长从首次发现计算。摘要回填和整页读取都必须保留该时刻与所属分支的证据。
+      dirty_since: git.dirty_since, risk_binding: git.risk_binding,
       error: git.error ? '仓库检查失败，请打开项目核对' : undefined } }
 }
 

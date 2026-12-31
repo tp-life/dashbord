@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+/** 日程工作台的当日计划和执行时间轴。页面只提交当前看到的块版本，执行资格由日程服务重新核对。 */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CalendarClock,
@@ -80,7 +81,12 @@ export function MyDayView({
   const [previewUnscheduled, setPreviewUnscheduled] = useState<{ task_id: string; title: string; remaining_minutes: number; reason: string }[]>([])
   const [busy, setBusy] = useState(false)
 
+  const visibleDate = useRef<string | null>(null)
+  const loadRevision = useRef(0)
+  /** 无参数，返回 Promise<void>。请求失败沿用分项降级，旧日期、离开页面或被后续刷新取代的响应不再写入。 */
   const load = useCallback(async () => {
+    if (visibleDate.current !== dateKey) return
+    const revision = ++loadRevision.current
     const day0 = new Date(`${dateKey}T00:00:00`)
     const day1 = addDays(day0, 1)
     try {
@@ -92,6 +98,8 @@ export function MyDayView({
         todoApi.list({ view: 'waiting' }).catch(() => [] as ScheduleTodo[]),
         plannerApi.getPlan(dateKey).catch(() => ({ plan: null })),
       ])
+      // 时间块写入和同步通知都可能触发加载。旧响应晚到时不能让已释放的块重新变得可操作。
+      if (revision !== loadRevision.current || visibleDate.current !== dateKey) return
       setAvail(av)
       setBlocks(blks.filter((b) => b.status !== 'released'))
       setOccurrences(occs)
@@ -100,17 +108,49 @@ export function MyDayView({
       setPlan(planResp.plan)
       setLockedFocusIds((planResp.plan as any)?.locked_focus_ids || [])
     } catch {
-      // keep previous snapshot
+      // 汇总失败时保留上次快照，禁止自动重发写操作。
     }
   }, [dateKey])
 
+  /** 无参数，激活时读取选中日，返回无参清理函数。切换日期或卸载只撤销本页读取资格，不中断已提交的写入。 */
   useEffect(() => {
-    if (active) void load()
-  }, [active, load])
+    if (!active) return
+    visibleDate.current = dateKey
+    setBlocks([])
+    void load()
+    return () => {
+      visibleDate.current = null
+      loadRevision.current++
+    }
+  }, [active, dateKey, load])
 
   useLiveEvent((m) => {
     if (active && (m.type === 'schedule.changed' || m.type === 'todos.changed')) void load()
   })
+
+  /** 接收 blk（TimeBlock，渲染时的块快照）和 action（锁定切换、拆分、复制或移除），返回 Promise<void>。
+   * 关联块直接回传服务端版本字符串，不经 Date 截断。失败后展示原因并只读刷新，避免重复创建副本。 */
+  const editBlock = async (blk: TimeBlock, action: 'lock' | 'split' | 'duplicate' | 'remove') => {
+    const expected = blk.external_source ? blk.updated_at : undefined
+    try {
+      if (action === 'remove') {
+        await v2Api.deleteTimeBlock(blk.id, blk.updated_at)
+        notify('已移除时间块')
+      } else if (action === 'lock') {
+        await v2Api.updateTimeBlock(blk.id, { locked: !blk.locked, updated_at: expected })
+      } else if (action === 'split') {
+        await v2Api.splitTimeBlock(blk.id, 10, expected)
+        notify('已拆分为两段独立时间块')
+      } else {
+        await v2Api.duplicateTimeBlock(blk.id, expected)
+        notify('已复制时间块')
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '未能确认调整结果，请核对时间轴', true)
+    } finally {
+      void load()
+    }
+  }
 
   const stepDate = (delta: number) => {
     const d = new Date(`${dateKey}T00:00:00`)
@@ -562,10 +602,7 @@ export function MyDayView({
                         <button
                           type="button"
                           title={blk.locked ? '解锁时间块' : '锁定时间块'}
-                          onClick={async () => {
-                            await v2Api.updateTimeBlock(blk.id, { locked: !blk.locked })
-                            void load()
-                          }}
+                          onClick={() => void editBlock(blk, 'lock')}
                           className="ui-icon-btn h-7 w-7"
                         >
                           {blk.locked ? <Lock className="h-3.5 w-3.5 text-primary" /> : <Unlock className="h-3.5 w-3.5" />}
@@ -574,15 +611,7 @@ export function MyDayView({
                           <button
                             type="button"
                             title="拆分为两段"
-                            onClick={async () => {
-                              try {
-                                await v2Api.splitTimeBlock(blk.id, 10)
-                                notify('已拆分为两段独立时间块')
-                                void load()
-                              } catch (e: any) {
-                                notify(e.message || '拆分失败', true)
-                              }
-                            }}
+                            onClick={() => void editBlock(blk, 'split')}
                             className="ui-icon-btn h-7 w-7"
                           >
                             <Scissors className="h-3.5 w-3.5" />
@@ -591,11 +620,7 @@ export function MyDayView({
                         <button
                           type="button"
                           title="复制时间块"
-                          onClick={async () => {
-                            await v2Api.duplicateTimeBlock(blk.id)
-                            notify('已复制时间块')
-                            void load()
-                          }}
+                          onClick={() => void editBlock(blk, 'duplicate')}
                           className="ui-icon-btn h-7 w-7"
                         >
                           <Copy className="h-3.5 w-3.5" />
@@ -603,11 +628,7 @@ export function MyDayView({
                         <button
                           type="button"
                           title="移除时间块"
-                          onClick={async () => {
-                            await v2Api.deleteTimeBlock(blk.id)
-                            notify('已移除时间块')
-                            void load()
-                          }}
+                          onClick={() => void editBlock(blk, 'remove')}
                           className="ui-icon-btn h-7 w-7 hover:text-tone-error"
                         >
                           <Trash2 className="h-3.5 w-3.5" />

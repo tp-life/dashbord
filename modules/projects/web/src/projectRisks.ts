@@ -177,7 +177,11 @@ export function projectRisks(inputs: Inputs) {
     const since = Date.parse(g.dirty_since || '')
     // 冲突优先，避免同一工作区同时催办。未提交时长只从首次发现算起，不能用最后提交时间代替。
     if (conflicts > 0 || (changes > 0 && since > 0 && now - since >= 72 * hour)) {
-      add(p, conflicts ? 'conflict' : 'dirty', [conflicts, changes, g.dirty_since, g.head_sha], {
+      // 两个分支可以共享 HEAD 和改动数。只允许固定格式的摘要进入通知存储，不能写入分支名或路径。
+      // 旧宿主缺少摘要时保留原版本格式，升级后首次读到新证据即重新提示。
+      const version = [conflicts, changes, g.dirty_since, g.head_sha]
+      if (g.risk_binding && /^[a-f0-9]{64}$/.test(g.risk_binding)) version.push(g.risk_binding)
+      add(p, conflicts ? 'conflict' : 'dirty', version, {
         source: 'git', ref: 'tab:changes', label: conflicts ? '合并冲突' : '长期未提交', urgent: !!conflicts, uncertain, time,
         evidence: conflicts ? `${conflicts} 个文件有冲突` : `${changes} 个改动或未跟踪文件 · 首次发现于 ${timeLabel(since)}`,
       })

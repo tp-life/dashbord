@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlertTriangle, Code2, ExternalLink, FolderOpen, Loader2, Tag as TagIcon, TerminalSquare } from 'lucide-react'
 import { CAP, useCapability, useLiveEvent, useSettingsChanged, useShell } from './runtime'
 import { useResourceWindow } from './useResourceVisibility'
+import { useExecutionScope } from './useExecutionScope'
 import { operationId } from './taskRequests'
 import { checkReleaseExecution, checkReleaseReceipt, refreshedReleaseProblem, nextPrerelease, resumeProblem, validReleaseVersion } from './releaseIntent'
 import { ReleaseRange } from './ReleaseRange'
@@ -110,6 +111,11 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
   const { notify } = useShell()
   const capability = useCapability(CAP.projectScripts)
   const page = useResourceWindow()
+  const binding = JSON.stringify([project.id, project.local_dir, project.repo_remote, project.github_repo, project.git_account_id])
+  const sameBinding = useExecutionScope(binding, capability.available && !project.archived)
+  // 设置通知可能早于下一次渲染。授权代次只在本机窗口有效，不能随着版本计划同步或备份。
+  const authorization = useRef(0)
+  const [verified, setVerified] = useState(-1)
   const baseline = useRef<ReleasePlan | null>(null)
   const selected = useRef<ReleaseIntent | undefined>(initial)
   const sending = useRef(false)
@@ -154,21 +160,29 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
     setChecking(true)
     setRefresh(value => value + 1)
   }
-  useSettingsChanged('git', reload)
+  /** 无参数、无返回值。账号或权限重置时立即作废在途回执，恢复相同配置也必须重新读取。 */
+  function revoke() {
+    authorization.current++
+    reload()
+  }
+  useSettingsChanged('git', revoke)
   useLiveEvent(event => {
-    if (['projects.changed', 'features.changed', 'reset'].includes(event.type)) reload()
+    // 保存本身也会产生项目更新，只刷新预览，避免误把正常写入的回执作废。
+    if (event.type === 'projects.changed') reload()
+    if (event.type === 'features.changed' || event.type === 'reset') revoke()
   })
 
   // 只有初次成功读取才填入默认值。窗口恢复、重连或账号变动只刷新同一来源的候选，不能改变用户已编辑的目标。
   useLayoutEffect(() => {
-    if (!page.visibility || busy || result?.ok) return
+    if (!page.visibility || busy || result?.ok || !sameBinding()) return
+    const generation = authorization.current
     const ctl = new AbortController()
     setChecking(true)
     /** 无参数，返回 Promise<void>。读失败保留草稿并阻断提交，已失效窗口不接收前一轮的成功或错误。 */
     async function read() {
       try {
         const fresh = await releaseApi.plan(project.id, ctl.signal)
-        if (ctl.signal.aborted || !page.isCurrent()) return
+        if (ctl.signal.aborted || !page.isCurrent() || generation !== authorization.current) return
         if (baseline.current) {
           const problem = refreshedReleaseProblem(baseline.current, fresh, selected.current)
           if (problem) throw new Error(problem)
@@ -190,6 +204,7 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
           baseline.current = fresh
         }
         setPlan(fresh)
+        setVerified(generation)
         setReadError('')
       } catch (error: any) {
         if (!ctl.signal.aborted && page.isCurrent()) setReadError(error.message || '预览读取失败，请重新核对')
@@ -199,7 +214,7 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
     }
     void read()
     return () => ctl.abort()
-  }, [project.id, project.local_dir, project.repo_remote, project.git_account_id, initial, refresh, page.visibility, busy, result?.ok])
+  }, [binding, capability.available, project.archived, initial, refresh, page.visibility, busy, result?.ok])
 
   // 缺失历史或升级进位超出标签长度时只保留可执行的建议，手写输入始终可用。
   const upgrades = plan ? ([
@@ -221,13 +236,15 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
   const canRelease = !!plan?.can_release
   const platformName = plan?.provider_label || '平台'
   const history = plan?.history?.filter((entry) => entry.target === plan.target) || []
-  const blocked = !page.visibility || checking || !!readError
+  const blocked = !page.visibility || project.archived || checking || !!readError
   const disabled = blocked || !capability.available || !plan?.source_key || !plan.head_sha || !plan.target || busy || staleNotes || !validVersion || !validSHA || conflict || planConflict ||
     (push && (!!plan.push_error || (ghRelease && !canRelease)))
 
   /** 接收 saveOnly（是否仅登记计划），返回 Promise<void>。保存和执行使用不同端点，超时或失败均保留输入，禁止自动重试。 */
   const submit = async (saveOnly: boolean) => {
-    if (disabled || sending.current || !page.isCurrent() || !plan?.source_key || !plan.head_sha || !plan.target) return
+    /** 无参数，返回已核对的预览与本次授权是否仍匹配。窗口、项目绑定或凭据变化均返回假。 */
+    const current = () => page.isCurrent() && sameBinding() && verified === authorization.current
+    if (disabled || sending.current || !current() || !plan?.source_key || !plan.head_sha || !plan.target) return
     sending.current = true
     setErr('')
     setBusy(true)
@@ -249,7 +266,7 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
       // 独立保存请求即使发给旧服务端，也不能被解释成已确认执行。
       if (saveOnly) {
         const receipt = await releaseApi.save(project.id, input)
-        if (!page.isCurrent()) return
+        if (!current()) return
         checkReleaseReceipt(project.id, input, receipt, receipt.id)
         notify('版本计划已保存，未创建标签或推送')
         onDone()
@@ -257,7 +274,7 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
         return
       }
       const r = await releaseApi.create(project.id, input)
-      if (!page.isCurrent()) return
+      if (!current()) return
       checkReleaseExecution(project.id, input, r)
       setResult({ ok: r.ok, steps: r.steps, error: r.error, url: r.release_url })
       if (r.ok) {
@@ -265,12 +282,12 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
         onDone()
       }
     } catch (e: any) {
-      if (!page.isCurrent()) return
+      if (!current()) return
       if (saveOnly) setErr(e.message || '计划保存结果未知，请刷新核对')
       else setResult({ ok: false, steps: result?.steps || [], error: e.message || '发布结果未知，请刷新核对' })
     } finally {
       // 已发出的请求可能已经写入。跨窗口只提示核对，既不宣告成功也不自动重发。
-      if (!page.isCurrent()) setErr('操作期间窗口已切换，请到发布中心核对最新进度。')
+      if (!current()) setErr('操作期间窗口、仓库或授权已变化，请到发布中心核对最新进度。')
       sending.current = false
       setBusy(false)
     }
@@ -303,6 +320,7 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
       }
     >
       {err && <Notice tone="error">{err}</Notice>}
+      {project.archived && <Notice tone="warn">项目已归档，暂时不能保存计划或发布版本。</Notice>}
       {!capability.available && <Notice tone="warn">{capability.reason || '当前设备不允许发布'}</Notice>}
       {plan && !plan.source_key && <Notice tone="warn">服务端尚不支持固定提交，请升级后再发布。</Notice>}
       {plan && !result?.ok && (
@@ -311,7 +329,7 @@ export function ReleaseDialog({ project, initial, onClose, onDone }: { project: 
           <div>{push ? `推送至 ${plan.remote} · ${plan.destination || '本机配置的远端'}` : '仅在本机创建标签'}{push && ghRelease && ` · ${platformName} ${draft ? '草稿' : 'Release'}`}</div>
         </div>
       )}
-      {checking && !busy && !result?.ok && <div className="text-[13px] text-muted">正在核对仓库和提交…</div>}
+      {checking && !busy && !result?.ok && capability.available && !project.archived && <div className="text-[13px] text-muted">正在核对仓库和提交…</div>}
       {readError && <Notice tone="error">{readError}
         <button type="button" className="ui-btn ml-2" disabled={checking} onClick={reload}>重新核对</button>
       </Notice>}

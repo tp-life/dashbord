@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -91,6 +92,9 @@ func treeProcesses(ctx context.Context) ([]treeProcess, bool) {
 	}
 }
 
+// 多个窗口和运行配置共用宿主进程。仅串行化本机短暂试绑，不在锁内读取 Git、查询数据库或等待服务就绪。
+var treePortProbe sync.Mutex
+
 // treePortFree 接收 port（设备端口，零表示不覆盖），返回本机当前是否可绑定，无异常。
 // 短暂试绑后立即释放，只用来提前发现冲突。启动前必须重查，不能保证外部进程不会抢占。
 func treePortFree(port int) bool {
@@ -100,6 +104,10 @@ func treePortFree(port int) bool {
 	if port < 1024 || port > 65535 {
 		return false
 	}
+	// 同时扫描同一端口时，后一个请求可能把前一个探针的监听误认成外部服务。
+	// 将全部地址的试绑和关闭放在同一临界区内，每次仍重新检查，不缓存可用结论。
+	treePortProbe.Lock()
+	defer treePortProbe.Unlock()
 	// 部分系统允许通配地址与已有的回环监听共存。分别试绑两个地址族的回环和通配地址，避免误报空闲。
 	// 每次只保留一个监听器，防止试探之间互相占用。仅跳过本机缺少的地址族，权限或占用错误一律阻止启动。
 	checked := false

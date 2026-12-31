@@ -2,6 +2,9 @@
 package deploymodel
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"time"
 
 	"dashbord/modules/hostkit/model"
@@ -48,6 +51,38 @@ type InspectionRoute struct {
 // InspectionRoute 无参数，返回本机巡检路径的可比较副本，无错误。运行指标和显示名称变化不影响路径。
 func (h *Host) InspectionRoute() InspectionRoute {
 	return InspectionRoute{Port: h.Port, Username: h.Username, JumpHostID: h.JumpHostID, ViaProxy: h.ViaProxy}
+}
+
+// InspectionKey 无参数，返回当前主机与全部跳板的公开连接路径摘要。链路不完整或编码失败时返回空串。
+// 此值只用于页面比对，不能代替身份认证。排除密码、密钥、磁盘路径和巡检时间，不写数据库或同步载荷。
+func (h *Host) InspectionKey() string {
+	if h == nil || h.ID == "" || h.JumpUnavailable {
+		return ""
+	}
+	type endpoint struct {
+		ID, Address, Fingerprint string
+		Route                    InspectionRoute
+	}
+	// 跳板从最外层排到目标的上一跳。逐一检查引用，可以拒绝缺段、逆序以及误用未展开的主机档案。
+	route := make([]endpoint, 0, len(h.JumpChain)+1)
+	previous := ""
+	for _, node := range h.JumpChain {
+		if node == nil || node.ID == "" || node.JumpHostID != previous {
+			return ""
+		}
+		route = append(route, endpoint{node.ID, node.Host, node.HostKeyFP, node.InspectionRoute()})
+		previous = node.ID
+	}
+	if h.JumpHostID != previous {
+		return ""
+	}
+	route = append(route, endpoint{h.ID, h.Host, h.HostKeyFP, h.InspectionRoute()})
+	raw, err := json.Marshal(route)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
 }
 
 // Host 是部署主机档案。静态配置由 hosts 适配器导出，连接凭据、路径覆盖及巡检结果各自遵循同步策略。

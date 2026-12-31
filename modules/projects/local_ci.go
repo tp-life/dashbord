@@ -353,13 +353,18 @@ func (m *Module) handleLocalCI(w http.ResponseWriter, r *http.Request) {
 // pushWithLocalCI 接收 ctx（任务上下文）、p（已锁定项目）、id（成功运行号），返回单仓回执或错误。
 // 在读取凭据、访问网络前拒绝失效检查。独立的远端执行路径只允许快进固定分支，未知结果不会自动重发。
 func (m *Module) pushWithLocalCI(ctx context.Context, p *Project, id string) (string, error) {
+	// 单仓推送共用受限远端执行器。检查自身也会等待 Git，必须从检查开始前就固定授权周期。
+	access := m.batchAccess()
+	if access == "" {
+		return "", errBatchRevoked
+	}
 	inspect, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	view, err := m.verifyLocalCI(inspect, p, id, "push", "", false)
 	if err != nil {
 		return "", err
 	}
-	choice := repoBatchChoice{Action: repository.BatchPush, Version: p.UpdatedAt}
+	choice := repoBatchChoice{Action: repository.BatchPush, Version: p.UpdatedAt, access: access}
 	result := m.runBatchRemote(ctx, p, choice, view.push, id)
 	if result.Outcome != "success" {
 		return "", errors.New(result.Message)

@@ -1,3 +1,4 @@
+// 日程模块自行管理表结构与兼容迁移，宿主只负责按版本执行。
 package schedule
 
 import (
@@ -21,9 +22,8 @@ const (
 	SyncModNotes       = "notes"
 )
 
-// scheduleMigrations defines the complete module-isolated schema for `moduleID = "schedule"`.
-// Every table starts with `schedule_` so `wbstore.MigrateModule("schedule", ...)` strictly enforces
-// namespace isolation in `_module_schema_versions` with zero cross-module SQLite coupling.
+// scheduleMigrations 无参数，返回按版本排序的日程迁移清单，无数据库调用或错误。
+// 表名限定在日程命名空间，迁移事务和已执行版本由内核维护。
 func scheduleMigrations() []module.Migration {
 	return []module.Migration{
 		{
@@ -298,6 +298,20 @@ CREATE TABLE IF NOT EXISTS schedule_search_cache (
 CREATE INDEX IF NOT EXISTS idx_schedule_ref_day ON schedule_time_blocks(external_source,external_ref,plan_date,id);
 CREATE INDEX IF NOT EXISTS idx_schedule_ref_pending ON schedule_time_blocks(external_source,id,start_at)
  WHERE status='planned' AND deleted_at IS NULL AND external_ref<>'';
+`,
+		},
+		{
+			Version: 5,
+			UpSQL: `
+-- 由模块迁移事务串行执行。旧块无法推断确认时的来源版本，留空并沿用创建时间判断。
+ALTER TABLE schedule_time_blocks ADD COLUMN external_version DATETIME;
+`,
+		},
+		{
+			Version: 6,
+			UpSQL: `
+-- 模块迁移事务独占结构变更。旧记录可能已缺失部分块，零代表原批次数量未知，不能按现存数量回填。
+ALTER TABLE schedule_time_blocks ADD COLUMN external_batch_size INTEGER NOT NULL DEFAULT 0 CHECK(external_batch_size BETWEEN 0 AND 1440);
 `,
 		},
 	}

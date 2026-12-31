@@ -16,7 +16,7 @@ import (
 
 // briefTemplateCommand 以项目版本保护单次用户修改，删除需要独立动作，缺失模板正文不能解释为删除。
 type briefTemplateCommand struct {
-	Scope    string                    `json:"scope,omitempty"`
+	Scope    string                    `json:"scope"`
 	Expected time.Time                 `json:"expected"`
 	Action   string                    `json:"action"`
 	ID       string                    `json:"id,omitempty"`
@@ -54,9 +54,9 @@ func (s *Store) briefTemplates(ctx context.Context, id string) (disclosure.Brief
 	return items, updated, err
 }
 
-// changeBriefTemplate 接收 ctx（请求上下文）、id（项目标识）及 cmd（单项修改），返回是否已经写入、业务或出站登记错误。
+// changeBriefTemplate 接收 ctx（请求上下文）、id（项目标识）、cmd（单项修改）与 window（身份和恢复代次），返回是否已经写入、业务或出站登记错误。
 // 与项目回收及恢复共用写入边界。事务内校验版本、替换模板并登记待办，提交后再调用宿主，避免单连接数据库自锁。
-func (s *Store) changeBriefTemplate(ctx context.Context, id string, cmd briefTemplateCommand) (bool, error) {
+func (s *Store) changeBriefTemplate(ctx context.Context, id string, cmd briefTemplateCommand, window confirmationWindow) (bool, error) {
 	if cmd.Expected.IsZero() || !(cmd.Action == "save" && cmd.Template != nil || cmd.Action == "remove" && cmd.ID != "" && cmd.Template == nil) {
 		return false, errors.New("请指定待保存或移除的交接模板和项目版本")
 	}
@@ -64,6 +64,10 @@ func (s *Store) changeBriefTemplate(ctx context.Context, id string, cmd briefTem
 		return false, err
 	}
 	defer s.endProjectWrite()
+	// HTTP 核对与取得写入资格之间可能刚完成同版本快照恢复。取得保护后再核对，之后恢复不能插入本次事务。
+	if !window.current(s) || cmd.Scope != templateScope(id, window) {
+		return false, errAIContext
+	}
 	s.removalMu.Lock()
 	defer s.removalMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -113,37 +117,46 @@ func (s *Store) changeBriefTemplate(ctx context.Context, id string, cmd briefTem
 	return true, nil
 }
 
-// templateScope 接收项目和使用者标识（string），返回当前进程内的模板编辑范围，无外部错误。
-// 项目版本单独保护并发编辑。身份摘要不随模板刷新改变，便于同一用户保留手稿，切换身份后则须重新打开。
-func templateScope(project, owner string) string {
-	return projectWindowScope("brief-templates/v1", project, owner, "")
+// templateScope 接收 project（项目标识）与 window（本机确认窗口），返回模板编辑范围，无外部错误。
+// 同一用户的普通刷新不影响手稿。恢复、重启和换账号都须重新打开，即使项目更新时间完全相同。
+func templateScope(project string, window confirmationWindow) string {
+	return projectWindowScope("brief-templates/v2", project, window.reader, "")
 }
 
 // handleBriefTemplates 接收 w（HTTP 响应）与 r（项目范围及可选编辑命令），无返回值。保存失败不会伪报成功。
 // 静态说明可独立维护，生成、预览、导出和回报均由手工交接入口另行核对项目 AI 规则。
 func (m *Module) handleBriefTemplates(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	owner := m.aiOwner(r)
-	if owner == "" {
+	window := m.confirmationFor(r)
+	if window.reader == "" {
 		writeErr(w, 403, errAIContext)
 		return
 	}
+	if !window.current(m.st) {
+		writeErr(w, 409, errAIContext)
+		return
+	}
 	id := chi.URLParam(r, "id")
-	scope := templateScope(id, owner)
+	scope := templateScope(id, window)
 	if r.Method == http.MethodPost {
 		var cmd briefTemplateCommand
 		r.Body = http.MaxBytesReader(w, r.Body, 48<<10)
 		if !decodeProjectRequest(w, r, &cmd) {
 			return
 		}
-		// 模板可以在关闭模型时维护，但请求体到达期间切换了登录身份就不能代原用户提交便携说明。
-		if r.Context().Err() != nil || owner != m.aiOwner(r) || cmd.Scope != "" && cmd.Scope != scope {
+		// 不接受无范围的旧表单。项目版本相同无法证明手稿属于当前身份，须先重新读取模板。
+		if r.Context().Err() != nil || window != m.confirmationFor(r) || cmd.Scope != scope {
 			writeErr(w, 409, errAIContext)
 			return
 		}
-		committed, err := m.st.changeBriefTemplate(r.Context(), id, cmd)
+		committed, err := m.st.changeBriefTemplate(r.Context(), id, cmd, window)
 		if committed {
 			m.changed("项目交接模板已更新")
+		}
+		// 通知和出站登记发生在事务外，此时可能已经换账号。已提交的操作不能重放，也不能把旧回执交给新窗口。
+		if window != m.confirmationFor(r) || !window.current(m.st) {
+			writeErr(w, 409, errors.New("编辑窗口已变化，请重新打开并核对模板列表"))
+			return
 		}
 		if err != nil {
 			var input templateInputError
@@ -181,7 +194,7 @@ func (m *Module) handleBriefTemplates(w http.ResponseWriter, r *http.Request) {
 		return list[i].ID < list[j].ID
 	})
 	// 排序期间发生身份变化时，不将上一身份可读的项目模板交给新的窗口。
-	if r.Context().Err() != nil || owner != m.aiOwner(r) {
+	if r.Context().Err() != nil || window != m.confirmationFor(r) || !window.current(m.st) {
 		writeErr(w, 409, errAIContext)
 		return
 	}

@@ -4,6 +4,7 @@ package projects
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"time"
 
@@ -33,6 +34,55 @@ type workflowItemVersion struct {
 	Flow *script.Workflow `json:"flow"`
 }
 
+// workflowRunView 只用于本机历史响应。能否从中断记录续办由当前读取推导，不写入检查点、同步或备份。
+type workflowRunView struct {
+	workflowRecord
+	ResumeBlocked bool `json:"resume_blocked,omitempty"`
+}
+
+// workflowView 接收 record（从本机读取的独立检查点）和 flow（该次执行的确切版本，可为空），返回脱敏记录，无异常。
+// 必须在清除进程号之前判断是否丢失回执。旧版本已清理时不按名称推断步骤类型，启动端仍会核对原版本。
+func (m *Module) workflowView(record workflowRecord, flow *script.Workflow) workflowRunView {
+	view := workflowRunView{workflowRecord: record}
+	// 步骤集合是映射。复制后再脱敏，避免同一次请求的其他核对误把已记录的进程号当作丢失。
+	view.Steps = maps.Clone(record.Steps)
+	if !record.Active && flow != nil {
+		for _, step := range flow.Steps {
+			row := record.Steps[step.Key]
+			if step.ReadySeconds > 0 || !row.missingProcessReceipt() {
+				continue
+			}
+			view.ResumeBlocked = true
+			row.State = "unknown"
+			row.Message = "未保存启动回执，命令可能已执行。请先核对本机进程和产物"
+			view.Steps[step.Key] = row
+		}
+	}
+	for key, row := range view.Steps {
+		row.Input, row.Output, row.PID = "", "", 0
+		// 重启和日志淘汰都会使原运行句柄失效。只在锁内查找当前句柄，不按历史进程号重新建立关联。
+		m.runs.mu.Lock()
+		current := m.runs.byID[row.Run]
+		m.runs.mu.Unlock()
+		if current == nil || current.ProjectID != row.Project {
+			row.Run = ""
+		}
+		if record.State == "interrupted" && row.State == "checking" {
+			row.State = "skipped"
+			row.Message = "复核期间中断，未启动命令"
+		}
+		if record.State == "interrupted" && row.State == "running" {
+			row.State = "unknown"
+			row.Message = "宿主中断，续办时重新核对进程"
+			if row.Cleanup != "" {
+				row.Message = "宿主中断，请先到本机服务核对实例"
+			}
+		}
+		view.Steps[key] = row
+	}
+	return view
+}
+
 // handleWorkflows 接收 w（HTTP 响应）、r（所属项目），返回工作流版本、同组候选和本机最近记录，无 Go 返回值。
 // 历史查询先关闭游标再读取单项，防止单连接宿主自锁。浏览器不接收进程标识、文件摘要或变量摘要。
 func (m *Module) handleWorkflows(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +98,8 @@ func (m *Module) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := []workflowItem{}
+	// 版本摘要已包含项目与流程标识。复用本轮查询的定义，避免每条历史再读库或套用新版步骤。
+	definitions := make(map[string]*script.Workflow, len(versions))
 	for len(versions) > 0 {
 		n := 1
 		for n < len(versions) && versions[n].WorkflowID == versions[0].WorkflowID {
@@ -55,7 +107,9 @@ func (m *Module) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 		}
 		item := workflowItem{ID: versions[0].WorkflowID, Heads: script.Heads(versions[:n])}
 		for _, v := range versions[:n] {
-			item.Versions = append(item.Versions, workflowItemVersion{v.ID(), v.Flow})
+			version := v.ID()
+			definitions[version] = v.Flow
+			item.Versions = append(item.Versions, workflowItemVersion{version, v.Flow})
 		}
 		items = append(items, item)
 		versions = versions[n:]
@@ -86,36 +140,14 @@ func (m *Module) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows.Close()
-	runs := []workflowRecord{}
+	runs := []workflowRunView{}
 	for _, id := range ids {
 		result, err := m.workflowHistory(owner, id)
 		if err != nil {
 			storeErr(w, err)
 			return
 		}
-		for key, row := range result.Steps {
-			row.Input, row.Output, row.PID = "", "", 0
-			// 重启和日志淘汰都会使原运行句柄失效。保留结果，但不向界面提供必然失败的跳转。
-			m.runs.mu.Lock()
-			current := m.runs.byID[row.Run]
-			m.runs.mu.Unlock()
-			if current == nil || current.ProjectID != row.Project {
-				row.Run = ""
-			}
-			if result.State == "interrupted" && row.State == "checking" {
-				row.State = "skipped"
-				row.Message = "复核期间中断，未启动命令"
-			}
-			if result.State == "interrupted" && row.State == "running" {
-				row.State = "unknown"
-				row.Message = "宿主中断，续办时重新核对进程"
-				if row.Cleanup != "" {
-					row.Message = "宿主中断，请先到本机服务核对实例"
-				}
-			}
-			result.Steps[key] = row
-		}
-		runs = append(runs, result)
+		runs = append(runs, m.workflowView(result, definitions[result.Version]))
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "choices": choices, "runs": runs})
 }

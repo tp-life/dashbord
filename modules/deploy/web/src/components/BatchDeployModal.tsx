@@ -127,9 +127,9 @@ export function BatchDeployModal({
     // 仅提交选中实例的版本。清单缺项由服务端拒绝，不能让部分选择静默回退到当前版本。
     const versions: Record<string, string> = Object.create(null)
     const selection = new Set(ids)
-    for (const instance of instances) {
-      if (selection.has(instance.id)) versions[instance.id] = instance.updated_at
-    }
+    const targets = instances.filter(instance => selection.has(instance.id))
+    for (const instance of targets) versions[instance.id] = instance.updated_at
+    const archive = runMode === 'artifact' ? artifacts.find(item => item.id === chosenArtId) : undefined
     await submit({
       kind: 'batch',
       project_id: project.id,
@@ -147,10 +147,10 @@ export function BatchDeployModal({
       skip_build: runMode === 'skip_build',
       incremental,
       artifact_id: runMode === 'artifact' ? chosenArtId : '',
-      artifact_sha256: runMode === 'artifact' ? artifacts.find(item => item.id === chosenArtId)?.sha256 : undefined,
+      artifact_sha256: archive?.sha256,
       ci_run: runMode === 'artifact' && ciRun ? ciRun : undefined,
       notes: notes.trim(),
-    })
+    }, targets, archive)
   }
 
   /** 无参数，返回 Promise<void>。只中止已知正在运行的任务，请求失败时仍以后台状态为准。 */

@@ -157,8 +157,23 @@ func (m *Module) refreshCI(ctx context.Context, p *Project) ([]WorkflowRun, erro
 	}
 	gh, err := m.githubClientFor(ctx, rr)
 	var runs []WorkflowRun
+	if err == nil && !strings.EqualFold(repo, rr.RepoPath) {
+		// 手工仓库和账号实际绑定不一致时，不应把另一个仓库的提交状态送进观察缓存。
+		err = errNoGitHubAuth
+	}
 	if err == nil {
 		runs, _, err = gh.runs(ctx, repo, RunFilter{PerPage: ciCachedRuns})
+	}
+	if err == nil {
+		// 平台读取期间可能轮换凭据。复核不持有缓存锁，稍后仍以登记指针判断是否被更新的请求取代。
+		if !m.currentCISource(ctx, p.ID, ciSource(p, rr), rr, false) {
+			err = errNoGitHubAuth
+		} else {
+			// 提交历史和风险页直接读取缓存，不经过运行列表的展示副本。入缓存前就清除跨仓库及带签名的地址。
+			for i := range runs {
+				runs[i].HTMLURL = ciWebLink(rr, runs[i].HTMLURL)
+			}
+		}
 	}
 	m.ci.mu.Lock()
 	if m.ci.pending[p.ID] != current {
@@ -440,21 +455,22 @@ func (m *Module) handleGitHubSettings(w http.ResponseWriter, r *http.Request) {
 // handleGitHubWorkflows 接收 w（HTTP 响应）及 r（仓库请求），返回平台工作流列表，无 Go 返回值。
 // 远端工作流与项目中的本机编排独立，仓库不可用或读取失败时只返回对应的 HTTP 错误。
 func (m *Module) handleGitHubWorkflows(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	p, ok := m.githubProject(w, r)
 	if !ok {
 		return
 	}
 	rr := m.resolveProjectRemote(r.Context(), p)
+	if rr.Provider != GitProviderGitHub || !strings.EqualFold(p.GithubRepo, rr.RepoPath) {
+		writeErr(w, http.StatusConflict, errors.New("工作流与项目仓库绑定不一致，请重新核对"))
+		return
+	}
 	gh, err := m.githubClientFor(r.Context(), rr)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	repo := p.GithubRepo
-	if repo == "" && rr.Provider == GitProviderGitHub {
-		repo = rr.RepoPath
-	}
-	wfs, err := gh.workflows(r.Context(), repo)
+	wfs, err := gh.workflows(r.Context(), rr.RepoPath)
 	if err != nil {
 		ghHTTPErr(w, err)
 		return
@@ -465,12 +481,13 @@ func (m *Module) handleGitHubWorkflows(w http.ResponseWriter, r *http.Request) {
 		byPath[l.Path] = l
 	}
 	for i := range wfs {
+		wfs[i].HTMLURL = ciWebLink(rr, wfs[i].HTMLURL)
 		if l, ok := byPath[wfs[i].Path]; ok {
 			wfs[i].LocalFile, wfs[i].Dispatchable = true, l.Dispatchable
 			delete(byPath, wfs[i].Path)
 		}
 	}
-	// Files that exist locally but are not on GitHub yet (not pushed).
+	// 保留本机尚未推送的工作流，顺序沿用本机文件列表。
 	unpushed := []LocalWorkflow{}
 	for _, l := range local {
 		if _, ok := byPath[l.Path]; ok {
@@ -479,6 +496,11 @@ func (m *Module) handleGitHubWorkflows(w http.ResponseWriter, r *http.Request) {
 	}
 	if wfs == nil {
 		wfs = []Workflow{}
+	}
+	// 远端工作流和本机文件都可能耗时，响应前再次检查授权，切换账号后不交付之前的文件名或链接。
+	if !m.currentCISource(r.Context(), p.ID, ciSource(p, rr), rr, false) {
+		writeErr(w, http.StatusConflict, errors.New("工作流来源已变化，请刷新列表"))
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"workflows": wfs, "unpushed": unpushed})
 }
@@ -632,6 +654,7 @@ type CommitCI struct {
 
 // handleCommitCI 接收 w（响应）和 r（项目请求），无返回值。只允许使用匹配的缓存，刷新失败不能泄露已撤权运行。
 func (m *Module) handleCommitCI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
@@ -642,9 +665,14 @@ func (m *Module) handleCommitCI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
+	rr := m.resolveProjectRemote(r.Context(), p)
+	if !rr.Authed || rr.Provider != GitProviderGitHub || !strings.EqualFold(rr.RepoPath, p.GithubRepo) {
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
 	m.ci.mu.Lock()
 	st := m.ci.by[p.ID]
-	fresh := st.matches(p) && time.Since(st.fetched) < ciIdlePoll
+	fresh := st.matches(p) && st.resolved == rr.AccountID && time.Since(st.fetched) < ciIdlePoll
 	m.ci.mu.Unlock()
 	if !fresh {
 		_, _ = m.refreshCI(r.Context(), p)
@@ -652,11 +680,15 @@ func (m *Module) handleCommitCI(w http.ResponseWriter, r *http.Request) {
 	// 刷新可能清空过期凭据对应的运行。重新取得快照，不能返回刷新前捕获的切片。
 	m.ci.mu.Lock()
 	var runs []WorkflowRun
-	if current := m.ci.by[p.ID]; current.matches(p) && current.err == "" && time.Since(current.fetched) < ciIdlePoll {
+	if current := m.ci.by[p.ID]; current.matches(p) && current.resolved == rr.AccountID && current.err == "" && time.Since(current.fetched) < ciIdlePoll {
 		runs = current.runs
 	}
 	m.ci.mu.Unlock()
-	writeJSON(w, http.StatusOK, commitStates(runs))
+	// 同名仓库的账号切换可能发生在等待刷新期间。只读摘要沿用无证据时的空映射，不能误报成功。
+	if len(runs) > 0 && m.currentCISource(r.Context(), p.ID, ciSource(p, rr), rr, false) {
+		out = commitStates(runs)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // commitStates 接收运行列表，返回按完整提交聚合的证据。未认识的结果覆盖成功，不能把未知当成通过，无错误。

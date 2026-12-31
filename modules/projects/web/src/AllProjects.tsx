@@ -223,8 +223,9 @@ export function AllProjects({
           </>
         }
       />
+      {/* 活动索引刷新只影响顺序，不改变展开范围。分组和发布筛选未就绪时由 blocked 阻止预检与派发。 */}
       {!view.archived && <RepoBatchPanel visible={repositoryScope} scope={impact(repositoryScope.length)}
-        blocked={blocked || pending || batch.busy} reload={onReload} setBusy={setRepoBusy} />}
+        blocked={blocked || batch.busy} reload={onReload} setBusy={setRepoBusy} />}
       <ProjectBatchReceipt batch={batch} disabled={repoBusy} visible={pullable} current={() => current.current?.pull ?? []} reload={onReload} />
       {!archivedOnly && <SavedProjectViews view={view} busy={batchBusy} apply={applyView} />}
       <ProjectListControls archivedOnly={archivedOnly} list={list} groups={groups} view={view} change={change} total={total} visible={shown.length} />

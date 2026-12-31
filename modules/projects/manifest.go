@@ -102,6 +102,8 @@ func (m *Module) Manifest() module.Manifest {
 			{Type: TypeProjectsChanged, Title: "项目数据变更", Description: "本机编辑或同步更新项目与计划后通知订阅方刷新"},
 			{Type: contract.EventDeleted, Title: "项目已删除", Description: "本机删除或远端墓碑删除项目后发出（payload: project_id, from_sync），本机服务与日程可解除关联，部署实例和产物保留"},
 		},
+		// 只把宿主同步刷新当作重读提示，日程未装配时仍可独立使用项目模块。
+		Subscribes: []string{TypeProjectsChanged, TypeScheduleChanged},
 		Page: &module.PageSpec{
 			Title: "项目",
 			Icon:  "FolderGit2",

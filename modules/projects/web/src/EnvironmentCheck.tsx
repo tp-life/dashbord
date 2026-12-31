@@ -38,6 +38,16 @@ const commands: Record<string, string> = {
   git: 'git --version', go: 'go version', node: 'node --version', python3: 'python3 -I -S -B --version',
   rustc: 'rustc --version', java: 'java -XX:-UsePerfData -version', docker: 'docker --version',
 }
+const creationArgs = ['-I', '-S', '-B', '-m', 'venv', '--without-pip', '.venv']
+const expired = '创建许可已过期，请重新检查。'
+
+/** 接收 preview（报告中的创建预览），返回是否有完整票据、路径及约定的隔离参数，无异常。
+ * 只允许展示服务端支持的无下载方案，避免缺少票据时把确认误当成新检查。 */
+function validPreview(preview: NonNullable<Report['venv']>): boolean {
+  return [preview.token, preview.python, preview.dir].every(value => typeof value === 'string' && !!value.trim()) &&
+    Array.isArray(preview.args) && preview.args.length === creationArgs.length &&
+    creationArgs.every((arg, index) => preview.args[index] === arg)
+}
 
 /** 接收 text（端口输入字符串），返回去重后的本机 TCP 端口。非法值直接报错，防止浮点数、地址和空值混入。 */
 function parsePorts(text: string): number[] {
@@ -113,19 +123,56 @@ export function EnvironmentCheck({ project }: { project: HubProject }) {
   const [open, setOpen] = useState(false)
   const [ports, setPorts] = useState('')
   const [report, setReport] = useState<Report>()
-  const [busy, setBusy] = useState(false)
+  const [operation, setOperation] = useState<'idle' | 'check' | 'create'>('idle')
+  const busy = operation !== 'idle'
   const [error, setError] = useState('')
   const [receipt, setReceipt] = useState('')
   const active = useRef<AbortController | null>(null)
+  const channel = useRef<BroadcastChannel | null>(null)
+  const approval = useRef<{ token: string; expires: number } | null>(null)
   const base = '/api/projects-hub/' + encodeURIComponent(project.id) + '/environment/'
   /** 组件卸载时停止等待旧项目响应，无返回值。写入状态不确定时由下次检查核对，禁止自动重试。 */
   useLayoutEffect(() => () => active.current?.abort(), [])
   // 离开页面或断网时清除本机路径和创建许可。取消等待不能保证已发出的创建被撤回，恢复时仅允许手动复检。
   const creating = useRef(false)
+  // 同源窗口只传撤销信号，不交换路径、探测数据或票据。通道不可用时，仍由宿主原子领取最新的一张票据。
+  useLayoutEffect(() => {
+    if (!open || typeof BroadcastChannel === 'undefined') return
+    let peer: BroadcastChannel
+    try { peer = new BroadcastChannel('projects.environment.v1.' + project.id) } catch { return }
+    channel.current = peer
+    /** 接收 event（同项目窗口的消息），无返回值。先撤销旧读请求，再更新界面，已发出的创建仍需等待原回执。 */
+    peer.onmessage = (event: MessageEvent<unknown>) => {
+      if (event.data !== 'check' || creating.current || (!approval.current && !active.current)) return
+      approval.current = null
+      active.current?.abort()
+      active.current = null
+      setOperation('idle')
+      setReport(undefined)
+      setError('其他窗口已发起检查，请重新检查后再创建。')
+    }
+    // 无参数和返回值。关闭窗口后不再接收旧项目的撤销通知。
+    return () => { channel.current = null; peer.close() }
+  }, [open, project.id])
+
+  // 浏览器可能暂停计时器，因此点击时还要同步核对期限。只撤销同一次预览，避免迟到的计时器清掉新票据。
+  useLayoutEffect(() => {
+    const current = approval.current
+    if (!current || !report?.venv) return
+    const timer = window.setTimeout(() => {
+      if (approval.current !== current) return
+      approval.current = null
+      setReport(undefined)
+      setError(expired)
+    }, Math.max(0, current.expires - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [report])
+
   useResourceSuspension(() => {
+    approval.current = null
     active.current?.abort()
     active.current = null
-    setBusy(false)
+    setOperation('idle')
     setReport(undefined)
     setError('')
     if (creating.current) setReceipt('已停止等待创建结果，请重新检查 .venv 后再决定下一步。')
@@ -135,10 +182,20 @@ export function EnvironmentCheck({ project }: { project: HubProject }) {
   /** 接收 token（可选的单次创建票据），异步检查或确认后复检，无返回值。写入与复检错误分别展示。 */
   async function inspect(token?: string) {
     if (active.current || document.hidden) return
+    if (token !== undefined) {
+      if (!token || approval.current?.token !== token) return
+      if (Date.now() >= approval.current.expires) {
+        approval.current = null
+        setReport(undefined)
+        setError(expired)
+        return
+      }
+    }
+    approval.current = null
     const request = new AbortController()
     active.current = request
     creating.current = !!token
-    setBusy(true)
+    setOperation(token ? 'create' : 'check')
     setError('')
     setReceipt('')
     setReport(undefined)
@@ -153,27 +210,43 @@ export function EnvironmentCheck({ project }: { project: HubProject }) {
           setReceipt('已创建 .venv，未安装 pip 或项目依赖。')
         } catch (cause) {
           if (request.signal.aborted) return
-          setReceipt('创建未确认，请核对复检结果。' + (cause instanceof Error ? cause.message : ''))
+          // 被拒绝的旧票据可能已由另一窗口取代。失败后自动复检会反过来撤销那个窗口的新票据。
+          setReceipt('创建未确认，请手动重新检查 .venv。' + (cause instanceof Error ? cause.message : ''))
+          return
         }
       }
       if (request.signal.aborted) return
       creating.current = false
+      setOperation('check')
+      // 从发起检查时保守计时，避免网络延迟延长许可。广播失败不影响宿主对项目、解释器和票据的最终复核。
+      const expires = Date.now() + 5 * 60_000
+      try { channel.current?.postMessage('check') } catch { /* 浏览器可能限制同源通信。 */ }
       const next = await api<Report>(base + 'check', { ...options, body: JSON.stringify({ ports: numbers }) })
-      if (!request.signal.aborted) setReport(next)
+      if (request.signal.aborted) return
+      if (next.venv) {
+        if (!validPreview(next.venv)) throw new Error('创建预览不完整，请重新检查。')
+        if (Date.now() >= expires) throw new Error(expired)
+        approval.current = { token: next.venv.token, expires }
+      }
+      setReport(next)
     } catch (cause) {
       if (!request.signal.aborted) setError(cause instanceof Error ? cause.message : '检查失败，请重新检查')
     } finally {
       if (active.current === request) {
         active.current = null
         creating.current = false
-        setBusy(false)
+        setOperation('idle')
       }
     }
   }
 
-  /** 无参数，关闭并清除设备数据。创建或复检期间保持窗口，防止用户误以为关闭即撤销写入。 */
+  /** 无参数和返回值，关闭并清除设备数据。只读检查可取消，创建期间保持窗口，防止误以为关闭即撤销写入。 */
   function close() {
-    if (busy) return
+    if (creating.current) return
+    active.current?.abort()
+    active.current = null
+    approval.current = null
+    setOperation('idle')
     setOpen(false)
     setReport(undefined)
     setPorts('')
@@ -188,14 +261,18 @@ export function EnvironmentCheck({ project }: { project: HubProject }) {
         <Dialog title="检查开发环境" wide="xl" onClose={close}
           description="读取常见清单，查询本机七种工具的版本并短暂试绑端口。不会运行仓库脚本或自动安装软件。"
           footer={<>
-            <button className="ui-btn" type="button" disabled={busy} onClick={close}>关闭</button>
+            <button className="ui-btn" type="button" disabled={operation === 'create'} onClick={close}>关闭</button>
             <button className="ui-btn ui-btn-primary" type="button" disabled={busy} onClick={() => void inspect()}>
               {busy && <Loader2 className="h-4 w-4 animate-spin" />}{busy ? '处理中…' : report ? '重新检查' : '开始检查'}
             </button>
           </>}>
           <div className="grid gap-4 text-[13px]">
             <label className="grid gap-1">额外检查的本机 IPv4 回环 TCP 端口（可选）
-              <input className="ui-input" disabled={busy} value={ports} placeholder="例如 3000, 8080" onChange={(event) => { setPorts(event.target.value); setReport(undefined) }} />
+              <input className="ui-input" disabled={busy} value={ports} placeholder="例如 3000, 8080" onChange={(event) => {
+                approval.current = null
+                setPorts(event.target.value)
+                setReport(undefined)
+              }} />
             </label>
             {receipt && <p role="status">{receipt}</p>}
             {error && <Notice tone="error">{error}</Notice>}

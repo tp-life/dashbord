@@ -31,9 +31,8 @@ func (m *Module) checkRepository(ctx context.Context, t checkTarget) checkResult
 				meta = remoteChanges(p, info)
 			}
 		}
-		if ctx.Err() == nil && prev != "" && snap.HeadSHA != "" && prev != snap.HeadSHA {
-			// 旧基线可能因切换分支而不可达。与详情一致，不能改用最近提交猜测新增引用。
-			commits, _ = gitLogRange(ctx, dir, prev, snap.HeadSHA, maxLinkScan)
+		if ctx.Err() == nil {
+			commits = readCommitLinks(ctx, prev, snap.HeadSHA, dir)
 		}
 	}
 	if ctx.Err() != nil {
@@ -43,6 +42,7 @@ func (m *Module) checkRepository(ctx context.Context, t checkTarget) checkResult
 	if saved {
 		// 条件更新是提交点。此后完成与该基线配对的引用登记，避免客户端断开后下一轮跳过该段历史。
 		m.recordCommitLinks(p, commits)
+		snap.bindRisk(t.id, t.dir)
 		result.CheckedAt = &snap.CheckedAt
 		result.status = &status
 		if err == nil && snap.Error == "" {

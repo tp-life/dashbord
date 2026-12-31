@@ -86,7 +86,8 @@ func TestArchiveCIReview(t *testing.T) {
 	}
 	plan, err := m.PrepareReview(t.Context(), req)
 	if err != nil || plan.CI == nil || plan.CI.Matched || f.queries != 1 ||
-		plan.ProjectID != p.ID || plan.ArtifactID != a.ID || plan.SHA256 != a.SHA256 || plan.InputSHA256 != "" {
+		plan.ProjectID != p.ID || plan.ArtifactID != a.ID || plan.SHA256 != a.SHA256 || plan.InputSHA256 != "" ||
+		plan.ArtifactVersion != a.Version || plan.ArtifactArch != a.Arch || plan.ArtifactCommit != a.GitCommit {
 		t.Fatal("未按原包查询", err)
 	}
 	raw, err := json.Marshal(plan)

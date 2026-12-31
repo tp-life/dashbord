@@ -33,11 +33,21 @@ func (s *Store) allowsAI(ctx context.Context, id string) bool {
 	return err == nil && disclosure.Reviewable(v.Policy)
 }
 
-// setAIPolicy 接收 ctx（请求上下文）、id（项目标识）、next（目标规则与原项目版本），返回是否已提交和写入或补登错误。
-// 与回收、同步和其他编辑共用提交边界。规则及出站待办原子写入，提交后才登记同步，不在写事务内等待模型。
-func (s *Store) setAIPolicy(ctx context.Context, id string, next aiPolicySnapshot) (bool, error) {
+// setAIPolicy 接收 ctx（请求上下文）、id（项目标识）、next（新规则和原版本）、owner（当前身份）及 window（页面会话，可空）。
+// 返回是否已提交及版本、权限或登记错误。页面放宽限制必须使用原窗口，旧版仅保留禁止外发的能力。
+// 读取任务版本和项目规则共用同一 SQLite 事务，避免用户核对后切换账号、任务改绑或停止操作被忽略。
+func (s *Store) setAIPolicy(ctx context.Context, id string, next aiPolicySnapshot, owner string, window *assistantSession) (bool, error) {
 	if next.Updated.IsZero() || next.Policy != "disabled" && next.Policy != "review" {
 		return false, errors.New("缺少有效的规则或项目版本")
+	}
+	// 只有紧急禁用兼容旧端。放宽限制也要登记取消信号，等待写锁或事务期间发生停止时由数据库放弃未提交的修改。
+	if next.Policy == "review" {
+		if window == nil || owner == "" {
+			return false, errAIContext
+		}
+		var release func()
+		ctx, release = s.aiRuns.register(ctx, id)
+		defer release()
 	}
 	if err := s.beginProjectWrite(); err != nil {
 		return false, err
@@ -58,6 +68,18 @@ func (s *Store) setAIPolicy(ctx context.Context, id string, next aiPolicySnapsho
 	// 事务已读取数据库实际版本。SQLite 快照过期时不能升级为写事务；避免将历史库不同精度的时间再次序列化成 SQL 比较值。
 	if !updated.Equal(next.Updated) {
 		return false, errors.New("项目已变化，请重新核对")
+	}
+	if window != nil {
+		var taskVersion time.Time
+		if window.Task != "" {
+			if err := tx.QueryRowContext(ctx, "SELECT updated_at FROM projects_live_tasks WHERE project_id=? AND id=?", id, window.Task).Scan(&taskVersion); err != nil {
+				return false, errAIContext
+			}
+		}
+		access := assistantAccess{project: id, owner: owner, task: window.Task, generation: s.aiRuns.generation(id)}
+		if owner == "" || *window != access.session(aiPolicySnapshot{Policy: before, Updated: updated}, taskVersion) {
+			return false, errAIContext
+		}
 	}
 	if before == next.Policy {
 		if err = tx.Rollback(); err != nil {
@@ -97,7 +119,10 @@ func (m *Module) handleAIPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
-		var next aiPolicySnapshot
+		var next struct {
+			aiPolicySnapshot
+			Session *assistantSession `json:"session"`
+		}
 		if !decodeProjectRequest(w, r, &next) {
 			return
 		}
@@ -105,7 +130,7 @@ func (m *Module) handleAIPolicy(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, errAIContext)
 			return
 		}
-		committed, err := m.st.setAIPolicy(r.Context(), id, next)
+		committed, err := m.st.setAIPolicy(r.Context(), id, next.aiPolicySnapshot, owner, next.Session)
 		if committed {
 			m.changed("项目 AI 使用限制已更新")
 		}
@@ -340,5 +365,5 @@ func (m *Module) handleAIStop(w http.ResponseWriter, r *http.Request) {
 	m.st.aiRuns.cancel(id)
 	m.st.aiRuns.record(aiDispatch{Project: id, Owner: owner, Action: "stop"}, true)
 	m.changed("已撤销本机项目 AI 确认")
-	writeJSON(w, 200, map[string]bool{"revoked": true})
+	writeJSON(w, 200, map[string]any{"project_id": id, "revoked": true})
 }

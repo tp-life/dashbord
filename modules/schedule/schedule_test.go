@@ -72,9 +72,9 @@ func TestScheduleMigrationAndEventSeriesSplit(t *testing.T) {
 	baseNow := time.Date(2026, 5, 4, 9, 0, 0, 0, loc)
 	m, h, _ := newTestModule(t, baseNow)
 
-	// 测试库已完成模块装配并且没有并发迁移，单次只读即可核对外部引用索引所在的第四版。
+	// 测试库已完成模块装配且无并发迁移，直接核对保留原批次数量的第六版。
 	ver, err := m.wb.ModuleSchemaVersion("schedule")
-	if err != nil || ver != 4 {
+	if err != nil || ver != 6 {
 		t.Fatalf("schema version = %d, err = %v", ver, err)
 	}
 

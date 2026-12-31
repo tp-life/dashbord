@@ -119,6 +119,47 @@ export async function startChrome(chrome, work, children, extraArgs = []) {
     await send('Page.navigate', { url }, sid)
     await sleep(wait)
     const t = {
+      /** 无参数，返回本轮浏览器工作目录下的下载目录路径。调用者负责创建和回收目录。
+       * 只在显式请求下载的用例中放行。调试协议不支持时立即失败，避免写入用户的默认下载目录。 */
+      async allowDownloads() {
+        const downloadPath = join(work, 'downloads')
+        const reply = await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath, browserContextId })
+        if (reply.error) throw new Error('无法指定临时下载目录')
+        return downloadPath
+      },
+      /** 接收 selector（文件输入框选择器）和 name（临时工作目录内的样本文件名），返回选择完成信号。
+       * 由浏览器读取本机样本，拒绝外部路径、多个目标或缺失的输入框。页面仍须独立处理文件读取错误。 */
+      async selectSample(selector, name) {
+        if (!/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(name)) throw new Error('样本文件名不合法')
+        const doc = await send('DOM.getDocument', {}, sid)
+        const root = doc.result?.root.nodeId
+        if (!root) throw new Error('无法定位测试文档')
+        const nodes = await send('DOM.querySelectorAll', { nodeId: root, selector }, sid)
+        const ids = nodes.result?.nodeIds
+        if (ids?.length !== 1) throw new Error('请定位唯一的文件输入框')
+        const reply = await send('DOM.setFileInputFiles', { nodeId: ids[0], files: [join(work, name)] }, sid)
+        if (reply.error) throw new Error('浏览器未能选择样本文件')
+      },
+      /** 接收 expression（触发动作的脚本）、message（完整确认文案）和 accept（是否确认），返回完成信号。
+       * 原生确认会阻塞页面脚本，须先监听当前标签再触发。其他类型、错误文案或重复弹窗一律取消并判失败。 */
+      async confirmAction(expression, message, accept) {
+        const replies = []
+        /** 接收 event（协议消息），只应答本标签的弹窗，无返回值。保存异步回执以便和触发动作一起核对。 */
+        function handle(event) {
+          const packet = JSON.parse(event.data)
+          if (packet.sessionId !== sid || packet.method !== 'Page.javascriptDialogOpening') return
+          const expected = !replies.length && packet.params.type === 'confirm' && packet.params.message === message
+          replies.push(send('Page.handleJavaScriptDialog', { accept: expected && accept === true }, sid)
+            .then(reply => expected && !reply.error, () => false))
+        }
+        ws.addEventListener('message', handle)
+        try {
+          const result = await t.eval(expression)
+          if (result?.__error || replies.length !== 1 || !await replies[0]) throw new Error('未按预期处理确认框')
+        } finally {
+          ws.removeEventListener('message', handle)
+        }
+      },
       /** 接收 x、y（视口内的像素坐标），返回轻触完成信号，未启用触控或协议失败时抛错。
        * 真实命中由浏览器决定，不能直接调用元素的点击回调绕开遮挡或禁用状态。 */
       async tap(x, y) {

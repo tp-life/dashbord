@@ -40,8 +40,17 @@ func TestDeliveryReviewScope(t *testing.T) {
 	if _, err = m.Start(req); !errors.Is(err, delivery.ErrReviewRequired) {
 		t.Fatalf("缺少确认仍被受理 %v", err)
 	}
+	// 目录确认必须与实际切换使用同一字符串，禁止修剪后指向其他版本。
+	for _, name := range []string{" release", "release ", "release\t1", "release\n1", "../release"} {
+		rollback := req
+		rollback.Mode, rollback.Action, rollback.TargetVersion = "rollback", "", name
+		if _, err := m.PrepareReview(t.Context(), rollback); err == nil {
+			t.Fatal("接受了无效的回滚目录", name)
+		}
+	}
 	view, err := m.PrepareReview(t.Context(), req)
-	if err != nil || view.Level != delivery.Assisted || len(view.Targets) != 1 || view.Targets[0].Risk != "production" || view.Targets[0].HostID != d.HostID {
+	if err != nil || view.Level != delivery.Assisted || len(view.Targets) != 1 || view.Targets[0].Risk != "production" ||
+		view.Targets[0].EnvironmentID != d.EnvironmentID || view.Targets[0].HostID != d.HostID {
 		t.Fatalf("预览错误 %v %v", view, err)
 	}
 	req.Confirmation = view.Confirmation

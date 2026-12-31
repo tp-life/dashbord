@@ -144,7 +144,7 @@ func TestProjectBatchRollback(t *testing.T) {
 }
 
 // TestProjectBatchPull 使用 t（*testing.T）在同一个临时仓库以本地分支模拟上游，无返回值。
-// 预览提前执行、切换分支后继续执行、或回到已确认分支无法快进时失败。全程不访问网络。
+// 预览提前执行、停用后复用旧批准、切换分支后继续执行、或回到已确认分支无法快进时失败。全程不访问网络。
 func TestProjectBatchPull(t *testing.T) {
 	dir := newFixtureRepo(t)
 	fixtureGit(t, dir, "switch", "-c", "source")
@@ -182,6 +182,25 @@ func TestProjectBatchPull(t *testing.T) {
 	body["preview"] = false
 	if w := submitBatch(t, m, body); !strings.Contains(w.Body.String(), `"outcome":"skipped"`) {
 		t.Fatal("未提供预览凭据仍执行", w.Body.String())
+	}
+	target.PullProof = reply.Results[0].Pull.Proof
+	body["targets"] = []batchTarget{target}
+	// 仓库状态保持不变，只切换项目模块。恢复后必须重新预览，不能用重新启用前的证明合入本地上游。
+	m.setExecutionEnabled(false)
+	if w := submitBatch(t, m, body); w.Code != http.StatusForbidden {
+		t.Fatal("停用时未拒绝快进", w.Code)
+	}
+	m.setExecutionEnabled(true)
+	if w := submitBatch(t, m, body); w.Code != 200 || !strings.Contains(w.Body.String(), `"outcome":"skipped"`) || fixtureGit(t, dir, "rev-parse", "HEAD") != target.Head {
+		t.Fatal("恢复后复用了快进批准", w.Body.String())
+	}
+	old := target.PullProof
+	target.PullProof = ""
+	body["preview"], body["targets"] = true, []batchTarget{target}
+	renewed := submitBatch(t, m, body)
+	reply.Results = nil
+	if renewed.Code != 200 || json.Unmarshal(renewed.Body.Bytes(), &reply) != nil || len(reply.Results) != 1 || reply.Results[0].Pull == nil || reply.Results[0].Pull.Proof == old {
+		t.Fatal("恢复后没有新预览", renewed.Body.String())
 	}
 	target.PullProof = reply.Results[0].Pull.Proof
 	body["targets"] = []batchTarget{target}

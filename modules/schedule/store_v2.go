@@ -1,3 +1,4 @@
+// 日程仓储独占时间块、计划和提醒记录，外部事项仅保存授权能力提供的弱引用与确认版本。
 package schedule
 
 import (
@@ -57,6 +58,11 @@ type TimeBlock struct {
 	DeleteBatchID  string     `json:"delete_batch_id,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
+
+	// 来源版本不是表单字段，普通 HTTP 请求不能指定或改写。同步与恢复通过独立载荷保留原值。
+	ExternalVersion *time.Time `json:"-"`
+	// 原始确认的时间块总数不随移动、拆分或删除重算。仅由确认入口和同步适配器赋值。
+	ExternalBatchSize int `json:"-"`
 }
 
 // GlobalSnooze 表示跨端生效的全设备稍后提醒指令（Q57，同步归属 schedule 模块）。
@@ -74,24 +80,24 @@ type GlobalSnooze struct {
 
 // IntraDayChange 记录日计划首次确认后的增量变更（Q26）。
 type IntraDayChange struct {
-	OpID      string    `json:"op_id"`
-	Kind      string    `json:"kind"` // adopt | remove | reschedule | add_adhoc | complete | undo | focus_change
-	ItemID    string    `json:"item_id,omitempty"`
-	TodoID    string    `json:"todo_id,omitempty"`
-	Title     string    `json:"title,omitempty"`
-	Note      string    `json:"note,omitempty"`
-	At        time.Time `json:"at"`
+	OpID   string    `json:"op_id"`
+	Kind   string    `json:"kind"` // adopt | remove | reschedule | add_adhoc | complete | undo | focus_change
+	ItemID string    `json:"item_id,omitempty"`
+	TodoID string    `json:"todo_id,omitempty"`
+	Title  string    `json:"title,omitempty"`
+	Note   string    `json:"note,omitempty"`
+	At     time.Time `json:"at"`
 }
 
 // DailyReviewRecord 保存每日收工复盘与反思草稿（Q25–Q26，不含实测耗时）。
 type DailyReviewRecord struct {
-	Status          string    `json:"status,omitempty"` // draft | completed | skipped
-	TopAchievement  string    `json:"top_achievement,omitempty"`
-	ImpactFactors   []string  `json:"impact_factors,omitempty"`
-	Reflection      string    `json:"reflection,omitempty"`
-	TomorrowFocus   []string  `json:"tomorrow_focus,omitempty"`
-	ExportedNoteID  string    `json:"exported_note_id,omitempty"`
-	UpdatedAt       time.Time `json:"updated_at,omitempty"`
+	Status         string    `json:"status,omitempty"` // draft | completed | skipped
+	TopAchievement string    `json:"top_achievement,omitempty"`
+	ImpactFactors  []string  `json:"impact_factors,omitempty"`
+	Reflection     string    `json:"reflection,omitempty"`
+	TomorrowFocus  []string  `json:"tomorrow_focus,omitempty"`
+	ExportedNoteID string    `json:"exported_note_id,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at,omitempty"`
 }
 
 // WeeklyWindow 描述一天内的一个可安排时间窗口（分钟偏移 0..1440）。
@@ -132,7 +138,7 @@ type MemoryEntry struct {
 	ID          string     `json:"id"`
 	Category    string     `json:"category"` // fixed_pref | long_term | habit_pattern | recent_context | temp_state
 	Content     string     `json:"content"`
-	Source      string     `json:"source"`               // user | notes | schedule | review | ai_inferred
+	Source      string     `json:"source"` // user | notes | schedule | review | ai_inferred
 	Evidence    string     `json:"evidence,omitempty"`
 	Sensitivity string     `json:"sensitivity,omitempty"` // public | personal | restricted
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
@@ -173,20 +179,23 @@ func GlobalSnoozeID(entityType, entityID, occurrenceKey, ruleID string) string {
 
 // ---------------------------------------------------------------- TimeBlocks CRUD (`schedule_time_blocks`)
 
-const timeBlockCols = `id, todo_id, subtask_id, external_source, external_ref, plan_date, title, start_at, end_at, locked, managed_mode, busy, status, deleted_at, delete_batch_id, created_at, updated_at`
+const timeBlockCols = `id, todo_id, subtask_id, external_source, external_ref, plan_date, title, start_at, end_at, locked, managed_mode, busy, status, deleted_at, delete_batch_id, created_at, updated_at, external_version, external_batch_size`
 
+// scanTimeBlock 接收 r（rowScanner，单行或事务游标），返回时间块或扫描错误。
+// 只消费调用方同一查询的快照，不额外加锁。旧库的空版本与明确的来源时刻必须区分。
 func scanTimeBlock(r rowScanner) (TimeBlock, error) {
 	var b TimeBlock
-	var delAt sql.NullTime
+	var delAt, sourceVersion sql.NullTime
 	if err := r.Scan(
 		&b.ID, &b.TodoID, &b.SubtaskID, &b.ExternalSource, &b.ExternalRef,
 		&b.PlanDate, &b.Title, &b.StartAt, &b.EndAt,
 		&b.Locked, &b.ManagedMode, &b.Busy, &b.Status,
-		&delAt, &b.DeleteBatchID, &b.CreatedAt, &b.UpdatedAt,
+		&delAt, &b.DeleteBatchID, &b.CreatedAt, &b.UpdatedAt, &sourceVersion, &b.ExternalBatchSize,
 	); err != nil {
 		return b, err
 	}
 	b.DeletedAt = sqlNullTime(delAt)
+	b.ExternalVersion = sqlNullTime(sourceVersion)
 	if b.ManagedMode == "" {
 		b.ManagedMode = "manual"
 	}
@@ -340,6 +349,33 @@ func (s *scheduleStore) UpdateTimeBlock(id string, b TimeBlock) (*TimeBlock, err
 	return s.GetTimeBlock(b.ID)
 }
 
+// deleteDisplayedTimeBlock 接收 id（string，时间块标识）和 expected（*time.Time，页面所见行版本）。
+// 返回是否移除及数据库错误。关联块必须携带版本，旧版个人待办的撤销请求仍可仅凭标识移除。
+func (s *scheduleStore) deleteDisplayedTimeBlock(id string, expected *time.Time) (bool, error) {
+	// 在同一条语句中核对来源、状态和版本，不给并发移动、锁定或释放留出检查后的写入间隙。
+	// 单条删除原子执行，无需额外事务。仅删除成功登记墓碑，防止过期窗口把对端新版本也删掉。
+	stamp := timeArg(expected)
+	res, err := s.db().Exec(`DELETE FROM schedule_time_blocks WHERE id=?
+ AND (external_source='' OR (status='planned' AND deleted_at IS NULL))
+ AND ((? IS NULL AND external_source='') OR updated_at=?)`, id, stamp, stamp)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		// 只为区分记录缺失与版本冲突再读一次。即使并发写入改变了结果，也绝不据此重试删除。
+		_, err := s.GetTimeBlock(id)
+		return false, err
+	}
+	s.recordSync(SyncModSchedule, "time_block", id, true)
+	return true, nil
+}
+
+// DeleteTimeBlock 接收 id（string，内部操作已选定的时间块），返回数据库或记录缺失错误。
+// 单条语句移除后登记墓碑，页面操作另经带版本的条件删除，不能沿用此入口。
 func (s *scheduleStore) DeleteTimeBlock(id string) error {
 	res, err := s.db().Exec(`DELETE FROM schedule_time_blocks WHERE id=?`, id)
 	if err != nil {
@@ -440,7 +476,24 @@ func (s *scheduleStore) SyncUpsertTimeBlock(b TimeBlock) error {
 	return syncUpsertTimeBlockExec(s.db(), b)
 }
 
+// validateReference 接收 b（TimeBlock，待合入时间块），返回来源凭据缺失或批次数量越界错误。
+// 与确认入口的整分钟上限保持一致。单块旧协议及旧快照不携带批次数量，零值继续允许往返。
+func (b TimeBlock) validateReference() error {
+	if b.ExternalVersion != nil && (b.ExternalVersion.IsZero() || b.ExternalRef == "" || b.ExternalSource == "") {
+		return errors.New("时间块来源版本缺少有效引用或时刻")
+	}
+	if b.ExternalBatchSize < 0 || b.ExternalBatchSize > 1440 || (b.ExternalBatchSize > 0 && (b.ExternalSource == "" || b.ExternalRef == "")) {
+		return errors.New("时间块原始批次数量或来源无效")
+	}
+	return nil
+}
+
+// syncUpsertTimeBlockExec 接收 db（rowExecer，数据库或外层批量事务）、b（完整 TimeBlock），返回写入错误。
+// 单条语句按块标识原子替换，版本和数量与来源同写，恢复旧快照时不继承本机其他版本。本函数不重复登记出站。
 func syncUpsertTimeBlockExec(db rowExecer, b TimeBlock) error {
+	if err := b.validateReference(); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	if b.CreatedAt.IsZero() {
 		b.CreatedAt = now
@@ -454,12 +507,15 @@ func syncUpsertTimeBlockExec(db rowExecer, b TimeBlock) error {
 	if b.Status == "" {
 		b.Status = "planned"
 	}
+	// 常规编辑由调用方沿用原创建时刻。恢复旧快照或接收重用确定性标识的新安排时，创建时刻
+	// 必须和来源一起替换，否则下一次同步会把另一批次误认作本机原块，且导出摘要与输入不符。
 	_, err := db.Exec(`
 		INSERT INTO schedule_time_blocks (`+timeBlockCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			todo_id=excluded.todo_id, subtask_id=excluded.subtask_id,
-			external_source=excluded.external_source, external_ref=excluded.external_ref,
+			external_source=excluded.external_source, external_ref=excluded.external_ref, external_version=excluded.external_version,
+			external_batch_size=excluded.external_batch_size, created_at=excluded.created_at,
 			plan_date=excluded.plan_date, title=excluded.title,
 			start_at=excluded.start_at, end_at=excluded.end_at,
 			locked=excluded.locked, managed_mode=excluded.managed_mode,
@@ -469,7 +525,7 @@ func syncUpsertTimeBlockExec(db rowExecer, b TimeBlock) error {
 	`, b.ID, b.TodoID, b.SubtaskID, b.ExternalSource, b.ExternalRef,
 		b.PlanDate, b.Title, b.StartAt.UTC(), b.EndAt.UTC(),
 		b.Locked, b.ManagedMode, b.Busy, b.Status,
-		timeArg(b.DeletedAt), b.DeleteBatchID, b.CreatedAt.UTC(), b.UpdatedAt.UTC())
+		timeArg(b.DeletedAt), b.DeleteBatchID, b.CreatedAt.UTC(), b.UpdatedAt.UTC(), timeArg(b.ExternalVersion), b.ExternalBatchSize)
 	return err
 }
 

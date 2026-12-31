@@ -1,6 +1,7 @@
 /** 风险投影与本机通知生命周期。只使用项目模块定义的公开统计形状，禁止借用其他模块的运行对象。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { projectSummary } from '../src/projectPages.ts'
 import { projectRisks, pruneReminders, readReminders, retainReminders, riskDetail, setReminder, updateReminderStorage } from '../src/projectRisks.ts'
 
 const now = Date.parse('2026-12-30T05:00:00Z')
@@ -78,6 +79,37 @@ test('长期改动不读取零时间，其他仓库未检查不影响本仓库�
   const clean = projectRisks(base)
   assert.equal(clean.pendingGit, 1)
   assert.deepEqual(retainReminders(saved, clean.items, clean.complete, now), [])
+})
+
+/** 无参数或返回值。通过实际目录投影核对首次发现时刻、分支隔离和通知隐私，任一偏差均断言失败。 */
+test('目录保留 72 小时边界，同一提交换分支不继承旧延后', () => {
+  const since = now - 72 * 3600_000
+  const original = { is_repo: true, changed: 1, untracked: 0, checked_at: new Date(now).toISOString(),
+    dirty_since: new Date(since).toISOString(), head_sha: 'c'.repeat(40), branch: 'private-original', risk_binding: 'a'.repeat(64) }
+  /** 接收 patch（Git 样本覆盖字段），返回经过目录与提醒两次投影的风险。样本缺失由调用方断言。 */
+  function read(patch) {
+    const summary = projectSummary({ ...project, git: { ...original, ...patch } })
+    return projectRisks({ ...input, projects: [summary], report: null })
+  }
+  assert.equal(read({ dirty_since: new Date(since + 1).toISOString() }).items.length, 0)
+  for (const conflicted of [0, 1]) {
+    const [before] = read({ conflicted }).items
+    assert.equal(before.label, conflicted ? '合并冲突' : '长期未提交')
+    const saved = setReminder([], before, now, true)
+    const refreshed = read({ conflicted, checked_at: new Date(now + 100).toISOString() })
+    assert.deepEqual(retainReminders(saved, refreshed.items, refreshed.complete, now + 100), saved)
+    const moved = read({ conflicted, branch: 'private-next', risk_binding: 'b'.repeat(64) })
+    assert.equal(moved.items[0].key, before.key)
+    assert.notEqual(moved.items[0].stamp, before.stamp)
+    assert.deepEqual(retainReminders(saved, moved.items, moved.complete, now + 200), [])
+    const newer = setReminder([], moved.items[0], now + 300, true)
+    assert.equal(setReminder(newer, before, now + 400, false, now, saved[0]), newer)
+    // 旧宿主与无效摘要不能使原始分支名退回到浏览器持久化记录中。
+    const legacy = read({ conflicted, risk_binding: undefined }).items[0]
+    const bad = read({ conflicted, risk_binding: 'private-next' }).items[0]
+    assert.equal(bad.stamp, legacy.stamp)
+    assert.doesNotMatch(JSON.stringify([...saved, ...newer, ...setReminder([], bad, now, true)]), /private/)
+  }
 })
 
 /** 无参数与返回值。前置变化不一定更新后继版本，提醒必须重新出现，待核实的明细不能披露前置数。 */

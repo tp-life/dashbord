@@ -172,13 +172,15 @@ func (s *Store) saveDeploymentConfig(id string, p Project, mode deploymentWrite)
 			return nil, err
 		}
 		dockerJSON, _ := json.Marshal(p.DefaultDockerConfig)
+		// 部署表单与本机绑定入口遵循同一缓存失效规则，避免返回新目录和旧分支的混合回执。
+		dir := strings.TrimSpace(p.LocalDir)
 		saved, err = s.scanProject(tx.QueryRow(`
   UPDATE projects_items SET
-   name=?, slug=?, service_type=?, description=?, local_dir=?, build_command=?,
+   name=?, slug=?, service_type=?, description=?, `+localBindingColumns+`, build_command=?,
    artifact_mappings_json=?, ignore_patterns_json=?, shared_paths_json=?, default_remote_dir=?, default_exec_start=?,
    post_extract_cmd=?, keep_releases=?, default_env_vars_json=?, default_docker_config_json=?, updated_at=?, kind=?
   WHERE id=? RETURNING `+projectCols, strings.TrimSpace(p.Name), p.Slug, p.ServiceType, p.Description,
-			strings.TrimSpace(p.LocalDir), p.BuildCommand, string(mappingsJSON), string(ignoresJSON), string(sharedPathsJSON),
+			dir, dir, p.BuildCommand, string(mappingsJSON), string(ignoresJSON), string(sharedPathsJSON),
 			strings.TrimSpace(p.DefaultRemoteDir), p.DefaultExecStart, p.PostExtractCmd, p.KeepReleases,
 			envEnc, string(dockerJSON), now, kind, id))
 	}
@@ -260,6 +262,8 @@ func (s *Store) scanProject(sc scanner) (*Project, error) {
 	if gitJSON != "" && gitJSON != "{}" {
 		var g GitSnapshot
 		if json.Unmarshal([]byte(gitJSON), &g) == nil {
+			// 单项编辑回执可直接替换列表项，必须与目录读取采用同一分支证据。
+			g.bindRisk(p.ID, p.LocalDir)
 			p.Git = &g
 		}
 	}

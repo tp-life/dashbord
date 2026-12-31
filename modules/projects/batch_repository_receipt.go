@@ -33,19 +33,73 @@ type repoBatchEntry struct {
 // repoBatchLedger 按随机票据隔离操作，锁仅保护内存状态，不能跨网络、文件或数据库调用持有。
 type repoBatchLedger struct {
 	mu        sync.Mutex
+	access    string // 本机随机值只参与授权核对，绝不序列化。停用和进程重启均不沿用。
+	paused    bool
 	entries   map[string]repoBatchEntry
 	nextSweep time.Time // 批量预览时合并过期清理，读取票据仍逐项检查有效期。
 }
 
 var errRepoBatchTicket = errors.New("批准已失效或不属于该项目，请重新核对仓库")
+var errBatchRevoked = errors.New("项目命令权限已变化，请恢复后重新预览")
 
-// issue 接收 id（项目标识）、choice（原始选择）与 digest（计划摘要），返回一次性随机票据或容量错误。
+// revokeLocked 无参数、返回值或错误。调用方持有票据锁。撤权只移除待确认项，
+// 已认领的任务还要写入实际结果，恢复后才能凭原票据核对。旧快进证明也将因本机随机值改变而失效。
+func (l *repoBatchLedger) revokeLocked() {
+	if l.access == "" {
+		return
+	}
+	l.access = ""
+	for key, entry := range l.entries {
+		if entry.result.Outcome == "ready" {
+			delete(l.entries, key)
+		}
+	}
+}
+
+// setEnabled 接收 enabled（bool，项目模块是否处于启用状态），无返回值或错误。
+// 与签发和认领共用锁，防止停用后再启用让旧预览复活。锁内不访问宿主、数据库或仓库。
+func (l *repoBatchLedger) setEnabled(enabled bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.paused = !enabled
+	if !enabled {
+		l.revokeLocked()
+	}
+}
+
+// batchAccess 无参数，返回当前本机授权周期字符串，拒绝时返回空串。独立装配未提供宿主查询时仍遵守模块停用。
+// 先读宿主以避免锁反转。即使没有模块停用事件，观察到命令权限撤回也要作废全部未使用的批准。
+func (m *Module) batchAccess() string {
+	allowed := m.hostAllows == nil || m.hostAllows("projects.scripts")
+	l := &m.repoBatches
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !allowed || l.paused {
+		l.revokeLocked()
+		return ""
+	}
+	if l.access == "" {
+		l.access = rand.Text()
+	}
+	return l.access
+}
+
+// batchAuthorized 接收 access（string，发起预览时的授权周期），返回是否仍可派发，无错误。
+// 空串表示从未授权，拒绝把两次拒绝当成同一个有效周期。
+func (m *Module) batchAuthorized(access string) bool {
+	return access != "" && m.batchAccess() == access
+}
+
+// issue 接收 id（项目标识）、choice（原始选择及授权周期）与 digest（计划摘要），返回一次性随机票据或撤权、容量错误。
 // 无人确认的预览十五分钟后失效，已启动项保留到真正结束。清除时不可淘汰仍运行的项目。
 func (l *repoBatchLedger) issue(id string, choice repoBatchChoice, digest string) (string, error) {
 	now := time.Now()
 	key := rand.Text()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.paused || choice.access == "" || choice.access != l.access {
+		return "", errBatchRevoked
+	}
 	if l.entries == nil {
 		l.entries = make(map[string]repoBatchEntry)
 	}
@@ -70,7 +124,7 @@ func (l *repoBatchLedger) read(id, key string, script *bool) (repoBatchEntry, bo
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	entry, ok := l.entries[key]
-	if !ok || entry.result.ID != id || script != nil && entry.choice.Action.Script() != *script ||
+	if l.paused || !ok || entry.result.ID != id || script != nil && entry.choice.Action.Script() != *script ||
 		entry.result.Outcome != "running" && !time.Now().Before(entry.expires) {
 		return repoBatchEntry{}, false, errRepoBatchTicket
 	}
@@ -107,6 +161,11 @@ func (m *Module) handleRepoBatchPreview(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, errRepoBatchTicket)
 		return
 	}
+	choice.access = m.batchAccess()
+	if choice.access == "" {
+		writeErr(w, http.StatusForbidden, errBatchRevoked)
+		return
+	}
 	p, err := m.st.GetProject(chi.URLParam(r, "id"))
 	if err != nil {
 		storeErr(w, err)
@@ -115,6 +174,11 @@ func (m *Module) handleRepoBatchPreview(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	plan, err := m.inspectRepoBatch(ctx, p, choice)
+	// 即使计划不可执行，错误分支也可能携带目录和分支选项。撤权后一律不返回现场信息。
+	if !m.batchAuthorized(choice.access) {
+		writeErr(w, http.StatusForbidden, errBatchRevoked)
+		return
+	}
 	if err != nil {
 		plan.Reason = err.Error()
 		writeJSON(w, 200, plan)
@@ -123,6 +187,10 @@ func (m *Module) handleRepoBatchPreview(w http.ResponseWriter, r *http.Request) 
 	digest, err := plan.fingerprint(p, choice)
 	if err == nil {
 		plan.Ticket, err = m.repoBatches.issue(p.ID, choice, digest)
+	}
+	if errors.Is(err, errBatchRevoked) {
+		writeErr(w, http.StatusForbidden, err)
+		return
 	}
 	if err != nil {
 		writeErr(w, 409, err)
@@ -139,11 +207,21 @@ func (m *Module) handleRepoBatchResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	access := m.batchAccess()
+	if access == "" {
+		writeErr(w, http.StatusForbidden, errBatchRevoked)
+		return
+	}
 	if _, err := m.st.GetProject(id); err != nil {
 		storeErr(w, err)
 		return
 	}
 	entry, _, err := m.repoBatches.read(id, in.Ticket, nil)
+	// 旧回执恢复后可显式查询，但本次查询本身不能跨越停用与恢复。
+	if !m.batchAuthorized(access) {
+		writeErr(w, http.StatusForbidden, errBatchRevoked)
+		return
+	}
 	if err != nil {
 		writeErr(w, 409, err)
 		return
@@ -165,6 +243,10 @@ func (m *Module) handleRepoBatchApply(w http.ResponseWriter, r *http.Request) {
 // 先认领后取锁，获得执行权后复核实际计划。浏览器关闭不取消已发出的写入，后续只能用原票据查询结果。
 func (m *Module) applyRepoBatch(w http.ResponseWriter, r *http.Request, p *Project, key string, script bool) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	if m.batchAccess() == "" {
+		writeErr(w, http.StatusForbidden, errBatchRevoked)
+		return
+	}
 	entry, first, err := m.repoBatches.read(p.ID, key, &script)
 	if err != nil {
 		writeErr(w, 409, err)
@@ -180,6 +262,12 @@ func (m *Module) applyRepoBatch(w http.ResponseWriter, r *http.Request, p *Proje
 		return
 	}
 	defer release()
+	// 等待仓库执行权时失去许可，尚未启动的操作只登记终态，避免继续读取分支、应用和命令清单。
+	if !m.batchAuthorized(entry.choice.access) {
+		m.repoBatches.record(key, repoBatchResult{ID: p.ID, Outcome: "skipped", Message: errBatchRevoked.Error()})
+		writeErr(w, http.StatusForbidden, errBatchRevoked)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	plan, err := m.inspectRepoBatch(ctx, p, entry.choice)

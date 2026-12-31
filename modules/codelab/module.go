@@ -50,9 +50,10 @@ type Module struct {
 	AI     LLMStreamer
 	// Broker reaches notes (save as note, notes.create.v1) and projects (import a local project,
 	// projects.local_refs.v1); nil leaves them out.
-	Broker       *broker.Broker
-	DataDir      string
-	LocalAllowed func() bool // false in server-only deployments where host filesystem access is disabled
+	Broker          *broker.Broker
+	DataDir         string
+	LocalAllowed    func() bool // 独立装配可额外限制本机文件访问，注册宿主时保留这项限制。
+	hostAllowsLocal func() bool // 注册时接入宿主的实时开关，避免重复注册时叠加旧宿主的判断。
 
 	ctx     context.Context // ends background clones on Close
 	stop    context.CancelFunc
@@ -80,11 +81,10 @@ type Module struct {
 	tsInstallErr string
 }
 
+// localAllowed 无参数，返回装配方与当前宿主是否都允许本机文件访问，不抛异常。
+// 未提供的策略不额外限制调用，任意一方撤权都立即生效。
 func (m *Module) localAllowed() bool {
-	if m.LocalAllowed == nil {
-		return true
-	}
-	return m.LocalAllowed()
+	return (m.LocalAllowed == nil || m.LocalAllowed()) && (m.hostAllowsLocal == nil || m.hostAllowsLocal())
 }
 
 // New creates the codelab module backed by the host kernel's *wbstore.Store.

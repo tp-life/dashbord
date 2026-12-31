@@ -124,6 +124,25 @@ func TestFailureRiskPages(t *testing.T) {
 	if page := read(s, 200); len(page.Items) != 1 || page.Items[0].Attempt != 2 {
 		t.Fatal(page)
 	}
+	// 翻页期间改绑默认分支。原缓存只含旧分支，旧游标不能继续读取。随后替换为编号、结论和
+	// 采样时刻均相同的合成运行，隔离验证分支身份本身足以令延后版本失效。
+	nextBranch := "release"
+	if _, err := st.UpdateProjectMeta(p.ID, ProjectMeta{DefaultBranch: &nextBranch}); err != nil {
+		t.Fatal(err)
+	}
+	read(s, 409)
+	for i := range state.runs {
+		state.runs[i].HeadBranch = nextBranch
+	}
+	read(s, 409)
+	nextRevision := summary()
+	if nextRevision == s.Revision {
+		t.Fatal("默认分支改绑沿用了原风险版本")
+	}
+	s.Revision = nextRevision
+	if page := read(s, 200); len(page.Items) != 1 || page.Items[0].Revision != nextRevision {
+		t.Fatal("重新核对后没有取得新分支的末页")
+	}
 	s.After = "02"
 	read(s, 400)
 	s.After = "999"

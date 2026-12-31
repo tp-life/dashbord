@@ -82,6 +82,11 @@ func (m *Module) requestDraftScope(w http.ResponseWriter, r *http.Request) (draf
 		writeErr(w, http.StatusServiceUnavailable, errors.New("无法读取本机草稿密钥"))
 		return draftScope{}, false
 	}
+	// 首次创建或读取密钥可能等待数据库写锁。再次核对授权，避免把旧账号的本机解密材料交给新窗口。
+	if r.Context().Err() != nil || m.DraftOwner(r) != owner {
+		writeErr(w, http.StatusForbidden, errors.New("工作区身份已变化，请重新打开草稿"))
+		return draftScope{}, false
+	}
 	return scope, true
 }
 

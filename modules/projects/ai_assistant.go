@@ -152,7 +152,6 @@ func (m *Module) assistantMaterial(ctx context.Context, access assistantAccess, 
 		v.Session = access.session(v.aiPolicySnapshot, taskVersion)
 		return out, nil
 	}
-	v.Configured = m.AI != nil && m.AI.Configured()
 	hash := sha256.New()
 	enc := json.NewEncoder(hash)
 	// add 接收来源类型、稳定标识、完整原文（string）与版本时间，记录内存摘要和脱敏证据，无返回值。
@@ -196,6 +195,11 @@ func (m *Module) assistantMaterial(ctx context.Context, access assistantAccess, 
 	v.Session = access.session(v.aiPolicySnapshot, taskVersion)
 	if in.Session != nil && *in.Session != v.Session {
 		return out, errAIContext
+	}
+	// 宿主从同一个单连接数据库读取模型配置。在项目事务中调用 Configured 会等待本事务释放连接。
+	// 仅候选页需要显示配置状态，放在提交之后、末尾的版本复核之前。问答请求已有独立的外发许可检查。
+	if !in.hasSelection() && m.AI != nil && ctx.Err() == nil {
+		v.Configured = m.AI.Configured()
 	}
 	// 只在显式选择后读取历史。提交标识与文件名只在本机核对，正文或差异须本次单独选择。
 	if len(in.Commits) > 0 || in.Readme != nil || in.Code != nil {

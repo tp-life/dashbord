@@ -1,3 +1,4 @@
+// 源码阅读模块通过宿主公开能力解析项目与笔记，不直接访问其他模块的数据。
 package codelab
 
 import (
@@ -23,7 +24,7 @@ type createdNote struct {
 
 var capNotesCreate = broker.Cap[noteCreateReq, createdNote](capNotesCreateV1)
 
-// capFileBrowser is the host capability for reading this host's filesystem.
+// capFileBrowser 表示读取当前宿主文件系统的权限。
 const capFileBrowser = "deploy.fs"
 
 var _ host.Registrar = (*Module)(nil)
@@ -35,9 +36,10 @@ func (m *Module) Register(h host.Context) error {
 	if svc := h.AI(); svc != nil {
 		m.AI = svc
 	}
-	if caps := h.Capabilities(); caps != nil {
-		m.LocalAllowed = func() bool { return caps.Available(capFileBrowser) }
-	}
+	// 宿主在请求进入时检查模块状态。跨越 Git 读取的操作还要按最新状态判断，
+	// 不能把注册时的开关值保存为长期许可。未配置注册表时沿用内核的默认行为。
+	features, caps := h.Features(), h.Capabilities()
+	m.hostAllowsLocal = func() bool { return features.Enabled(m.ID()) && caps.Available(capFileBrowser) }
 	capNotesCreate.Consume(h.Broker(), m.ID())
 	h.Broker().DeclareConsumer(m.ID(), projectCheckoutsV1)
 	m.RegisterCapabilities(h.Broker())

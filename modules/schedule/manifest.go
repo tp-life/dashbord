@@ -1,3 +1,4 @@
+// 日程清单声明公开事件与可选能力，业务数据仍由日程模块维护。
 package schedule
 
 import (
@@ -95,8 +96,11 @@ func (m *Module) Manifest() module.Manifest {
 		State:            "ok",
 		MobileReady:      true,
 		ActivationEvents: []string{"onStartup"},
-		Emits:            []module.EventSpec{{Type: contract.EventReminder, Title: "日程提醒到期"}},
-		Subscribes:       []string{eventNotesPurged, eventNotesDigestsChanged, eventProjectsDeleted},
+		Emits: []module.EventSpec{
+			{Type: contract.EventReminder, Title: "日程提醒到期"},
+			{Type: EventTypeScheduleChanged, Title: "日程数据变更", Description: "日程编辑或同步合入后通知订阅方按授权重新读取"},
+		},
+		Subscribes: []string{eventNotesPurged, eventNotesDigestsChanged, eventProjectsDeleted},
 		Page: &module.PageSpec{
 			Title: "日程",
 			Icon:  "calendar",

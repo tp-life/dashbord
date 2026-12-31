@@ -1,17 +1,16 @@
 /** 项目内只读比较。方向和文件选择仅在当前组件有效，不提供暂存、应用补丁或自动写入入口。 */
 import { useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
-import { api, useShell } from './runtime'
-import { openApi, projectsApi, type GitRef, type HubProject } from './api'
+import { api } from './runtime'
+import { projectsApi, type GitRef, type HubProject } from './api'
 import { useNarrowPanel } from './useNarrowPanel'
 import { compareViewMatches } from './sourceSnapshots'
-import { useExecutionScope } from './useExecutionScope'
 import { compareRows, type CompareLine } from './compareRows'
 import { CompareImages, useLineEditors, type SourceImage } from './SourceMedia'
 
 const kinds = { commit: '提交', branch: '分支', tag: '标签', index: '索引', worktree: '工作树' } as const
 const status: Record<string, string> = { A: '新增', D: '删除', M: '修改', T: '类型变化', U: '冲突' }
 type End = { kind: keyof typeof kinds; ref: string }
-type Side = { mode: string; object?: string; size: number; image?: SourceImage; digest?: string; kind?: string }
+type Side = { mode: string; object?: string; size: number; modified?: number; image?: SourceImage; digest?: string; kind?: string }
 type Item = { path: string; status: string; left: Side; right: Side }
 type Detail = Item & { deferred?: boolean; patch?: string; reason?: string; truncated?: boolean }
 type View = { workspace: string; base: string; target: string; version: string; items?: Item[]; detail?: Detail; limit: number; maximum: number }
@@ -81,16 +80,21 @@ export function CompareBrowser({ project }: { project: HubProject }) {
   }, [id, refresh])
   useLayoutEffect(() => () => pending.current?.abort(), [])
 
-  /** 接收 a（基准）和 b（目标），无返回值。方向改变立即清除旧结果，防止旧请求迟到覆盖新方向。 */
-  function select(a: End, b: End) {
+  /** 无参数或返回值。取消时立即释放读取状态，避免等待尚未结束的响应解码。保留已核对清单，旧请求不能清除下一次读取。 */
+  function cancelRead() {
     pending.current?.abort()
     pending.current = null
     setLoading(false)
+    setSelected('')
+    setDetail(undefined)
+  }
+
+  /** 接收 a（基准）和 b（目标），无返回值。方向改变立即清除旧结果，防止旧请求迟到覆盖新方向。 */
+  function select(a: End, b: End) {
+    cancelRead()
     setBase(a)
     setTarget(b)
-    setSelected('')
     setView(undefined)
-    setDetail(undefined)
     setError('')
   }
 
@@ -139,7 +143,7 @@ export function CompareBrowser({ project }: { project: HubProject }) {
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className="ui-btn ui-btn-primary" disabled={!valid || loading} onClick={() => void load()}>{view ? '重新比较' : '比较变化'}</button>
         <button type="button" className="ui-btn ui-btn-sm" onClick={() => { select(base, target); setRefresh(n => n + 1) }}>刷新引用</button>
-        {loading && <button type="button" className="ui-btn ui-btn-sm" onClick={() => { pending.current?.abort(); setSelected('') }}>取消读取</button>}
+        {loading && <button type="button" className="ui-btn ui-btn-sm" onClick={cancelRead}>取消读取</button>}
         <span className="text-xs text-muted">基准 → 目标 · 只比较已跟踪文件 · 重命名按删除和新增展示</span>
       </div>
       {refError && <p className="text-tone-warn">部分引用读取失败，可刷新引用或输入完整提交号。</p>}
@@ -195,32 +199,20 @@ function Metadata({ label, side }: { label: string; side: Side }) {
 
 /** 接收 project（项目）、workspace（工作树摘要字符串）、detail（只读差异）、split（是否双栏）及 setSplit（显示切换）。返回限制渲染量的行视图，定位失败保留原页。 */
 function TextComparison({ project, workspace, detail, split, setSplit }: { project: HubProject; workspace: string; detail: Detail; split: boolean; setSplit: (value: boolean) => void }) {
-  const { notify } = useShell()
-  const { editor, chooser } = useLineEditors()
-  const canLocate = useExecutionScope(editor, !!editor)
+  const { editor, chooser, locating, locate } = useLineEditors(project, detail, workspace)
   const [limit, setLimit] = useState(500)
-  const [opening, setOpening] = useState(false)
   // 依据比较区而非整窗宽度决定布局。侧栏挤窄时暂用统一视图，恢复宽度后沿用用户本次选择。
   const { ref, narrow } = useNarrowPanel(660)
   const paired = split && !narrow
   const rows = useMemo(() => compareRows(detail.patch ?? '', paired), [detail.patch, paired])
 
-  /** 输入 side（点击行所属的版本）和 line（准确的单侧行号），返回启动结束通知。工作树与所选侧不一致时拒绝，不降级到其他文件。 */
-  async function locate(side: Side, line: CompareLine) {
-    if (opening || !canLocate() || !side.digest) return
-    setOpening(true)
-    try {
-      await openApi.open(project.id, editor, detail.path, project.local_dir, line.no, undefined, side.digest, workspace)
-    } catch (reason) { if (canLocate()) notify(reason instanceof Error ? reason.message : '编辑器定位失败', true) }
-    finally { setOpening(false) }
-  }
-
   /** 接收 side（基准或目标）、line（可选行），返回独立行号按钮。缺行或缺少编辑器时禁止触发定位，无异常。 */
   function number(side: 'left' | 'right', line?: CompareLine) {
+    const digest = detail[side].digest
     return <button type="button" className={'shrink-0 select-none break-all pr-1 text-right text-muted enabled:hover:text-tone-info ' + (narrow ? 'w-11 enabled:min-h-11' : 'w-14')}
       aria-label={line ? (side === 'left' ? '基准' : '目标') + '第 ' + line.no + ' 行' : undefined}
-      disabled={!line || !editor || !detail[side].digest || opening} title={(side === 'left' ? '基准' : '目标') + '行号'}
-      onClick={() => { if (line) void locate(detail[side], line) }}>{line?.no}</button>
+      disabled={!line || !editor || !digest || locating} title={(side === 'left' ? '基准' : '目标') + '行号'}
+      onClick={() => { if (line && digest) void locate(detail.path, line.no, { digest }) }}>{line?.no}</button>
   }
 
   /** 输入 line（源码行）与 minus（是否为删除侧），返回原样文本和末尾换行提示。空白占位不分配行号。 */

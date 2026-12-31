@@ -520,19 +520,18 @@ func (c *Calendar) SetItemReminded(source, ref string, occ time.Time) error {
 // 限制一次刷新的历史读取量，分支切换不触发全仓回扫。
 const maxLinkScan = 200
 
-// linkCommits 用 ctx（context.Context）在 dir（string，工作区）扫描 prevHead 到 head（string，提交标识）。
-// p（*Project）限定编号所属项目。无返回值，历史不可读则跳过，关联写入失败记录错误后继续。
-// 分支切换、编号复用和重放都无法证明验收通过，因此仅记录显式引用，绝不驱动任务状态。
-func (m *Module) linkCommits(ctx context.Context, p *Project, prevHead, head, dir string) {
+// readCommitLinks 用 ctx（context.Context）在 dir（工作区字符串）扫描 prevHead 到 head（提交标识字符串）。
+// 返回新到旧的提交，历史不可读或无增量时返回空。读取不改任务，待原工作区的快照被接受后再登记显式引用。
+func readCommitLinks(ctx context.Context, prevHead, head, dir string) []Commit {
 	if prevHead == "" || head == "" || prevHead == head {
-		return
+		return nil
 	}
 	commits, err := gitLogRange(ctx, dir, prevHead, head, maxLinkScan)
 	if err != nil {
 		// 旧基线不可达时不能把最近若干历史提交误当成新增引用。
-		return
+		return nil
 	}
-	m.recordCommitLinks(p, commits)
+	return commits
 }
 
 // recordCommitLinks 接收 p（所属项目）和 commits（新到旧的提交切片）。无返回值，单条关联失败留日志继续。

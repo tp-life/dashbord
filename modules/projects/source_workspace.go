@@ -3,8 +3,26 @@ package projects
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 )
+
+// sourceAllowed 接收 locate（bool，是否将文件位置交给外部程序），返回当前宿主是否允许该操作，不抛异常。
+// 无注册表的独立装配沿用路由权限。定位同时涉及读取工作树和启动编辑器，两项权限缺一不可。
+func (m *Module) sourceAllowed(locate bool) bool {
+	return m.hostAllows == nil || m.hostAllows("deploy.fs") && (!locate || m.hostAllows("projects.scripts"))
+}
+
+// requireSource 接收 w（http.ResponseWriter，尚未写入的响应）和 locate（bool，是否定位），返回是否允许继续。
+// 失效时直接写入 403，避免客户端将撤权当作文件移动后自动重读，错误不包含本机路径或文件内容。
+func (m *Module) requireSource(w http.ResponseWriter, locate bool) bool {
+	if !m.sourceAllowed(locate) {
+		writeErr(w, http.StatusForbidden, errors.New("项目或本机源码访问权限已失效，请刷新后重试"))
+		return false
+	}
+	return true
+}
 
 // sourceWorkspace 接收 ctx（context.Context，读取期限）与 p（*Project，当前项目），返回规范根目录、版本摘要或现场变更错误。
 // 绑定路径和提交号可能在同路径换仓后保持不变。分别核对根目录、公共目录和工作树私有目录，覆盖附属工作树。
@@ -49,5 +67,11 @@ func (m *Module) sourceCurrent(ctx context.Context, id, key, head string) bool {
 			return false
 		}
 	}
-	return ctx.Err() == nil
+	// Git 进程查询期间可能发生改绑或回收。最后按项目主键再读一次可见记录，不在外部进程
+	// 执行期间持有数据库事务或写锁。项目版本和本机路径分别比对，覆盖只改本机绑定的情况。
+	if ctx.Err() != nil {
+		return false
+	}
+	current, err := m.st.GetProject(id)
+	return err == nil && current.LocalDir == p.LocalDir && current.UpdatedAt.Equal(p.UpdatedAt) && ctx.Err() == nil
 }

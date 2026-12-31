@@ -75,6 +75,14 @@ func TestManualHandoff(t *testing.T) {
 	if got.Code != 200 || strings.Contains(got.Body.String(), "遵循项目约定") || strings.Contains(got.Body.String(), "/Users/private") {
 		t.Fatal("默认资料越界", got.Body)
 	}
+	var doc struct {
+		Session     assistantSession `json:"session"`
+		Template    string           `json:"template"`
+		TreeVersion string           `json:"tree_version"`
+	}
+	if json.Unmarshal(got.Body.Bytes(), &doc) != nil || doc.Session != *in.Session || doc.TreeVersion != in.TreeVersion || doc.Template != in.Template {
+		t.Fatal("草稿回执没有绑定任务、工作树与模板")
+	}
 	in.Instructions = true
 	got = aiPost(t, m, route+"draft", in)
 	if got.Code != 200 || !strings.Contains(got.Body.String(), "遵循项目约定") || strings.Contains(got.Body.String(), "fixture-private") {

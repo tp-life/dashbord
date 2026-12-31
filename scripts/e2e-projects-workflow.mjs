@@ -425,6 +425,74 @@ async function verifyStaleService(api, repo, { path, services, workflow }) {
   await waitFor(() => !present(changed), '版本变化后的临时服务未退出')
 }
 
+/** 接收 api（隔离宿主请求函数）、repo（临时目录字符串）和 setup（本轮项目配置），返回不含身份及凭证的断言结果。
+ * 使用宿主真实的项目开关撤销调用方资格。只在服务回执已落盘后停用，避免把尚未启动误判为丢失停止权。
+ * 请求失败、超时、额外启动或误停均抛错，外层通过文件通知样本自行退出。 */
+async function verifyServiceAccess(api, repo, { path, services, profiles }) {
+  const flows = path + '/workflows'
+  const launch = flows + '/launch'
+  const id = randomUUID()
+  const flow = { name: '撤销服务调用权限', parallel: 1, failure: 'stop', steps: [
+    { key: 'gateway', profile: services.gateway.id, ready_seconds: 8, cleanup: true },
+    { key: 'retry', profile: profiles.retry.id, needs: ['gateway'] },
+  ] }
+  const { version } = await request(api, 'PUT', flows, { id, flow })
+  const input = { id, version }
+  // 独立短任务没有服务绑定，停用前后输入保持不变，确保旧批准的失效与服务状态变化无关。
+  const standalone = { id: randomUUID() }
+  const task = { name: '待确认任务', parallel: 1, failure: 'stop', steps: [{ key: 'retry', profile: profiles.retry.id }] }
+  const saved = await request(api, 'PUT', flows, { ...standalone, flow: task })
+  standalone.version = saved.version
+  const pending = await request(api, 'POST', launch, standalone)
+  const profileLaunch = path + '/run-profiles/launch'
+  const pendingProfile = await request(api, 'POST', profileLaunch, profiles.retry)
+  assert.ok(pending.preview.token && pendingProfile.preview.token)
+  await writeFile(join(repo, 'no-listen'), '')
+  const { preview } = await request(api, 'POST', launch, input)
+  assert.equal(preview.services.gateway.existing, false)
+  const confirmed = { ...input, token: preview.token }
+  const { run } = await request(api, 'POST', launch, confirmed)
+  const pid = await readPid(repo, 'gateway')
+  // 等待检查点可见，只读轮询不会重新派发启动请求。
+  await waitFor(async () => {
+    const { runs } = await request(api, 'GET', flows)
+    const step = runs.find(row => row.id === run)?.steps.gateway
+    return step?.state === 'running' && step.attempts === 1
+  }, '未观察到服务启动回执')
+  await request(api, 'PUT', '/api/features/projects', { enabled: false })
+  assert.equal((await request(api, 'GET', '/api/features')).find(item => item.id === 'projects')?.enabled, false)
+  const denied = await api('POST', launch, standalone)
+  assert.ok([403, 404, 409, 423].includes(denied.status), '停用后仍能预检')
+  // 停用时不能读私有检查点。跨过两轮一秒探测间隔，再经公开入口检查停用期间的结果。
+  await sleep(2200)
+  await request(api, 'PUT', '/api/features/projects', { enabled: true })
+  assert.equal((await request(api, 'GET', '/api/features')).find(item => item.id === 'projects')?.enabled, true)
+  const done = await terminalRecord(api, flows, run)
+  const { gateway, retry } = done.steps
+  assert.equal(done.state, 'cleanup_required')
+  assert.ok(['error', 'cancelled'].includes(gateway.state) && gateway.cleanup.includes('未核实'))
+  assert.ok(retry.state === 'skipped' && retry.attempts === 0 && !existsSync(join(repo, 'retry.starts')))
+  assert.equal((await api('POST', flows + '/' + run + '/cancel', {})).status, 409)
+  assert.equal((await api('POST', launch, confirmed)).status, 409)
+  const restored = await request(api, 'POST', launch, standalone)
+  assert.ok(restored.preview.token)
+  if (!baseline) {
+    // 新版通过生命周期回调立即取消等待。只靠下一次探测被拒绝，无法覆盖两次探测之间停用又恢复的情形。
+    assert.equal(gateway.state, 'cancelled')
+    assert.equal((await api('POST', launch, { ...standalone, token: pending.preview.token })).status, 409)
+    assert.ok((await request(api, 'POST', profileLaunch, profiles.retry)).preview.token)
+    assert.equal((await api('POST', profileLaunch, { ...profiles.retry, token: pendingProfile.preview.token })).status, 409)
+    assert.ok(!existsSync(join(repo, 'retry.starts')))
+    assert.equal((await request(api, 'GET', flows)).runs.length, 1)
+  }
+  assert.ok(present(pid) && !existsSync(join(repo, 'stops')))
+  assert.equal(await readFile(join(repo, 'instances'), 'utf8'), 'gateway\n')
+  await writeFile(join(repo, 'exit-' + pid), '')
+  await waitFor(() => !present(pid), '临时服务未自行退出')
+  return { projectDisabled: true, denied: denied.status, service: gateway.state, cleanupRequired: true,
+    successorSkipped: true, noDuplicate: true, noForcedStop: true, pendingApprovalChecked: !baseline }
+}
+
 /** 接收 binary（宿主路径）、dir（临时目录）和 children（本轮子进程数组），返回脱敏的验证结果。
  * 只在首步产物和下游进程回执都已落盘后中断自己创建的宿主。失败时通过文件放行任务，再由外层清理工作台。 */
 async function exercise(binary, dir, children) {
@@ -436,6 +504,13 @@ async function exercise(binary, dir, children) {
   const first = await startDashbord(binary, data, children, options)
   const host = children.at(-1)
   const setup = await prepare(first.api, repo)
+  if (serviceAccess) {
+    try {
+      return await verifyServiceAccess(first.api, repo, setup)
+    } finally {
+      await releaseFixtures(repo)
+    }
+  }
   await checkOutputAliases(first.api, repo, setup)
   await checkBinding(first.api, repo, join(repo, '.git'), setup)
   const inspect = await checkWorktreeInputs(first.api, setup, sample)
@@ -543,6 +618,10 @@ async function exercise(binary, dir, children) {
 }
 
 const binary = resolve(process.argv[2] || 'bin/dashbord')
+// 旧版对照只验证停用中的实际收尾。严格模式还要求未消费的批准不能跨停用周期使用。
+const serviceAccess = process.argv[3] === '--service-access'
+const baseline = process.argv[4] === '--baseline'
+assert.ok(process.argv.length <= 3 || serviceAccess && (process.argv.length === 4 || baseline && process.argv.length === 5), '不支持的工作流演练参数')
 const build = await fingerprint(binary)
 const dir = await mkdtemp(join(tmpdir(), 'projects-workflow-'))
 const children = []

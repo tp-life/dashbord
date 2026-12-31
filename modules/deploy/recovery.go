@@ -27,6 +27,7 @@ type recoveryEntry struct {
 	unit          recoveryUnit
 	binding       deployer.TargetBinding
 	permit        delivery.Recovery
+	permitID      string
 	ticket        string
 	deadline      time.Time
 	interruptedAt time.Time
@@ -124,7 +125,7 @@ func (s *Server) recoveryTarget(id string) (recoveryTarget, error) {
 		return zero, errors.New("项目已归档、回收或不可用，请人工核对仍在运行的服务")
 	}
 	host, err := s.Store.GetHost(d.HostID)
-	if err != nil || !d.MatchesInspectionHost(host) || host.IsDarwin() || strings.TrimSpace(host.HostKeyFP) == "" {
+	if err != nil || !d.MatchesInspectionHost(host) || host.InspectionKey() == "" || host.IsDarwin() || strings.TrimSpace(host.HostKeyFP) == "" {
 		return zero, errors.New("需核对远端 Linux 主机及连接指纹")
 	}
 	for _, hop := range host.JumpChain {
@@ -146,25 +147,32 @@ func (t recoveryTarget) online(now time.Time) bool {
 
 // recoveryView 只报告当前设备运行现场和短期确认号。原因仅取自本地固定文案，避免泄露连接错误。
 type recoveryView struct {
-	SampledAt time.Time         `json:"sampled_at"`
-	Deadline  *time.Time        `json:"deadline,omitempty"`
-	Permit    delivery.Recovery `json:"permit"`
-	Active    bool              `json:"active"`
-	Ticket    string            `json:"ticket,omitempty"`
-	Reason    string            `json:"reason,omitempty"`
-	Service   string            `json:"service,omitempty"`
-	Host      string            `json:"host,omitempty"`
-	Release   string            `json:"release,omitempty"`
+	PermitID   string            `json:"permit_id,omitempty"`
+	HostID     string            `json:"host_id"`
+	Deployment string            `json:"deployment_id"`
+	Project    string            `json:"project_id"`
+	Updated    time.Time         `json:"updated_at"`
+	Route      string            `json:"route_key,omitempty"`
+	SampledAt  time.Time         `json:"sampled_at"`
+	Deadline   *time.Time        `json:"deadline,omitempty"`
+	Permit     delivery.Recovery `json:"permit"`
+	Active     bool              `json:"active"`
+	Ticket     string            `json:"ticket,omitempty"`
+	Reason     string            `json:"reason,omitempty"`
+	Service    string            `json:"service,omitempty"`
+	Host       string            `json:"host,omitempty"`
+	Release    string            `json:"release,omitempty"`
 }
 
 // recoveryRequest 描述一次明确操作。运行意图、确认号及用户看到的实例版本只用于本次授权。
 type recoveryRequest struct {
-	Action  string    `json:"action"`
-	Project string    `json:"project_id"`
-	Updated time.Time `json:"updated_at"`
-	Desired bool      `json:"desired"`
-	Ticket  string    `json:"ticket"`
-	Minutes int       `json:"minutes"`
+	PermitID string    `json:"permit_id"`
+	Action   string    `json:"action"`
+	Project  string    `json:"project_id"`
+	Updated  time.Time `json:"updated_at"`
+	Desired  bool      `json:"desired"`
+	Ticket   string    `json:"ticket"`
+	Minutes  int       `json:"minutes"`
 }
 
 // recoveryPreview 接收 ctx（context.Context，请求上下文）、id（string，实例标识）及 in（*recoveryRequest，可空确认）。
@@ -211,11 +219,17 @@ func (s *Server) recoveryPreview(ctx context.Context, id string, in *recoveryReq
 			entry.permit.CheckStop(sample)
 		}
 		v.Permit, v.Active = entry.permit, entry.permit.Active(now)
+		if v.Active {
+			v.PermitID = entry.permitID
+		}
 	}
 	if targetErr != nil {
 		return v, targetErr
 	}
 	d := target.dep
+	// 跳板或端口变化不会推进实例版本。页面必须能分辨当前授权对象和旧概览中的同名目标。
+	v.Deployment, v.Project, v.Updated = d.ID, d.ProjectID, d.UpdatedAt
+	v.HostID, v.Route = d.HostID, target.host.InspectionKey()
 	v.Service, v.Host, v.Release = d.ServiceName, d.HostAddress, d.CurrentRelease
 	if v.Active || entry != nil && entry.done != nil {
 		if in != nil {
@@ -262,7 +276,9 @@ func (s *Server) recoveryPreview(ctx context.Context, id string, in *recoveryReq
 		return v, delivery.ErrReviewRequired
 	}
 	// 新许可使用独立条目，旧预览的并发回包不能修改刚签发的许可。
-	b.entries[id] = &recoveryEntry{unit: target.unit, binding: target.binding, permit: permit}
+	// 单独生成许可标识，不能将已消费的预览号当作后续维护凭据。令旧窗口无法暂停另一窗口重新签发的许可。
+	v.PermitID = uuid.NewString()
+	b.entries[id] = &recoveryEntry{unit: target.unit, binding: target.binding, permit: permit, permitID: v.PermitID}
 	v.Active, v.Permit = true, permit
 	return v, nil
 }
@@ -293,7 +309,8 @@ func (s *Server) handleRecovery(w http.ResponseWriter, r *http.Request) {
 	case "maintenance":
 		b.mu.Lock()
 		e := b.entries[id]
-		ok := e != nil && e.permit.Pause(time.Now())
+		// 许可可能在用户打开面板后被撤销并重签。身份核对和暂停必须在同一把名册锁内完成。
+		ok := e != nil && in.PermitID != "" && e.permitID == in.PermitID && e.permit.Pause(time.Now())
 		var done chan struct{}
 		if ok {
 			done = e.done

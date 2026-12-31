@@ -28,3 +28,35 @@ func TestHostConnection(t *testing.T) {
 		t.Fatal("拨号参数不应被序列化")
 	}
 }
+
+// TestInspectionKey 接收 t（*testing.T，测试上下文），无返回值。逐项修改同地址目标和两级跳板，检查摘要范围和敏感字段隔离。
+// 所有档案只保存在内存中，生成摘要不得触发连接或指纹保存回调。
+func TestInspectionKey(t *testing.T) {
+	outer := &Host{ID: "outer", Host: "outer.invalid", Port: 22}
+	inner := &Host{ID: "inner", Host: "inner.invalid", JumpHostID: outer.ID}
+	target := &Host{ID: "target", Host: "node.invalid", JumpHostID: inner.ID, JumpChain: []*Host{outer, inner}}
+	key := target.InspectionKey()
+	if key == "" {
+		t.Fatal("完整连接路径未生成摘要")
+	}
+	for _, node := range []*Host{target, inner, outer} {
+		node.Password, node.KeyContent, node.Status = "new", "private", "offline"
+		if target.InspectionKey() != key {
+			t.Fatal("路径摘要依赖凭据或运行状态")
+		}
+		node.Port++
+		if target.InspectionKey() == key {
+			t.Fatal("未区分同地址换端口")
+		}
+		node.Port--
+		node.HostKeyFP = "new"
+		if target.InspectionKey() == key {
+			t.Fatal("未区分主机指纹变更")
+		}
+		node.HostKeyFP = ""
+	}
+	target.JumpChain = []*Host{inner}
+	if target.InspectionKey() != "" {
+		t.Fatal("缺少最外层跳板仍可发起连接")
+	}
+}

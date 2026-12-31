@@ -43,6 +43,25 @@ func TestScriptActivityScope(t *testing.T) {
 		t.Fatal("普通检索绕开脚本入口", got.Code)
 	}
 	route := p.ID + "/activity/scripts"
+	// 没有命中的查询也应明确回显原窗口，且不能在回执中保留用户输入的检索词。
+	const token = "68fd5328-64ce-426c-b902-969cea6d2382"
+	query := map[string]string{"scope": "project", "source": "script", "request_id": token, "query": "private-filter"}
+	empty := aiPost(t, m, route, query)
+	var receipt struct {
+		activityPage
+		Project   string `json:"project_id"`
+		RequestID string `json:"request_id"`
+		Source    string `json:"source"`
+		Scope     string `json:"scope"`
+	}
+	if empty.Code != 200 || json.Unmarshal(empty.Body.Bytes(), &receipt) != nil || receipt.RequestID != token || receipt.Project != p.ID ||
+		receipt.Source != "script" || receipt.Scope != "project" || receipt.Items == nil || len(receipt.Items) != 0 || strings.Contains(empty.Body.String(), query["query"]) {
+		t.Fatal("空页回执归属有误", empty.Body)
+	}
+	query["request_id"] = "invalid"
+	if got := aiPost(t, m, route, query); got.Code != 400 {
+		t.Fatal("接受了无效请求号", got.Code)
+	}
 	// read 接收当前请求，返回授权分页。错误状态或载荷含原始运行字段时终止。
 	read := func(q activityRequest) activityPage {
 		t.Helper()

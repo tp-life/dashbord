@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-/** 项目资料联验。只在临时工作台使用公开页面、项目接口和宿主功能设置，报告不记录笔记、请求体或浏览器身份。 */
+/** 项目资料联验。只在临时工作台使用公开页面、项目接口和宿主功能设置，报告不记录笔记、请求体或浏览器身份。
+ * 追加 --recovery 时另起两个独立工作台，分别核对按模块恢复与同步。
+ * --permissions 用两个临时工作台核对上级页面排除、加密与跨端撤权。 */
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { startChrome, startDashbord } from './lib/e2e-harness.mjs'
 import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampling.mjs'
+import { changeReference, recoverKnowledge } from './lib/project-knowledge-recovery.mjs'
+import { checkKnowledgePermissions } from './lib/project-knowledge-permissions.mjs'
 
 /** 接收 id（合成项目标识字符串），在页面启动前安装观察器，无返回值。只延后一次真实回执，不改动服务端响应。 */
 function observe(id) {
@@ -49,11 +53,21 @@ function observe(id) {
   /** 无参数，返回是否仍在原项目且可见页面已撤下目录和检索标题，防止整个页面退出导致假通过。 */
   p.cleared = () => location.hash === '#projects/' + id && !!p.input('检索词') &&
     !document.body.innerText.includes(p.title) && !document.body.innerText.includes('资料核验 · 项目文档')
+  /** 无参数，返回用户能编辑的原文控件，阅读模式下为空。 */
+  p.source = () => document.querySelector('[aria-label="Markdown 源码"]')
+  /** 无参数，返回同时匹配当前标题与稳定任务标识的入口。停用项目时应消失，异机改名后只接受新标题。 */
+  p.task = () => [...document.querySelectorAll('button:enabled')].find(node =>
+    node.getClientRects().length && node.innerText.includes((p.taskTitle || '核对目录范围') + ' · ' + p.taskID.slice(0, 8)))
+  /** 无参数，返回当前草稿的前序决策选择器，已采纳页面没有该控件。 */
+  p.previous = () => document.querySelector('select[aria-label="替代的决策"]')
+  /** 无参数，返回阅读视图中指向原记录的可见链接。不能用左侧目录中同名记录代替正文追溯。 */
+  p.historyLink = () => [...document.querySelectorAll('a')].find(link =>
+    link.getClientRects().length && link.innerText.trim() === '替代的决策' && link.hash === '#notes/' + p.first)
 }
 
-/** 接收 tab（隔离标签）、api（控制端请求函数）、path（项目路径字符串）和 checks（布尔结果表），返回完成信号。
+/** 接收 tab（隔离标签）和 checks（布尔结果表），返回各工作台共用的页面操作与检查方法。
  * 每个写入只发起一次。等待期间只检查页面状态，不重试写入或使用私有存储判断权限。 */
-async function exercise(tab, api, path, checks) {
+function pageControls(tab, checks) {
   /** 接收 name（检查名）与 expression（只读表达式字符串），返回完成信号。超时或异常以检查名中止。 */
   async function check(name, expression) {
     checks[name] = await tab.until('((p) => !!p && !!(' + expression + '))(window.knowledgeProbe)', 8000) === true
@@ -63,6 +77,12 @@ async function exercise(tab, api, path, checks) {
   async function act(code) {
     if (await tab.eval('((p) => { ' + code + '; return true })(window.knowledgeProbe)') !== true) throw new Error('action')
   }
+  return { act, check }
+}
+
+/** 接收 controls（隔离标签及操作函数）、api（控制端请求函数）、path（项目路径字符串）和 checks（布尔结果表），
+ * 返回完成信号。目录权限或模板回执不符时停止，不再创建后续样本。 */
+async function exercise({ tab, act, check }, api, path, checks) {
   /** 接收 name（场景名称字符串），按默认全部来源搜索，返回完成信号。只命中目录时判为失败。 */
   async function search(name) {
     await act('p.fill("检索词", "权限样本")')
@@ -114,7 +134,7 @@ async function exercise(tab, api, path, checks) {
 }
 
 /** 接收 api（临时宿主请求函数）、base（项目接口前缀）、project（原项目标识）和 checks（布尔检查表）。
- * 返回完成信号。只通过项目能力创建一个带任务引用的决策草稿，跨项目重选和解除均不操作笔记私有数据。异常终止，不自动重试。
+ * 返回草稿及再次创建方法。只通过项目能力创建带任务引用的决策草稿，跨项目重选和解除均不操作笔记私有数据。异常终止，不自动重试。
  */
 async function sharedDecision(api, base, project, checks) {
   const original = base + encodeURIComponent(project)
@@ -128,20 +148,21 @@ async function sharedDecision(api, base, project, checks) {
   const pick = selection.items.find(item => item.id === task.id && item.project === project)
   checks.candidate = !!pick?.at && !!tree.root?.updated_at
   if (!checks.candidate) throw new Error('candidate')
-  const draft = await request(api, 'POST', original + '/knowledge/create', {
-    kind: 'adr', title: '资料决策核验', parent_id: tree.root.id, parent_version: tree.root.updated_at,
-    operation: randomUUID(), tasks: [{ id: pick.id, at: pick.at }],
-  })
+  /** 接收 title（新草稿标题字符串），返回本次项目模板回执。重新读取目录版本，改绑或丢失时停止。 */
+  async function create(title) {
+    const current = await request(api, 'GET', original + '/note-tree')
+    if (current.root?.id !== tree.root.id) throw new Error('root')
+    return request(api, 'POST', original + '/knowledge/create', {
+      kind: 'adr', title, parent_id: tree.root.id, parent_version: current.root.updated_at,
+      operation: randomUUID(), tasks: [{ id: pick.id, at: pick.at }],
+    })
+  }
+  const draft = await create('资料决策核验')
   checks.decision = !!draft.id && draft.parent_id === tree.root.id && draft.id !== tree.root.id
   if (!checks.decision) throw new Error('decision')
 
   /** 接收 add、remove（页面标识或空串），返回同一项目变更后的关联列表。只使用刚读取的版本，写入失败不重放。 */
-  async function change(add, remove) {
-    const path = other + '/knowledge'
-    const page = await request(api, 'GET', path)
-    await request(api, 'POST', path, { expected: page.updated_at, add, remove })
-    return (await request(api, 'GET', path)).items
-  }
+  const change = (add, remove) => changeReference(api, other, add, remove)
   /** 接收 scope（项目范围字符串），返回笔记来源的首屏。失败中止，不能把来源缺失视为没有命中。 */
   async function notes(scope) {
     return (await request(api, 'POST', other + '/activity/query', { source: 'note', scope, query: '', merged: true })).items
@@ -161,9 +182,80 @@ async function sharedDecision(api, base, project, checks) {
   const after = await request(api, 'GET', original + '/note-tree')
   checks.detached = !cleared.length && !remaining.length && after.root?.id === tree.root.id &&
     after.children.filter(item => item.id === draft.id && item.title === '资料决策核验').length === 1
+  return { draft, create, task, original, other }
+}
+
+/** 接收 tab（隔离标签）、api（临时宿主请求）、controls（页面操作和检查函数）和 sample（决策样本）。
+ * 返回两份已确认记录的标识和原文。仅通过工作台导航、编辑器与人工确认操作笔记，任一步超时或出现非预期记录即停止。 */
+async function decisions(tab, api, { act, check }, { draft, create, task, original }) {
+  await act('p.taskID = ' + JSON.stringify(task.id))
+  /** 接收 page（草稿）、label（用例名前缀）和 text（本轮结论），返回已保存的编辑状态。保留模板原有的任务引用。 */
+  async function write(page, label, text) {
+    await act('p.draft = ' + JSON.stringify(page.id) + '; location.hash = "#notes/" + p.draft')
+    await check(label + 'Draft', 'location.hash === "#notes/" + p.draft && p.task() && p.previous() && p.button("Markdown")')
+    await act('p.button("Markdown").click()')
+    await check(label + 'Source', 'p.source()?.value.startsWith("# 架构决策草稿") && p.source().value.includes("/" + p.taskID)')
+    const content = await tab.eval('knowledgeProbe.source().value')
+    const filled = content.replace(/^## (背景|约束|备选方案|取舍|结论|后果)$/gm, '## $1\n\n' + text + '的$1')
+    await act('p.source().focus(); p.source().select()')
+    await tab.type(filled)
+    await check(label + 'Saved', 'p.source()?.value === ' + JSON.stringify(filled) + ' && p.task() && p.button("采纳决策…")')
+  }
+  /** 接收 label（用例名前缀）和 previous（是否替代上次记录），返回已采纳页面标识。先在对话框停留并复查目录，
+   * 保证只打开确认框不会写入，点击确认后再由页面导航和原文核对结果。 */
+  async function adopt(label, previous) {
+    await act('p.button("采纳决策…").click()')
+    await check(label + 'Confirm', 'p.button("确认采纳") && document.body.innerText.includes("请确认已经核对全部章节")')
+    if (previous) {
+      await check('confirmOld', 'document.body.innerText.includes("替代「ADR · 资料决策核验」")')
+    } else {
+      // 首次明确取消，再次打开时仍须人工确认。下面读取目录以检查两次打开对话框均未写入。
+      await act('p.button("取消").click()')
+      await check('cancelled', '!p.button("确认采纳") && p.button("采纳决策…") && p.source()?.value.includes("初版的结论")')
+      await act('p.button("采纳决策…").click()')
+      await check('reopened', 'p.button("确认采纳")')
+    }
+    const tree = await request(api, 'GET', original + '/note-tree')
+    const accepted = tree.children.filter(item => item.title.startsWith('ADR · '))
+    if (accepted.length !== Number(previous)) throw new Error('提前写入决策')
+    await act('p.button("确认采纳").click()')
+    await check(label + 'Adopted', 'p.source()?.value.startsWith("# 架构决策 · 已采纳") && p.source().value.includes("[原始草稿](#notes/" + p.draft + ")") && !p.previous() && p.task()')
+    return tab.eval('location.hash.slice("#notes/".length)')
+  }
+  await write(draft, 'first', '初版')
+  // 关闭任务提供方后保留用户原文，但不再展示可跳转的标题，恢复后需要重新查询。
+  await request(api, 'PUT', '/api/features/projects', { enabled: false })
+  await check('taskHidden', 'document.body.innerText.includes("项目功能已停用") && !p.task() && !p.button("采纳决策…") && p.source()?.value.includes(p.taskID)')
+  await request(api, 'PUT', '/api/features/projects', { enabled: true })
+  await check('taskRestored', 'p.task() && p.button("采纳决策…")')
+  const first = await adopt('first', false)
+  await act('p.first = ' + JSON.stringify(first) + '; p.original = p.source().value')
+  const replacement = await create('资料决策修订')
+  await write(replacement, 'next', '修订版')
+  await check('candidateOld', '[...p.previous().options].some(option => option.value === p.first)')
+  await act('p.previous().value = p.first; p.previous().dispatchEvent(new Event("change", {bubbles:true}))')
+  await check('chosenOld', 'p.previous().value === p.first')
+  const second = await adopt('next', true)
+  await check('superseded', 'p.source().value.includes("[替代的决策](#notes/" + p.first + ")") && p.source().value.includes("修订版的结论")')
+  const current = await tab.eval('knowledgeProbe.source().value')
+  const final = await request(api, 'GET', original + '/note-tree')
+  const ids = new Set([draft.id, replacement.id, first, second])
+  if (ids.size !== 4 || final.children.filter(row => ids.has(row.id)).length !== 4) throw new Error('目录记录不完整')
+  await act('p.button("阅读").click()')
+  await check('historyLink', 'p.historyLink()')
+  await act('p.historyLink().click()')
+  await check('historyOpened', 'location.hash === "#notes/" + p.first && p.task() && p.button("Markdown")')
+  await act('p.button("Markdown").click()')
+  await check('originalIntact', 'p.source()?.value === p.original && p.original.includes("初版的结论") && p.task()')
+  await act('p.task().click()')
+  await check('openTask', 'location.hash.startsWith("#projects/") && document.querySelector("[role=dialog] input[data-autofocus]")?.value === "核对目录范围"')
+  return { first, second, current, prior: await tab.eval('knowledgeProbe.original') }
 }
 
 const binary = resolve(process.argv[2] || 'bin/dashbord')
+const recovery = process.argv[3] === '--recovery'
+const permissions = process.argv[3] === '--permissions'
+if (process.argv.length > 4 || (process.argv[3] && !recovery && !permissions)) throw new Error('未知资料联验选项')
 const report = { version: 1, build: await fingerprint(binary), checks: {} }
 const dir = await mkdtemp(join(tmpdir(), 'projects-knowledge-'))
 const children = []
@@ -175,12 +267,28 @@ try {
   if (!notes?.enabled) await request(app.api, 'PUT', '/api/features/notes', { enabled: true })
   const project = await request(app.api, 'POST', base + 'empty', { name: '资料核验', operation_id: randomUUID() })
   browser = await startChrome(process.env.CHROME || 'google-chrome-stable', dir, children)
-  const tab = await browser.tab(app.base + '/#projects/' + project.id, {
-    wait: 0, isolated: true, before: '(' + observe.toString() + ')(' + JSON.stringify(project.id) + ')',
-  })
+  /** 接收 host（本轮宿主对象）和 hash（公开导航路径字符串），返回独立浏览器标签。创建失败时由外层统一清理。 */
+  async function open(host, hash) {
+    const tab = await browser.tab(host.base + '/#' + hash, {
+      wait: 0, isolated: true, before: '(' + observe.toString() + ')(' + JSON.stringify(project.id) + ')',
+    })
+    return { tab, ...pageControls(tab, report.checks) }
+  }
+  const controls = await open(app, 'projects/' + project.id)
+  const { tab } = controls
   try {
-    await exercise(tab, app.api, base + encodeURIComponent(project.id), report.checks)
-    if (report.checks.preserved) await sharedDecision(app.api, base, project.id, report.checks)
+    await exercise(controls, app.api, base + encodeURIComponent(project.id), report.checks)
+    if (report.checks.preserved && permissions) {
+      await checkKnowledgePermissions({ binary, dir, children, app, open, checks: report.checks, base, project, controls })
+    } else if (report.checks.preserved) {
+      const sample = await sharedDecision(app.api, base, project.id, report.checks)
+      const accepted = await decisions(tab, app.api, controls, sample)
+      if (recovery) {
+        const { original, other, task } = sample
+        await recoverKnowledge({ binary, dir, children, app, open, checks: report.checks },
+          { project: project.id, path: original, other, task: task.id, ...accepted })
+      }
+    }
   } catch (error) {
     report.failure = Object.hasOwn(report.checks, error.message) ? error.message : 'unexpected'
   } finally {

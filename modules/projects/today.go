@@ -38,6 +38,9 @@ type todayRequest struct {
 	Auto      bool        `json:"auto"`
 	Operation string      `json:"operation,omitempty"`
 	Selected  []todaySlot `json:"selected,omitempty"`
+
+	// 仅确认时携带项目仓储刚核实的任务版本。另一窗口可能在日程真正写入前完成任务。
+	SourceVersion *time.Time `json:"source_version,omitempty"`
 }
 
 // todayReply 是项目端所需的最小投影。其他占用的标题和外部信息不经过本接口。
@@ -133,6 +136,7 @@ func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
 	if confirm {
 		capability = todayConfirm
 		req.Title = t.Title
+		req.SourceVersion = &t.UpdatedAt
 	}
 	// 超时可能发生在提交之后。保留预览供用户核对，禁止自动重发写入。
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -151,7 +155,14 @@ func (m *Module) handleToday(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if confirm {
+		// 先唤醒再核对。日程已经提交，项目请求断开或版本漂移也必须让后台有机会释放未来占用。
+		// 重新开短只读事务，不跨总线持锁。版本变化时不撤销其他窗口的新安排，也不向旧页面报告确定成功。
 		m.wakeSchedule()
+		current, readErr := m.st.taskSnapshot(ctx, t.ID, false)
+		if readErr != nil || current.ProjectID != t.ProjectID || !current.UpdatedAt.Equal(t.UpdatedAt) || !current.Schedulable {
+			writeErr(w, http.StatusConflict, errors.New("安排已写入，任务状态或版本需要重新核对，请刷新任务和日程"))
+			return
+		}
 	}
 	// 日程按稳定标识计算批次，首写和重读的原始次序可能不同。界面统一按起点展示，不更改回执身份。
 	slices.SortFunc(out.Existing, func(a, b todaySlot) int { return a.Start.Compare(b.Start) })
@@ -246,6 +257,12 @@ func (s *Store) finishedSlots(ctx context.Context, slots []futureSlot) ([]future
 		if err = rows.Scan(&result.Ref, &result.Version, &result.Ended); err != nil {
 			return nil, err
 		}
+		// 远端结束时间来自原设备，任务行版本由接收端写入。时钟落后时两者可能倒置。
+		// 日程拒绝包含无效版本的整批消息，先隔离证据不足的任务，避免阻塞本页和后续分页。
+		// 不用本机当前时间伪造版本，后续轮次仍从最新任务重新取证。
+		if result.Version.IsZero() || result.Ended.IsZero() || result.Version.Before(result.Ended) {
+			continue
+		}
 		ended[result.Ref] = result
 	}
 	if err = rows.Err(); err != nil {
@@ -253,7 +270,8 @@ func (s *Store) finishedSlots(ctx context.Context, slots []futureSlot) ([]future
 	}
 	var out []futureSlot
 	for _, b := range slots {
-		if result, ok := ended[b.Ref]; ok {
+		// 原块身份与读取版本同样不可缺少。单块异常不影响同一任务的其他合法时段。
+		if result, ok := ended[b.Ref]; ok && b.ID != "" && b.Ref != "" && !b.Updated.IsZero() {
 			b.Version, b.Ended = result.Version, result.Ended
 			out = append(out, b)
 		}

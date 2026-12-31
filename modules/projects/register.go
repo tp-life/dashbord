@@ -7,9 +7,9 @@ import (
 	"errors"
 	"log"
 
-	"github.com/tp-life/workbench/host"
-
 	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/host"
 )
 
 var _ host.Registrar = (*Module)(nil)
@@ -22,8 +22,22 @@ func (m *Module) Register(h host.Context) error {
 		return err
 	}
 	m.Events = h.Bus()
-	if bus := h.Bus(); bus != nil && m.st.publish == nil {
-		m.st.SetPublisher(bus.Publish)
+	// 入口中间件只核对请求开始时的权限。Git 和磁盘读取可能跨越模块停用，
+	// 因此保留宿主注册表的实时查询入口，交付正文及启动外部程序时再次核对。
+	features, caps := h.Features(), h.Capabilities()
+	m.hostAllows = func(capability string) bool { return features.Enabled(m.ID()) && caps.Available(capability) }
+	if m.Events != nil {
+		if m.st.publish == nil {
+			m.st.SetPublisher(m.Events.Publish)
+		}
+		// 回调接收 ev（events.Event，宿主刷新通知），无返回值或错误。注册时挂接一次，停用和重启不叠加监听。
+		// 只投递合并信号，不在同步线程读库或调用能力，也不从事件正文推断任务结束或时间块归属。
+		m.Events.Tap(func(ev events.Event) {
+			// 两个通道可独立到达。仅同步刷新需要补查，本机排程已有唤醒，释放后的日程通知不能触发回环。
+			if ev.Source == "sync" && (ev.Type == TypeProjectsChanged || ev.Type == TypeScheduleChanged) {
+				m.wakeSchedule()
+			}
+		})
 	}
 	if svc := h.AI(); svc != nil {
 		m.AI = svc
@@ -42,7 +56,7 @@ func (m *Module) Register(h host.Context) error {
 		log.Print("项目变更登记恢复失败，本次启动暂停项目同步，请检查数据库后重启")
 	}
 	// 视图走独立偏好通道。补登失败保留标记，由偏好导出拒绝不完整快照，其他项目数据仍可用。
-	if err:=m.st.recoverViewChanges();err!=nil{
+	if err := m.st.recoverViewChanges(); err != nil {
 		log.Print("项目视图的同步登记待恢复，请在已保存视图中重试登记")
 	}
 	// 单独重试键位待办，避免一项偏好异常阻塞其他类别的本机登记恢复。

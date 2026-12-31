@@ -69,12 +69,24 @@ type GitSnapshot struct {
 	HeadAt     time.Time `json:"head_at,omitempty"`
 	// 首次发现未提交修改的时间，工作区干净时为零值。
 	DirtySince time.Time `json:"dirty_since,omitempty"`
-	Error      string    `json:"error,omitempty"`
-	CheckedAt  time.Time `json:"checked_at"`
+	// 仅在返回本机风险证据时派生，供浏览器区分指向同一提交的不同分支。不同步、不参与备份。
+	RiskBinding string    `json:"risk_binding,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	CheckedAt   time.Time `json:"checked_at"`
 }
 
 // Dirty 无参数，返回快照是否包含未提交修改。空指针表示尚未检查，返回 false，不产生错误。
 func (g *GitSnapshot) Dirty() bool { return g != nil && (g.Changed+g.Untracked+g.Conflicted) > 0 }
+
+// bindRisk 接收 project（项目标识字符串）、dir（本机目录字符串），为当前快照生成提醒范围摘要，无返回值。
+// 同一工作区切换分支时文件可能一直未提交，首次发现时间仍然有效，但旧延后不能压住新分支的风险。
+// 该摘要只用于本机相等性比较。它不包含轮询时刻，不用作授权。无有效改动或摘要生成失败时留空。
+func (g *GitSnapshot) bindRisk(project, dir string) {
+	g.RiskBinding = ""
+	if g.IsRepo && g.Error == "" && g.Dirty() && dir != "" {
+		g.RiskBinding = timelineHash([]any{"git-risk/v1", project, dir, g.Branch, g.Detached})
+	}
+}
 
 // 共享路径初始策略是项目默认配置的一部分，字符串值与历史同步协议一致。
 const (

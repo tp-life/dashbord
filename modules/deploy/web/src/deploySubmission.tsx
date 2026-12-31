@@ -1,6 +1,7 @@
 /** 部署模块的单次确认与只读跟踪。页面只在用户确认时提交一次，断线、重连或重查都不会重新发布。 */
 import { restoreBatchStates } from './receiptSteps'
-import { deliveryImpact, matchesRun, matchesSource, matchesWaves, matchesWindow, readablePreflight } from './deliveryImpact'
+import { deliveryImpact, matchesRun, matchesSelection, matchesSource, matchesWaves, matchesWindow, readablePreflight } from './deliveryImpact'
+import type { Artifact, Deployment } from './hostTypes'
 import { DeliveryReview, type ReviewPlan, type ReviewLevel } from './components/DeliveryReview'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, useLiveEvent, wsUrl, type DeployTask, type DeployInstanceState, type DeployLogEntry } from './runtime'
@@ -211,8 +212,9 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
     }
   }
 
-  /** 接收 body（本次发布参数），返回 Promise<void>。快捷入口和按钮只申请预览，读取失败时不查询回执也不创建任务。 */
-  async function submit(body: Record<string, unknown>) {
+  /** 接收 body（发布参数）、targets（当前渲染选中的实例数组）、archive（可选归档），返回 Promise<void>。
+   * 只将发布参数发送给宿主。原选择用于核对回显，预览失败时不查询回执也不创建任务。 */
+  async function submit(body: Record<string, unknown>, targets: readonly Deployment[], archive?: Artifact) {
     if (!mounted.current || document.hidden || current.current || !scope || previous.current !== scope) return
     const ctl = new AbortController()
     review.current = ctl
@@ -246,6 +248,7 @@ export function useDeploySubmission(scope: string | undefined, observers: Observ
         throw new Error('发布预览或预检结论不完整，请重新核对。')
       }
       if (!matchesSource(plan, frozen)) throw new Error('项目、归档标识或内容摘要与所选来源不一致，请刷新后重新预览。')
+      if (!matchesSelection(plan, targets, archive)) throw new Error('主机、部署环境或归档来源与原选择不一致，请刷新实例和产物库后重新预览。')
       if (!matchesWaves(plan, frozen)) throw new Error('批次、首发目标或观察条件与所选策略不一致，请重新预览。')
       if (!matchesWindow(plan, frozen)) throw new Error('未收到匹配的定时窗口和授权范围，请返回重新预览。')
       if (!matchesRun(plan, frozen)) throw new Error('未收到与选包一致的 CI 核对结果，请确认服务端支持指定运行核对。')

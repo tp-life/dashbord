@@ -333,10 +333,13 @@ func (m *Module) handleTaskWorkspace(w http.ResponseWriter, r *http.Request) {
 	// 只有交接窗口需要绑定本机身份和停止代次。普通工作区不加载 AI 状态，不逐项读取目录身份。
 	handoff := r.Method == http.MethodGet && r.URL.Query().Get("handoff") == "1"
 	var access assistantAccess
+	var templateWindow confirmationWindow
 	if handoff {
+		epoch := m.st.restoreEpoch.Load()
 		access.project, access.task = chi.URLParam(r, "id"), chi.URLParam(r, "tid")
 		access.generation = m.st.aiRuns.generation(access.project)
 		access.owner = m.aiOwner(r)
+		templateWindow = confirmationForOwner(access.owner, epoch)
 	}
 	p, _, ok := m.project(w, r)
 	if !ok {
@@ -395,13 +398,13 @@ func (m *Module) handleTaskWorkspace(w http.ResponseWriter, r *http.Request) {
 			}
 			// Git 查询可能耗时较长，复核身份、停止代次与任务归属后才能将签名交给窗口。签名不是导出许可。
 			if !m.st.aiSessionCurrent(ctx, p.ID, t.ID, p.UpdatedAt, t.UpdatedAt) || access.owner != m.aiOwner(r) ||
-				access.generation != m.st.aiRuns.generation(p.ID) {
+				access.generation != m.st.aiRuns.generation(p.ID) || !templateWindow.current(m.st) {
 				writeErr(w, http.StatusConflict, errAIContext)
 				return
 			}
 			session := access.session(aiPolicySnapshot{Policy: p.AIPolicy, Updated: p.UpdatedAt}, t.UpdatedAt)
 			ws.HandoffSession = &session
-			ws.TemplateScope = templateScope(p.ID, access.owner)
+			ws.TemplateScope = templateScope(p.ID, templateWindow)
 		}
 		writeJSON(w, http.StatusOK, ws)
 		return

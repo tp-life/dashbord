@@ -4,6 +4,8 @@ package delivery
 import (
 	"errors"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Runtime 是执行结束后可写入实例的观测结果。未核实时保留上次确认版本，不把尝试的目录当作生效目录。
@@ -12,6 +14,13 @@ type Runtime struct {
 	Status   string
 	Message  string
 	Deployed bool
+}
+
+// ValidReleaseVersion 接收 version（string，发布目录名），返回能否原样经过清单、确认与执行，无外部错误。
+// 禁止修剪后再执行，否则用户确认的目录可能与实际切换的目录不同。无效编码经过 JSON 会被替换，也必须拒绝。
+func ValidReleaseVersion(version string) bool {
+	return version != "" && version != "." && version != ".." && utf8.ValidString(version) &&
+		strings.TrimSpace(version) == version && !strings.ContainsAny(version, "/\\") && strings.IndexFunc(version, unicode.IsControl) < 0
 }
 
 // ValidateArtifact 核对项目和平台。参数均为 string，依次为实例所属项目、目标平台、包所属项目、包平台和目录前缀。
@@ -23,7 +32,7 @@ func ValidateArtifact(project, platform, owner, arch, version string) error {
 	if arch == "" || arch != "any" && arch != platform {
 		return errors.New("产物平台与部署目标不匹配")
 	}
-	if strings.TrimSpace(version) == "" || version == "." || version == ".." || strings.ContainsAny(version, "/\\\r\n\x00") {
+	if !ValidReleaseVersion(version) {
 		return errors.New("产物版本不能用作发布目录")
 	}
 	return nil

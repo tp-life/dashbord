@@ -8,7 +8,7 @@ import { api, Dialog, Notice, useFeatures, useLiveEvent } from './runtime'
 import { useHiddenFeatures } from './ProjectDisplaySettings'
 import { readWorkspace, type TaskTree, type TaskWorkspace } from './taskWorkspace'
 import { developmentKey } from './taskDevelopmentRefs'
-import { matchesSession } from './assistantSession'
+import { matchesBrief, matchesSession, matchesStop, sameAssistantSession, type AssistantSession, type BriefScope } from './assistantSession'
 import { fitsReport, matchesHandoffReview, readReportFile, type Review } from './handoffReport'
 import type { Task } from './api'
 
@@ -23,7 +23,7 @@ export function TaskHandoff(props: Props) {
   const hidden = useHiddenFeatures()
   const notes = useFeatures().enabled('notes')
   if (hidden.has('assist')) return null
-  return <HandoffLauncher key={JSON.stringify([props.task.project_id, props.task.id, notes])} {...props} notes={notes} />
+  return <HandoffLauncher key={JSON.stringify([props.task.project_id, props.task.id, props.task.updated_at, notes])} {...props} notes={notes} />
 }
 
 /** 接收任务与笔记可用状态（Props 和布尔值），返回当前任务独立的窗口入口，无异常。切换范围后需要用户主动重新打开。 */
@@ -75,6 +75,8 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
   const level = template === 'review' ? 'L1' : 'L2'
   const reportFits = fitsReport(raw)
   const treeVersion = workspace?.tree_versions?.[path]
+  const briefScope: BriefScope = { session: workspace?.handoff_session, tree_version: treeVersion ?? '', level, template,
+    template_id: templateID, instructions, targets: directories.join('\n') }
   /** 无参数和返回值。超时只作废已组装的资料和下载确认，不清空用户手写的简报。 */
   const expire = useCallback(() => {
     setPreview(undefined)
@@ -127,6 +129,7 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
         if (!matchesSession(current.handoff_session, task.project_id, task.id) || !current.tree_versions) {
           throw new Error('无法核对交接窗口，请更新服务后重新打开')
         }
+        if (current.base.task_version !== task.updated_at) throw new Error('任务版本已变化，请重新打开任务再交接')
         setWorkspace(current)
         // 先展示可用的内置模板。模板库失败只影响扩展选项，不覆盖另一个进行中的交接操作。
         try {
@@ -143,7 +146,7 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
     }
     void load()
     return () => { ctrl.abort(); controller.current?.abort() }
-  }, [root, task.id, task.project_id, stopState])
+  }, [root, task.id, task.project_id, task.updated_at, stopState])
 
   /** 接收 value（内置类型或项目模板标识），无返回或异常。变更模板会撤回此前的回报核对与下载确认。 */
   function chooseTemplate(value: string) {
@@ -249,16 +252,16 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
       const url = handoff + '/' + operation
       const opts = { method: 'POST', body, signal: ctrl.signal, timeoutMs: 25000 }
       if (operation === 'report') {
-        const verified = await api<Review>(url, opts)
-        if (!matchesHandoffReview(verified, raw, { task: task.id, base: base.trim(), treeVersion, level, directories })) {
+        const verified = await api<Review & { session: AssistantSession }>(url, opts)
+        if (!sameAssistantSession(workspace.handoff_session, verified?.session) || !matchesHandoffReview(verified, raw, { task: task.id, base: base.trim(), treeVersion, level, directories })) {
           throw new Error('回执与原文或工作树范围不一致，请重新核对')
         }
         if (!ctrl.signal.aborted) setReview(verified)
       } else {
-        const data = await api<{ level: string; body: string; tree_version: string; confirmation?: string; targets?: string }>(url, opts)
+        const data = await api<BriefScope & { body: string; confirmation?: string }>(url, opts)
         if (ctrl.signal.aborted) return
         // 旧服务即使忽略新字段也可能返回有效的根目录草稿，检测到范围缺失时不能继续预览或下载。
-        if (data.level !== level || data.tree_version !== treeVersion || (data.targets ?? '') !== directories.join('\n')) throw new Error('服务未确认目标目录，请核对范围及服务版本')
+        if (!matchesBrief(data, briefScope)) throw new Error('简报与当前任务、模板或目录不符，请重新核对交接范围')
         if (operation === 'draft') setDraft(data.body)
         else if (data.confirmation && data.body) setPreview({ body: data.body, confirmation: data.confirmation })
         else throw new Error('当前服务无法核对简报授权，请更新服务后重试')
@@ -280,13 +283,13 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
     // 点击即消费本次确认。保存当前闭包的预览用于比对，界面不再保留可重复点击的下载入口。
     setPreview(undefined)
     try {
-      const data = await api<{ level: string; body: string; tree_version: string }>(handoff + '/export', {
+      const data = await api<BriefScope & { body: string }>(handoff + '/export', {
         method: 'POST', signal: ctrl.signal, timeoutMs: 25000,
         body: JSON.stringify({ tree, session: workspace.handoff_session, tree_version: treeVersion, body: draft, template, template_id: templateID, directories, instructions, pages: attachments, confirmation: preview.confirmation,
           task_version: workspace.base.task_version, project_version: workspace.base.project_version }),
       })
       if (ctrl.signal.aborted || document.hidden) return
-      if (data.level !== level || data.tree_version !== treeVersion || data.body !== preview.body) throw new Error('内容已变化，请重新预览')
+      if (!matchesBrief(data, briefScope) || data.body !== preview.body) throw new Error('内容已变化，请重新预览')
       const url = URL.createObjectURL(new Blob([data.body], { type: 'text/markdown;charset=utf-8' }))
       const link = document.createElement('a')
       link.href = url
@@ -329,8 +332,8 @@ function HandoffDialog({ task, selected, change, close, notes }: Props & { notes
     setLibrary(undefined)
     try {
       // 停止请求不能与正在撤销的读取共用取消信号。关闭窗口后仍要把撤销请求送达工作台。
-      const result = await api<{ revoked: boolean }>(root + '/ai/stop', { method: 'POST', body: '{}' })
-      setStopState(result?.revoked === true ? 'stopped' : 'unknown')
+      const result = await api<unknown>(root + '/ai/stop', { method: 'POST', body: '{}' })
+      setStopState(matchesStop(result, task.project_id) ? 'stopped' : 'unknown')
     } catch {
       setStopState('unknown')
     }

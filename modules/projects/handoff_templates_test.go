@@ -4,10 +4,13 @@ package projects
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"dashbord/modules/projects/domain/disclosure"
+	"github.com/go-chi/chi/v5"
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
 )
@@ -49,7 +52,9 @@ func TestBriefTemplateSync(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if ok, e := s.changeBriefTemplate(ctx, project.ID, briefTemplateCommand{Action: "save", Expected: at, ID: id, Template: &next}); !ok || e != nil {
+		window := confirmationForOwner("local", s.restoreEpoch.Load())
+		cmd := briefTemplateCommand{Scope: templateScope(project.ID, window), Action: "save", Expected: at, ID: id, Template: &next}
+		if ok, e := s.changeBriefTemplate(ctx, project.ID, cmd, window); !ok || e != nil {
 			t.Fatal(ok, e)
 		}
 	}
@@ -107,11 +112,13 @@ func TestBriefTemplateHandoff(t *testing.T) {
 	template := disclosure.BriefTemplate{Kind: "review", Name: "安全复核", Text: "逐项核对输入"}
 	bad := template
 	bad.Text = "TOKEN=fixture-private"
-	cmd := briefTemplateCommand{Action: "save", Expected: p.UpdatedAt, Template: &bad}
+	local := templateScope(p.ID, m.confirmationFor(&http.Request{}))
+	cmd := briefTemplateCommand{Action: "save", Scope: local, Expected: p.UpdatedAt, Template: &bad}
 	if got := aiPost(t, m, path, cmd); got.Code != 400 || strings.Contains(got.Body.String(), "fixture-private") {
 		t.Fatal("敏感输入被保存或回显")
 	}
 	cmd.Template = &template
+	cmd.Scope = templateScope(p.ID, confirmationForOwner("first", s.restoreEpoch.Load()))
 	// 模拟请求体解析期间宿主切换用户。无参状态由单个请求顺序读取，不依靠并发时序。
 	first := true
 	// 接收当前 HTTP 请求，首次返回原身份，后续返回新身份，无错误。
@@ -127,15 +134,14 @@ func TestBriefTemplateHandoff(t *testing.T) {
 	}
 	m.DraftOwner = nil
 	// 即使请求从头至尾由同一新用户发出，也不得保存旧用户从模板列表带来的手稿。
-	cmd.Scope = templateScope(p.ID, "first")
 	if got := aiPost(t, m, path, cmd); got.Code != 409 {
 		t.Fatal("新账号沿用了旧窗口模板", got.Code)
 	}
-	cmd.Scope = templateScope(p.ID, "local")
+	cmd.Scope = local
 	if got := aiPost(t, m, path, cmd); got.Code != 200 {
 		t.Fatal(got.Body)
 	}
-	stale := briefTemplateCommand{Action: "remove", ID: template.ID(), Expected: p.UpdatedAt}
+	stale := briefTemplateCommand{Scope: local, Action: "remove", ID: template.ID(), Expected: p.UpdatedAt}
 	if got := aiPost(t, m, path, stale); got.Code != 409 {
 		t.Fatal("过期移除请求被接受")
 	}
@@ -196,5 +202,88 @@ func TestBriefTemplateHandoff(t *testing.T) {
 	items, _, err := s.briefTemplates(t.Context(), p.ID)
 	if err != nil || items[template.ID()].Version != 2 || items[template.ID()].Template != nil {
 		t.Fatal("删除后仍有正文", err)
+	}
+}
+
+// TestBriefTemplateWindow 接收 t（*testing.T），无返回值。通过同一个模块路由模拟两个宿主身份和真实快照恢复。
+// 只取公开列表签发的范围。项目标识与版本保持相同或改用最新值，避免把普通版本冲突误判成身份隔离。
+func TestBriefTemplateWindow(t *testing.T) {
+	ctx := t.Context()
+	_, store := openTestProjectsStore(t)
+	project, err := store.CreateProject(Project{Name: "交接窗口"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := NewWithStore(store)
+	owner := "first"
+	// 请求串行执行。接收已鉴权请求，返回当前模拟用户标识，无错误，不从业务字段信任前端报送的身份。
+	module.DraftOwner = func(*http.Request) string { return owner }
+	path := project.ID + "/handoff-templates"
+	router := chi.NewRouter()
+	module.Mount(router)
+	// read 无参数，返回当前编辑范围、项目时间与可见模板数。读取失败或协议缺项时终止。
+	read := func() (string, time.Time, int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/projects-hub/"+path, nil))
+		var result struct {
+			Scope string              `json:"scope"`
+			At    time.Time           `json:"updated_at"`
+			Items []briefTemplateItem `json:"items"`
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Scope == "" || result.At.IsZero() {
+			t.Fatal("读取模板范围失败", w.Code)
+		}
+		return result.Scope, result.At, len(result.Items)
+	}
+	first, at, _ := read()
+	owner = "second"
+	second, current, _ := read()
+	if first == second || !current.Equal(at) {
+		t.Fatal("同一项目的两个编辑身份没有独立范围")
+	}
+	template := disclosure.BriefTemplate{Kind: "feature", Name: "编辑校验", Text: "核对操作结果"}
+	cmd := briefTemplateCommand{Action: "save", Expected: current, Template: &template}
+	for _, invalid := range []string{"", first} {
+		cmd.Scope = invalid
+		if got := aiPost(t, module, path, cmd); got.Code != 409 {
+			t.Fatal("接受缺失范围或其他用户的手稿", got.Code)
+		}
+	}
+	cmd.Scope = second
+	if got := aiPost(t, module, path, cmd); got.Code != 200 {
+		t.Fatal("重新读取后不能保存模板", got.Code)
+	}
+	before, _, count := read()
+	if before != second || count != 1 {
+		t.Fatal("普通刷新改变了编辑身份或保存结果")
+	}
+	// 已完成请求解析但尚未取得写入资格。使用同一项目实际导出的快照，恢复后尝试移除已保存的模板。
+	old := module.confirmationFor(&http.Request{})
+	adapter := NewProjectsAdapter(store)
+	rec, err := adapter.ExportEntity(ctx, "project", project.ID, syncer.ExportOpts{})
+	if err != nil || rec == nil {
+		t.Fatal("导出项目失败", err)
+	}
+	if _, err = adapter.RestoreSnapshot(ctx, []syncer.ChangeRecord{*rec}, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	after, latest, count := read()
+	if before == after || count != 1 {
+		t.Fatal("恢复没有更新范围或丢失了项目模板")
+	}
+	remove := briefTemplateCommand{Scope: before, Action: "remove", Expected: latest, ID: template.ID()}
+	if ok, err := store.changeBriefTemplate(ctx, project.ID, remove, old); ok || err == nil {
+		t.Fatal("恢复前已解析的请求仍可写入")
+	}
+	if got := aiPost(t, module, path, remove); got.Code != 409 {
+		t.Fatal("凭恢复前的范围移除了模板", got.Code)
+	}
+	remove.Scope = after
+	if got := aiPost(t, module, path, remove); got.Code != 200 {
+		t.Fatal("恢复后重新核对仍不能移除模板", got.Code)
+	}
+	if _, _, count = read(); count != 0 {
+		t.Fatal("模板移除未生效")
 	}
 }

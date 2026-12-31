@@ -1,4 +1,5 @@
 /** 配置历史只传递本机回执索引和脱敏差异。复制动作要求二次确认，保存的草稿仍需独立预览并确认发布。 */
+import { copyResult, remainingPermit, startReading } from '../operationEvidence'
 import { usePendingConfirmation } from '../usePendingConfirmation'
 import { useEffect, useRef, useState } from 'react'
 import { api, formatTime } from '../runtime'
@@ -13,6 +14,8 @@ type Version = {
 }
 type Change = { group: string; name?: string; kind: string }
 type History = {
+  deployment_id: string
+  sampled_at: string
   latest?: Version
   versions: Version[]
   more: boolean
@@ -53,7 +56,7 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
   const [offset, setOffset] = useState(0)
   const [revision, setRevision] = useState('')
   const [generation, setGeneration] = useState(0)
-  const [history, setHistory] = useState<History>()
+  const [history, setHistory] = useState<History & { started: ReturnType<typeof startReading> }>()
   const [confirmed, setConfirmed] = usePendingConfirmation()
   // 同号回执重新读取后会收到新的确认号，前一轮点击不能用来提交新的历史内容。
   const confirming = !!confirmed && confirmed === history?.confirmation
@@ -70,7 +73,7 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
   // 到期仅清除本页的复制入口，历史仍可阅读。服务端领取时独立核对有效期，浏览器计时不参与授权。
   useEffect(() => {
     if (!history?.confirmation || !history.expires_at) return
-    const expires = Date.parse(history.expires_at)
+    const remaining = remainingPermit(history.sampled_at, history.expires_at, history.started)
     /** 无参数、无返回值。只使对应确认号过期，延迟到达的定时器不得清除下一页签发的新许可。 */
     const expire = () => {
       /** 接收 current（History 或空值，当前页面），返回当前历史或撤销复制后的副本，不产生异常。 */
@@ -78,23 +81,33 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
         ? { ...history, copyable: false, confirmation: undefined, note: '复制确认已过期，请刷新历史后重新核对。' }
         : current)
     }
-    const timer = window.setTimeout(expire, Number.isFinite(expires) ? Math.max(0, expires - Date.now()) : 0)
+    const timer = window.setTimeout(expire, remaining)
     /** 无参数和返回值，切换历史或卸载时取消旧定时器。 */
     return () => window.clearTimeout(timer)
   }, [history])
 
   // 页码、选中回执或外部版本改变都会撤销复制确认。迟到的旧查询不得覆盖新的选择。
   useEffect(() => {
-    let current = true
+    const ctl = new AbortController()
+    const started = startReading()
     setHistory(undefined)
     setError('')
     setConfirmed('')
     const query = new URLSearchParams({ offset: String(offset), revision })
-    api<History>(endpoint + '?' + query, { cache: 'no-store' })
-      .then(result => { if (current) setHistory(result) })
-      .catch(reason => { if (current) setError(reason instanceof Error ? reason.message : '无法读取本机配置历史') })
-    return () => { current = false }
-  }, [endpoint, offset, revision, generation, expected, setConfirmed])
+    api<History>(endpoint + '?' + query, { cache: 'no-store', signal: ctl.signal })
+      .then(result => {
+        if (ctl.signal.aborted) return
+        // 首次进入和翻页默认对照本页首项。列表被替换或跨页串项时，不能沿用旧选择或展示复制按钮。
+        const selected = revision || result.versions[0]?.id
+        if (result.deployment_id !== id || result.selected !== selected || !Array.isArray(result.overrides) ||
+            (result.copyable && !result.versions.some(item => item.id === selected && item.available))) {
+          throw new Error('配置历史与所选实例或版本不符')
+        }
+        setHistory({ ...result, started })
+      })
+      .catch(() => { if (!ctl.signal.aborted) setError('无法核对本机配置历史，请刷新后重新选择。') })
+    return () => ctl.abort()
+  }, [id, endpoint, offset, revision, generation, expected, setConfirmed])
 
   /** 接收 next（number，历史列表偏移量），无返回值和错误。翻页时重新读取当页首个版本，防止复制上一页内容。 */
   function page(next: number) {
@@ -108,7 +121,7 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
   /** 无参数，返回 Promise<void>。只传回执、草稿版本与一次性确认号，密钥始终由服务端解密。发生冲突或响应不明时不自动重发。 */
   async function copy() {
     if (!history?.selected || !history.confirmation || !history.copyable || history.draft !== expected || blocked || !confirming || copying.current) return
-    if (document.hidden || !navigator.onLine || !(Date.parse(history.expires_at ?? '') > Date.now()) || (revision && history.selected !== revision)) {
+    if (document.hidden || !navigator.onLine || !remainingPermit(history.sampled_at, history.expires_at, history.started) || (revision && history.selected !== revision)) {
       setConfirmed('')
       setError('确认已失效，请刷新历史后重新核对。')
       return
@@ -119,15 +132,15 @@ export function ConfigurationHistory({ id, expected, blocked, busy, saved }: Pro
     setNotice('')
     setConfirmed('')
     try {
-      const result = await api<{ updated_at: string; sync_pending: boolean }>(endpoint + '/copy', {
+      const raw = await api<unknown>(endpoint + '/copy', {
         method: 'POST', body: JSON.stringify({ draft: history.draft, revision: history.selected, confirmation: history.confirmation, confirm: true }),
       })
-      if (!result.updated_at) throw new Error('保存结果不明，请重新打开核实草稿')
+      const result = copyResult(raw, id, history.draft, history.selected)
       setNotice(result.sync_pending ? deploymentPendingNotice : '变量和内联文件已复制到草稿，尚未发布。')
       saved(result.updated_at)
-    } catch (reason) {
+    } catch {
       setHistory(undefined)
-      setError(reason instanceof Error ? reason.message : '保存结果不明，请重新核对草稿')
+      setError('无法确认复制结果，请重新打开实例核对草稿，勿重复提交。')
     } finally {
       copying.current = false
       busy(false)

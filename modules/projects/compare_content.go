@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"dashbord/modules/projects/domain/repository"
@@ -32,7 +33,7 @@ const (
 
 // compareObject 属于左侧或右侧的单份文件。不存在和零字节文件必须区分，只有普通文件允许提取内容。
 type compareObject struct {
-	fileID   [2]uint64
+	local    compareFileState
 	Mode     string       `json:"mode"`
 	Object   string       `json:"object,omitempty"`
 	Modified int64        `json:"modified,omitempty"`
@@ -84,17 +85,43 @@ func compareStat(root, name string) (os.FileInfo, error) {
 	return info, nil
 }
 
-// readCompareWorktree 接收 root 和 name（项目内文件）、size 和 modified（清单字节数和修改时刻）。
-// 返回受限的本机内容，读取前后任一状态变化、路径替换、链接或超限均拒绝。只读磁盘，不依赖数据库锁。
-func readCompareWorktree(root, name string, size, modified int64) ([]byte, error) {
-	return readComparedFile(root, name, size, modified, [2]uint64{})
+// compareFileState 只用于本机版本核对。字段供清单摘要序列化，外层 local 不导出，避免把设备信息发给浏览器。
+// 这些属性随检出目录变化，不能在其他设备复用，不写入项目同步、快照或备份。
+type compareFileState struct {
+	ID       [2]uint64
+	Changed  [2]int64
+	Size     int64
+	Modified int64
 }
 
-// readComparedFile 接收 root、name（string，根目录和相对文件）、size、modified（int64，文件长度和纳秒时间）
-// 及 expected（设备号与文件号，零值表示没有跨请求基线），返回文件字节或漂移错误。用同一文件句柄核对打开前后的身份。
-func readComparedFile(root, name string, size, modified int64, expected [2]uint64) ([]byte, error) {
-	before, err := compareStat(root, name)
-	if err != nil || expected != [2]uint64{} && workflowIdentity(before) != expected || size < 0 || size > sourceMaximum || before.Size() != size || before.ModTime().UnixNano() != modified {
+// compareState 接收 info（os.FileInfo，已读取的文件属性），返回可比较的本机版本。属性缺失、特殊文件或身份无效时返回零值。
+// 原地保存可以保留文件号、长度并恢复修改时间。复用同一次查询的状态变更时间，清单阶段无需逐个打开大文件。
+func compareState(info os.FileInfo) compareFileState {
+	if info == nil || !info.Mode().IsRegular() {
+		return compareFileState{}
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st == nil {
+		return compareFileState{}
+	}
+	id := workflowIdentity(info)
+	if id == [2]uint64{} {
+		return compareFileState{}
+	}
+	return compareFileState{ID: id, Changed: compareChangeTime(st), Size: info.Size(), Modified: info.ModTime().UnixNano()}
+}
+
+// matches 接收 root 和 name（string，工作树根目录与相对文件名），返回路径是否仍指向原版本。路径失效或出现链接时返回假。
+func (s compareFileState) matches(root, name string) bool {
+	info, err := compareStat(root, name)
+	return err == nil && s.ID != [2]uint64{} && compareState(info) == s
+}
+
+// readComparedFile 接收 root、name（string，根目录和相对文件）及 expected（compareFileState，必需的读取基线）。
+// 返回受限文件字节或漂移错误。数据库锁不能防止外部保存，分别检查路径、已打开的句柄和读取完成后的路径。
+func readComparedFile(root, name string, expected compareFileState) ([]byte, error) {
+	size := expected.Size
+	if size < 0 || size > sourceMaximum || !expected.matches(root, name) {
 		return nil, errCompareChanged
 	}
 	f, err := os.OpenInRoot(root, filepath.FromSlash(name))
@@ -103,15 +130,14 @@ func readComparedFile(root, name string, size, modified int64, expected [2]uint6
 	}
 	defer f.Close()
 	current, err := f.Stat()
-	if err != nil || !current.Mode().IsRegular() || !os.SameFile(before, current) {
+	if err != nil || compareState(current) != expected {
 		return nil, errCompareChanged
 	}
 	data, err := io.ReadAll(io.LimitReader(f, size+1))
 	if err != nil || int64(len(data)) != size {
 		return nil, errCompareChanged
 	}
-	after, err := compareStat(root, name)
-	if err != nil || !os.SameFile(before, after) || after.Size() != size || after.ModTime() != before.ModTime() {
+	if !expected.matches(root, name) {
 		return nil, errCompareChanged
 	}
 	return data, nil
@@ -172,7 +198,7 @@ func (o *compareObject) content(ctx context.Context, root, path string) ([]byte,
 	var raw []byte
 	var err error
 	if o.Object == "" {
-		raw, err = readComparedFile(root, path, o.Size, o.Modified, o.fileID)
+		raw, err = readComparedFile(root, path, o.local)
 	} else {
 		raw, err = sourceGit(ctx, root, "cat-file", "blob", o.Object)
 	}

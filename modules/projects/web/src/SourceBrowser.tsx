@@ -1,7 +1,7 @@
 /** 以提交为基线浏览项目。目录、行号、来源和选中的提交只保留在当前页面，不写入访问历史或同步设置。 */
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useCapabilityAvailable } from '@workbench/shell'
-import { openApi, type Commit, type HubProject } from './api'
+import type { Commit, HubProject } from './api'
 import { Raster, useLineEditors, type SourceImage } from './SourceMedia'
 import { getProjectsContext } from './setup'
 import { api, useShell } from './runtime'
@@ -23,20 +23,23 @@ const root: Location = { path: '', head: '', mode: 'browse', skip: 0 }
 export function SourceBrowser({ project, renderCommit }: { project: HubProject; renderCommit: (sha: string) => ReactNode }) {
   const { notify } = useShell()
   const available = useCapabilityAvailable(reader)
-  const { editor, chooser } = useLineEditors()
   const [location, setLocation] = useState<Location>(root)
   const [page, setPage] = useState<SourcePage>()
   const [error, setError] = useState('')
   const [commit, setCommit] = useState('')
   const [line, setLine] = useState(1)
-  const [opening, setOpening] = useState(false)
+  // 一次定位只占用发起它的页面。用户可以在等待期间切换文件，迟到的旧响应不能解除新页面的防重复操作。
+  const [openingPage, setOpeningPage] = useState<Location>()
+  const { editor, chooser, locating, locate } = useLineEditors(project, location, page?.workspace)
+  const opening = locating || openingPage === location
+  const current = useRef(location)
   const detail = useRef<HTMLDivElement>(null)
-  const { id, updated_at, local_dir } = project
+  const { id, updated_at } = project
   const canRead = useExecutionScope(id, available)
-  const canLocate = useExecutionScope(editor, !!editor)
 
   // 每次导航只接受当前请求的响应。不能在读取新目录期间继续使用旧文件的行号或外部打开入口。
   useLayoutEffect(() => {
+    current.current = location
     const request = new AbortController()
     const query = new URLSearchParams({ path: location.path, head: location.head, mode: location.mode, skip: String(location.skip), updated_at })
     query.set('workspace', location.workspace ?? '')
@@ -68,25 +71,20 @@ export function SourceBrowser({ project, renderCommit }: { project: HubProject; 
     setLocation({ ...next })
   }
 
-  /** 接收 deep（是否使用可选深读能力），返回打开完成通知。权限缺失、绑定失效和本机内容变化均保留当前预览。 */
-  async function open(deep: boolean) {
-    const allowed = deep ? canRead : canLocate
-    if (!page || opening || !allowed()) return
-    setOpening(true)
+  /** 无参数，返回深读完成通知。权限缺失、绑定失效和本机内容变化均保留当前预览。 */
+  async function openReader() {
+    if (!page || opening || !canRead() || document.hidden) return
+    setOpeningPage(location)
     try {
-      if (!deep) {
-        await openApi.open(id, editor, page.path, local_dir, line, page.head, undefined, page.workspace)
-        return
-      }
       const context = getProjectsContext()
       if (!context || !available) throw new Error('源码阅读暂不可用')
       const result = await context.capabilities.call<ReadingTarget, { opened: boolean }>(reader, {
         project_id: id, file: page.path, line, head: page.head,
       }, { timeoutMs: 20000 })
       if (!result.opened) throw new Error('未找到匹配的本机源码仓库，请先在源码阅读中导入该项目')
-    } catch (reason) {
-      if (allowed()) notify(deep ? '源码阅读未能打开此文件，可继续查看本页内容和文件历史' : reason instanceof Error ? reason.message : '打开失败，请核对本机文件与权限', true)
-    } finally { setOpening(false) }
+    } catch {
+      if (current.current === location && canRead()) notify('源码阅读未能打开此文件，可继续查看本页内容和文件历史', true)
+    } finally { setOpeningPage(active => active === location ? undefined : active) }
   }
 
   const history = location.mode === 'history'
@@ -94,7 +92,7 @@ export function SourceBrowser({ project, renderCommit }: { project: HubProject; 
   const parts = location.path ? location.path.split('/') : []
   const size = history ? 30 : 200
   const baseline = { head: page?.head ?? location.head, workspace: page?.workspace ?? location.workspace }
-  const fixed = { ...location, ...baseline }
+  const fixed = { ...location, ...baseline, object: page?.entry?.object }
   return <section className="min-w-0 space-y-3 text-[13px]" aria-label="提交源码">
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" className="ui-btn ui-btn-sm" onClick={() => go(root)}>刷新至最新提交</button>
@@ -115,7 +113,7 @@ export function SourceBrowser({ project, renderCommit }: { project: HubProject; 
           const regular = child.mode === '100644' || child.mode === '100755'
           return <button key={child.name} type="button" disabled={!folder && !regular}
             className="flex w-full items-center justify-between gap-3 p-2 text-left enabled:hover:bg-surface-sunken disabled:text-muted"
-            onClick={() => go({ ...root, ...baseline, path: [...parts, child.name].join('/') })}>
+            onClick={() => go({ ...root, ...baseline, path: [...parts, child.name].join('/'), object: child.object })}>
             <span className="whitespace-pre-wrap break-all font-mono">{child.name}{folder && '/'}</span>
             <span className="shrink-0 text-xs text-muted">{folder ? '目录' : regular ? child.size + ' B' : child.mode === '160000' ? '子模块' : '链接'}</span>
           </button>
@@ -140,9 +138,9 @@ export function SourceBrowser({ project, renderCommit }: { project: HubProject; 
         </button> : page.image ? <Raster image={page.image} label={page.path} /> : page.reason ? <p>{page.reason}</p> : !page.count ? <p>空文件</p> : <>
           <div className="flex flex-wrap items-center gap-2">
             <span>已选第 {line} 行，共 {page.count} 行</span>
-            {editor && <>{chooser}<button type="button" className="ui-btn ui-btn-sm" disabled={opening} onClick={() => void open(false)}>定位到本机文件</button></>}
+            {editor && <>{chooser}<button type="button" className="ui-btn ui-btn-sm" disabled={opening} onClick={() => void locate(page.path, line, { head: page.head })}>定位到本机文件</button></>}
             {!available && <span className="text-xs text-muted">源码阅读未启用，可在此查看文件历史和逐行来源</span>}
-            {available && !location.large && <button type="button" className="ui-btn ui-btn-sm" disabled={opening} onClick={() => void open(true)}>在源码阅读中打开</button>}
+            {available && !location.large && <button type="button" className="ui-btn ui-btn-sm" disabled={opening} onClick={() => void openReader()}>在源码阅读中打开</button>}
           </div>
           <div className="max-h-[60vh] overflow-auto rounded-lg border border-hairline bg-surface p-2 font-mono text-xs leading-6">
             {page.lines?.map((text, i) => {

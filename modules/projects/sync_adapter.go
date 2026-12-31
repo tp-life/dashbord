@@ -236,8 +236,15 @@ func toMilestonePayload(m Milestone) projectMilestonePayload {
 	}
 }
 
-// toTaskPayload 接收 Task，生成便携数据和生命周期，无错误。未回收过的对象保持旧协议摘要。
+// toTaskPayload 接收 t（Task），返回便携任务及生命周期，不读取数据库，无错误。
+// 结束时刻和确认时的来源版本要按同一精度比较。截到整秒会让本来更早的安排排在结束之后，
+// 导致仅在接收端或快照恢复后无法释放。保留原字段和空值语义，旧载荷缺失的精度不做推断。
 func toTaskPayload(t Task) projectTaskPayload {
+	var doneAt *time.Time
+	if t.DoneAt != nil {
+		utc := t.DoneAt.UTC()
+		doneAt = &utc
+	}
 	return projectTaskPayload{
 		Location: t.Location, Work: t.details(), Lifecycle: t.life,
 		ProjectID:   t.ProjectID,
@@ -253,7 +260,7 @@ func toTaskPayload(t Task) projectTaskPayload {
 		RemindMinutes:  t.RemindMinutes,
 		SortOrder:      t.SortOrder,
 		ClosedByCommit: t.ClosedByCommit,
-		DoneAt:         syncer.TruncTimePtr(t.DoneAt),
+		DoneAt:         doneAt,
 		CreatedAt:      t.CreatedAt.UTC().Truncate(time.Second),
 	}
 }

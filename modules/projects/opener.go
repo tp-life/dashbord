@@ -279,7 +279,7 @@ func openerTarget(dir, path, opener string) (string, string, error) {
 }
 
 // handleOpen 接收 w（HTTP 响应）和 r（用户主动打开请求），无返回值。路径变化返回冲突，程序或目标失效时不启动。
-// 仅查询一次项目快照，无写入和长事务。旧调用方没有路径基线时仍按当前绑定核实文件，绝不使用客户端提供的绝对路径启动。
+// 定位时在启动前重查绑定，无写入和长事务。旧调用方没有路径基线时仍按当前绑定核实文件，绝不使用客户端提供的绝对路径启动。
 func (m *Module) handleOpen(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Opener          string  `json:"opener"`
@@ -293,6 +293,10 @@ func (m *Module) handleOpen(w http.ResponseWriter, r *http.Request) {
 		Workspace       string  `json:"workspace"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	locating := in.Line != 0 || in.Head != "" || in.Digest != "" || in.Workspace != ""
+	if locating && !m.requireSource(w, true) {
 		return
 	}
 	p, dir, ok := m.project(w, r)
@@ -314,10 +318,18 @@ func (m *Module) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	// 源码入口必须核对提交和相对路径，普通目录打开继续走原协议。
 	var argv []string
-	locating := in.Line != 0 || in.Head != "" || in.Digest != "" || in.Workspace != ""
+	var selected compareFileState
 	if locating {
 		if in.Workspace == "" || in.ExpectedDir == nil || in.Path == "" || target != filepath.Join(workDir, filepath.FromSlash(in.Path)) {
 			writeErr(w, 400, errSourceChanged)
+			return
+		}
+		// 比对正文、查找编辑器和查询仓库绑定都可能耗时。把首次读取的版本一直保留到启动前，
+		// 防止行号正确但文件已在后续检查期间被另一个应用保存。
+		info, statErr := compareStat(workDir, in.Path)
+		selected = compareState(info)
+		if statErr != nil || selected.ID == [2]uint64{} || selected.Size > sourceMaximum {
+			writeErr(w, 409, errSourceChanged)
 			return
 		}
 		if in.Digest != "" {
@@ -325,9 +337,9 @@ func (m *Module) handleOpen(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 400, errCompareChanged)
 				return
 			}
-			argv, err = m.compareEditor(in.Opener, workDir, target, in.Path, in.Digest, in.Line)
+			argv, err = m.compareEditor(in.Opener, workDir, target, in.Path, in.Digest, in.Line, selected)
 		} else {
-			argv, err = m.sourceEditor(r.Context(), in.Opener, workDir, target, in.Path, in.Head, in.Line)
+			argv, err = m.sourceEditor(r.Context(), in.Opener, workDir, target, in.Path, in.Head, in.Line, selected)
 		}
 	} else {
 		argv, err = m.openCommand(in.Opener, workDir, target)
@@ -375,8 +387,11 @@ func (m *Module) handleOpen(w http.ResponseWriter, r *http.Request) {
 	if locating {
 		ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 		defer cancel()
-		if !m.sourceCurrent(ctx, p.ID, in.Workspace, in.Head) {
+		if !m.sourceCurrent(ctx, p.ID, in.Workspace, in.Head) || !selected.matches(workDir, in.Path) || ctx.Err() != nil {
 			writeErr(w, 409, errSourceChanged)
+			return
+		}
+		if !m.requireSource(w, true) || ctx.Err() != nil {
 			return
 		}
 	}
@@ -393,9 +408,10 @@ func (m *Module) mountOpeners(r chi.Router) {
 	r.Post("/projects-hub/{id}/open", m.handleOpen)
 }
 
-// sourceEditor 接收 ctx（请求）、id（编辑器）、dir、target（核实的目录与文件）、path（相对路径）、head（预览提交）及 line（行号）。
+// sourceEditor 接收 ctx（context.Context，请求）、id、dir、target、path、head（string，编辑器、目录、目标、相对路径及提交）、
+// line（int，行号）和 selected（compareFileState，定位时的本机版本）。
 // 返回白名单启动参数或版本错误。仅为行号语法已知的程序定位，文件已改动时阻止跳到错行。
-func (m *Module) sourceEditor(ctx context.Context, id, dir, target, path, head string, line int) ([]string, error) {
+func (m *Module) sourceEditor(ctx context.Context, id, dir, target, path, head string, line int, selected compareFileState) ([]string, error) {
 	if line < 1 || line > sourceMaximum || strings.Contains(path, ":") || strings.TrimSpace(path) != path || validSHA(head) != nil {
 		return nil, errSourceChanged
 	}
@@ -405,32 +421,29 @@ func (m *Module) sourceEditor(ctx context.Context, id, dir, target, path, head s
 	if err != nil || strings.TrimSpace(string(current)) != head {
 		return nil, errSourceChanged
 	}
-	info, err := os.Stat(target)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > sourceMaximum {
+	// 复用受限根目录读取，避免把一个可变的磁盘路径再次交给 Git 打开。只与本次加载的完整提交正文比较。
+	raw, err := readComparedFile(dir, path, selected)
+	if err != nil || len(raw) == 0 {
 		return nil, errSourceChanged
 	}
-	v := sourcePageView{Head: head, Path: path, large: true}
-	if err = v.load(ctx, dir, "browse"); err != nil || v.Entry == nil || line > v.Count {
-		return nil, errSourceChanged
+	v := sourcePageView{Head: head, Path: path, large: true, expectedText: raw}
+	if err = v.load(ctx, dir, "browse"); err != nil {
+		return nil, err
 	}
-	blob, err := sourceGit(ctx, dir, "hash-object", "--no-filters", "--", path)
-	if err != nil || strings.TrimSpace(string(blob)) != v.Entry.Object {
-		return nil, errors.New("工作树文件与提交内容不同，请从本机目录打开")
+	if v.Entry == nil || line > v.Count {
+		return nil, errSourceChanged
 	}
 	return m.lineCommand(id, dir, target, line)
 }
 
-// compareEditor 输入 id（白名单编辑器）、dir、target（规范目录与文件）、path（相对路径）、digest（所选一侧的完整摘要）及 line（行号）。
+// compareEditor 输入 id、dir、target、path、digest（string，编辑器、目录、目标、相对路径及所选侧摘要）、
+// line（int，行号）和 selected（compareFileState，定位时的本机版本）。
 // 返回本机启动参数或内容变化错误。两个方向都仅允许定位与当前磁盘内容完全一致的一侧，不将历史行号套在别的版本上。
-func (m *Module) compareEditor(id, dir, target, path, digest string, line int) ([]string, error) {
+func (m *Module) compareEditor(id, dir, target, path, digest string, line int, selected compareFileState) ([]string, error) {
 	if line < 1 || line > sourceMaximum || strings.Contains(path, ":") || strings.TrimSpace(path) != path || len(digest) != 64 {
 		return nil, errCompareChanged
 	}
-	info, err := compareStat(dir, path)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := readCompareWorktree(dir, path, info.Size(), info.ModTime().UnixNano())
+	raw, err := readComparedFile(dir, path, selected)
 	if err != nil || len(raw) == 0 || compareDigest(raw) != digest || line > 1+bytes.Count(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n")) {
 		return nil, errors.New("所选版本与本机文件不一致，请选择工作树一侧或重新比较")
 	}

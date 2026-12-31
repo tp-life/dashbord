@@ -130,10 +130,13 @@ func TestRepoBatchRemote(t *testing.T) {
 	}
 }
 
-// TestRepoBatchTicketScope 接收 t（测试上下文），无返回值。只读查询、其他项目和错误入口不得消耗执行权，运行中重入只能取得原进度。
+// TestRepoBatchTicketScope 接收 t（测试上下文），无返回值。错误入口不得消耗执行权，
+// 停用、恢复和命令撤权不得复活待确认操作，也不能丢失已认领操作的最终回执。
 func TestRepoBatchTicketScope(t *testing.T) {
-	var ledger repoBatchLedger
-	ticket, err := ledger.issue("one", repoBatchChoice{Action: repository.BatchBuild}, "digest")
+	m := &Module{}
+	ledger := &m.repoBatches
+	choice := repoBatchChoice{Action: repository.BatchBuild, access: m.batchAccess()}
+	ticket, err := ledger.issue("one", choice, "digest")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +156,40 @@ func TestRepoBatchTicketScope(t *testing.T) {
 	if row, first, err := ledger.read("one", ticket, &script); first || err != nil || row.result.Outcome != "running" {
 		t.Fatal("重复消费票据")
 	}
+	unused, err := ledger.issue("one", choice, "digest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.setExecutionEnabled(false)
+	if m.batchAccess() != "" {
+		t.Fatal("停用时仍可申请预览")
+	}
+	// 停用时允许已经结束的真实进程登记结果。恢复后未用票据和迟到的旧预览都不可再执行。
 	ledger.record(ticket, repoBatchResult{ID: "one", Outcome: "success"})
+	m.setExecutionEnabled(true)
+	if m.batchAuthorized(choice.access) {
+		t.Fatal("恢复后旧授权仍然有效")
+	}
+	if _, _, err := ledger.read("one", unused, &script); err == nil {
+		t.Fatal("重新启用后复用了旧确认")
+	}
+	if _, err := ledger.issue("one", choice, "digest"); err == nil {
+		t.Fatal("迟到的旧预览仍然签发了票据")
+	}
+	choice.access = m.batchAccess()
+	unused, err = ledger.issue("one", choice, "digest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟仅撤回命令能力。接收能力名字符串，返回布尔许可，不改变项目开关。
+	m.hostAllows = func(capability string) bool { return capability != "projects.scripts" }
+	if m.batchAccess() != "" {
+		t.Fatal("命令权限拒绝后仍可执行")
+	}
+	m.hostAllows = nil
+	if _, _, err := ledger.read("one", unused, &script); err == nil || m.batchAuthorized(choice.access) {
+		t.Fatal("命令权限恢复后旧票据仍可执行")
+	}
 	ledger.record(ticket, repoBatchResult{ID: "one", Outcome: "failed"})
 	if row, first, err := ledger.read("one", ticket, &script); first || err != nil || row.result.Outcome != "success" {
 		t.Fatal("回执终态被改变")

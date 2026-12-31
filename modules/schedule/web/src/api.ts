@@ -1,3 +1,4 @@
+/** 日程模块的页面请求与本地消息类型。时间块的展示版本使用原始字符串，避免转换为毫秒后丢失精度。 */
 import { api, pageNotificationsEnabled, openLink } from './runtime'
 import { listProjectTasksViaBroker, openMarketDetail, type Task } from './bridges'
 import { addDays, addMinutes, startOfDay } from './dates'
@@ -874,15 +875,21 @@ export const v2Api = {
     api<TimeBlock>('/api/schedule/time-blocks', { method: 'POST', body: JSON.stringify(body) }),
   updateTimeBlock: (id: string, body: Partial<TimeBlock>) =>
     api<TimeBlock>(`/api/schedule/time-blocks/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
-  deleteTimeBlock: (id: string) =>
-    api<{ deleted: boolean }>(`/api/schedule/time-blocks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  splitTimeBlock: (id: string, gapMinutes = 10) =>
+  /** 接收 id（字符串标识）与 expected（可选行版本字符串），返回移除结果。关联块版本缺失或失效时拒绝操作。 */
+  deleteTimeBlock: (id: string, expected?: string) =>
+    api<{ deleted: boolean }>(`/api/schedule/time-blocks/${encodeURIComponent(id)}${expected ? '?expected_updated_at=' + encodeURIComponent(expected) : ''}`, { method: 'DELETE' }),
+  /** 接收 id（字符串标识）、gapMinutes（数值间隔分钟）及 expected（可选版本字符串），返回两段时间块，冲突时拒绝。 */
+  splitTimeBlock: (id: string, gapMinutes = 10, expected?: string) =>
     api<{ first: TimeBlock; second: TimeBlock }>(`/api/schedule/time-blocks/${encodeURIComponent(id)}/split`, {
       method: 'POST',
-      body: JSON.stringify({ gap_minutes: gapMinutes }),
+      body: JSON.stringify({ gap_minutes: gapMinutes, expected_updated_at: expected }),
     }),
-  duplicateTimeBlock: (id: string) =>
-    api<TimeBlock>(`/api/schedule/time-blocks/${encodeURIComponent(id)}/duplicate`, { method: 'POST', body: JSON.stringify({}) }),
+  /** 接收 id（字符串标识）及 expected（可选版本字符串），返回新增块，版本过期或目标不可用时拒绝。 */
+  duplicateTimeBlock: (id: string, expected?: string) =>
+    api<TimeBlock>(`/api/schedule/time-blocks/${encodeURIComponent(id)}/duplicate`, {
+      method: 'POST',
+      body: JSON.stringify({ expected_updated_at: expected }),
+    }),
   mergeTimeBlocks: (blockIds: string[]) =>
     api<TimeBlock>('/api/schedule/time-blocks/merge', { method: 'POST', body: JSON.stringify({ block_ids: blockIds }) }),
 

@@ -2,9 +2,15 @@
 package deploy
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"dashbord/modules/deploy/deployer"
 	"dashbord/modules/deploy/domain/delivery"
@@ -67,7 +73,9 @@ func TestRecoveryTicketScope(t *testing.T) {
 	preview := func() recoveryRequest {
 		t.Helper()
 		v, err := s.recoveryPreview(ctx, "i", nil)
-		if err != nil || v.Ticket == "" || v.Deadline == nil || !v.Deadline.After(v.SampledAt) {
+		if err != nil || v.Deployment != p.dep.ID || v.Project != p.dep.ProjectID || v.HostID != p.host.ID ||
+			v.Route == "" || v.Route != p.host.InspectionKey() || !v.Updated.Equal(p.dep.UpdatedAt) ||
+			v.Ticket == "" || v.Deadline == nil || !v.Deadline.After(v.SampledAt) {
 			t.Fatal("预览失败", err)
 		}
 		return recoveryRequest{Project: "p", Updated: now, Minutes: 30, Desired: true, Ticket: v.Ticket}
@@ -93,6 +101,8 @@ func TestRecoveryTicketScope(t *testing.T) {
 	}
 	request = preview()
 	p.host.JumpChain = []*deploymodel.Host{{ID: "jump", HostKeyFP: "jump-known"}}
+	p.host.JumpHostID = "jump"
+	p.dep.ProbeRoute = p.host.InspectionRoute()
 	if _, err := s.recoveryPreview(ctx, "i", &request); err == nil {
 		t.Fatal("跳板变化仍可确认")
 	}
@@ -113,8 +123,25 @@ func TestRecoveryTicketScope(t *testing.T) {
 	request = preview()
 	// 机器巡检会更新主机时间，此变化不能使相同目标失效。
 	p.host.UpdatedAt = now.Add(time.Minute)
-	if v, err := s.recoveryPreview(ctx, "i", &request); err != nil || !v.Active {
+	active, err := s.recoveryPreview(ctx, "i", &request)
+	if err != nil || !active.Active || active.PermitID == "" {
 		t.Fatal("未取得许可", err)
+	}
+	// 接收 permitID（string，窗口看到的授权标识），返回 HTTP 状态。只调用本机路由，编码失败终止用例。
+	router := chi.NewRouter()
+	s.Mount(router)
+	pause := func(permitID string) int {
+		t.Helper()
+		body, err := json.Marshal(recoveryRequest{Action: "maintenance", PermitID: permitID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/deployments/i/recovery", bytes.NewReader(body)))
+		return w.Code
+	}
+	if pause("") != 409 || pause(request.Ticket) != 409 || pause(active.PermitID) != 200 {
+		t.Fatal("维护未绑定本轮许可")
 	}
 	if _, err := s.recoveryPreview(ctx, "i", &request); err == nil {
 		t.Fatal("同一确认重复生效")
@@ -135,6 +162,9 @@ func TestRecoveryTicketScope(t *testing.T) {
 	request = preview()
 	if _, err := s.recoveryPreview(ctx, "i", &request); err != nil {
 		t.Fatal(err)
+	}
+	if pause(active.PermitID) != 409 {
+		t.Fatal("上一轮维护请求暂停了新签发的许可")
 	}
 	p.host.JumpChain[0].Password = "new"
 	if view, _ := s.recoveryPreview(ctx, "i", nil); view.Active || view.Permit.State != "manual" {

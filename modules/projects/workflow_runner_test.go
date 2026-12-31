@@ -62,6 +62,49 @@ func TestWorkflowResume(t *testing.T) {
 	if _, err := m.workflows.authorize(plan, token); err == nil {
 		t.Fatal("重复批准")
 	}
+	// 保留一份已确认但未登记的计划、一张未使用的票据和一个单项快照。停用再恢复期间没有改变任何业务输入。
+	pending, err := m.workflows.authorize(plan, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, permit, _, err := m.resolveProfile(t.Context(), p, v.ProfileID, v.ID(), profileRuntime{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := m.profilePermits.authorize("", permit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Stop()
+	if _, err := m.prepareWorkflow(t.Context(), p.ID, req); err == nil {
+		t.Fatal("停用期间仍可预检")
+	}
+	// 用例不启动后台轮询，串行模拟恢复时的授权切换，避免引入与本次验证无关的网络访问。
+	m.setExecutionEnabled(true)
+	if _, err := m.workflows.authorize(plan, ""); err == nil {
+		t.Fatal("停用前的预检不能补签")
+	}
+	if _, err := m.startWorkflow(plan); err == nil {
+		t.Fatal("停用前确认的计划不能补登")
+	}
+	plan = prepare()
+	if _, err := m.workflows.authorize(plan, pending); err == nil {
+		t.Fatal("恢复后沿用了旧工作流批准")
+	}
+	_, current, _, err := m.resolveProfile(t.Context(), p, v.ProfileID, v.ID(), profileRuntime{}, false)
+	if err != nil || m.profilePermits.allowsStart(&permit) || !m.profilePermits.allowsStart(&current) {
+		t.Fatal("启用周期判断异常", err)
+	}
+	if _, err := m.profilePermits.authorize(old, current); err == nil {
+		t.Fatal("恢复后沿用了旧配置批准")
+	}
+	token, err = m.workflows.authorize(plan, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.workflows.authorize(plan, token); err != nil {
+		t.Fatal(err)
+	}
 	record := runFixtureWorkflow(t, m, plan)
 	if record.State != "success" || record.Steps["复制"].Attempts != 1 {
 		t.Fatal(record)
@@ -104,6 +147,40 @@ func TestWorkflowResume(t *testing.T) {
 	req.Previous = record.ID
 	if _, err := m.prepareWorkflow(t.Context(), p.ID, req); err == nil {
 		t.Fatal("不能将丢失的进程回执当作已退出")
+	}
+}
+
+// TestWorkflowHistoryProcessReceipt 接收 t（*testing.T，测试上下文），无返回值。
+// 纯内存模拟重启后的历史投影，核对误判、脱敏遗漏及原始检查点被修改的情况，任一不符即失败。
+func TestWorkflowHistoryProcessReceipt(t *testing.T) {
+	m := &Module{}
+	for _, tc := range []struct {
+		name, state, want string
+		pid, ready        int
+		active, blocked   bool
+	}{
+		{name: "首次启动未回写", state: "running", want: "unknown", blocked: true},
+		{name: "重试无回执", state: "unknown", want: "unknown", blocked: true},
+		{name: "已保存进程号", state: "running", want: "unknown", pid: 123},
+		{name: "只读复核", state: "checking", want: "skipped"},
+		{name: "服务等待实例", state: "running", want: "unknown", ready: 5},
+		{name: "服务应答丢失", state: "unknown", want: "unknown", ready: 5},
+		{name: "仍由当前宿主调度", state: "running", want: "running", active: true},
+	} {
+		flow := &script.Workflow{Steps: []script.Step{{Key: "step", ReadySeconds: tc.ready}}}
+		row := workflowStepRecord{Key: "step", State: tc.state, Run: "old", PID: tc.pid, Input: "input", Output: "output"}
+		record := workflowRecord{State: "interrupted", Active: tc.active, Steps: map[string]workflowStepRecord{"step": row}}
+		if tc.active {
+			record.State = "running"
+		}
+		result := m.workflowView(record, flow)
+		got := result.Steps["step"]
+		if result.ResumeBlocked != tc.blocked || got.State != tc.want || (tc.blocked && got.Message == "") {
+			t.Fatalf("%s 的续办提示不符，状态 %s，禁止续办 %t", tc.name, got.State, result.ResumeBlocked)
+		}
+		if got.PID != 0 || got.Input != "" || got.Output != "" || got.Run != "" || record.Steps["step"] != row {
+			t.Fatalf("%s 的历史脱敏或原始检查点不符", tc.name)
+		}
 	}
 }
 

@@ -188,7 +188,13 @@ export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => P
     function reconnect() {
       initializing.current = connect()
     }
+    // 浏览器从历史快照恢复时可能没有重新聚焦。只重读身份，不触发草稿提交或补跑执行类操作。
+    // 接收浏览器页面事件，无返回值。普通首次显示已有初始化请求，避免重复读取密钥。
+    function resume(event: PageTransitionEvent) {
+      if (event.persisted) reconnect()
+    }
     reconnect()
+    window.addEventListener('pageshow', resume)
     window.addEventListener('online', reconnect)
     window.addEventListener('focus', reconnect)
     window.addEventListener('storage', changed)
@@ -200,6 +206,7 @@ export function useTaskDrafts(projects: ProjectSummary[] | null, reload: () => P
       scan.current++
       locked.current = true
       access.current = null
+      window.removeEventListener('pageshow', resume)
       window.removeEventListener('online', reconnect)
       window.removeEventListener('focus', reconnect)
       window.removeEventListener('storage', changed)

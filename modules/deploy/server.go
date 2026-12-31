@@ -422,11 +422,22 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		signals = nil
 	}
 	// 档案中的状态会跨进程保留。只按同一概览时刻的巡检证据统计，重启或证据过期后不能继续宣称运行中。
+	// 概览独占路径摘要，不写入实例对象。多台实例共用同一份主机路径，避免逐实例重新读取跳板。
+	type overviewDeployment struct {
+		*deploymodel.Deployment
+		RouteKey string `json:"route_key,omitempty"`
+	}
+	rows := make([]overviewDeployment, len(deps))
+	routes := make(map[string]string, len(hosts))
 	byHost := make(map[string]*deploymodel.Host, len(hosts))
 	onlineHosts, rebootedHosts := 0, 0
 	for i := range hosts {
 		h := &hosts[i]
 		byHost[h.ID] = h
+		// 本机目标没有远端连接，不能因为本机用户名或网络接口变化引入额外的目标约束。
+		if !model.IsLocalHostID(h.ID) {
+			routes[h.ID] = h.InspectionKey()
+		}
 		if !h.JumpUnavailable && h.Status == "online" && h.LastCheckedAt != nil && delivery.RecentInspection(now, *h.LastCheckedAt) {
 			onlineHosts++
 		}
@@ -435,7 +446,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	runningDeps, stoppedDeps, failedDeps := 0, 0, 0
-	for _, d := range deps {
+	for i := range deps {
+		d := &deps[i]
+		rows[i].Deployment = d
 		h := byHost[d.HostID]
 		if !d.MatchesInspectionHost(h) {
 			// 主机与实例分开读取，改绑时可能落在两个版本。保留本机回执计数，撤下无法确认归属的实时证据。
@@ -444,6 +457,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
+		rows[i].RouteKey = routes[d.HostID]
 		var offlineAt *time.Time
 		if h != nil && h.Status == "offline" {
 			offlineAt = h.LastCheckedAt
@@ -462,7 +476,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"signals": signals, "sampled_at": now,
 		"recovery":       s.recovery.snapshot(deps, signals, now),
 		"hosts":          hosts,
-		"deployments":    deps,
+		"deployments":    rows,
 		"projects_count": projectCount,
 		"hosts_count":    len(hosts),
 		"online_hosts":   onlineHosts,
@@ -1156,7 +1170,9 @@ func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rels)
 }
 
+// handleListRemoteReleases 接收 w（响应写入器）和 r（请求），无返回值。清单仅限本次授权的实例版本，权限或读取异常不返回空清单。
 func (s *Server) handleListRemoteReleases(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	id := chi.URLParam(r, "id")
 	dep, err := s.Store.GetDeployment(id)
 	if err != nil {
@@ -1166,12 +1182,25 @@ func (s *Server) handleListRemoteReleases(w http.ResponseWriter, r *http.Request
 	if !s.checkLocalHostAllowed(w, dep.HostID) {
 		return
 	}
-	versions, err := s.Deployer.ListRemoteReleases(r.Context(), id)
+	// 用户打开弹窗后可能发生改绑。先按页面版本拒绝，避免仅为读取历史而连接新目标。
+	// 旧客户端没有携带页面版本，仍然绑定本次授权查询并在远端读取后再次核实。
+	if query := r.URL.Query(); query.Has("expected_version") {
+		expected, parseErr := time.Parse(time.RFC3339Nano, query.Get("expected_version"))
+		if parseErr != nil || !dep.UpdatedAt.Equal(expected) {
+			writeErr(w, http.StatusConflict, delivery.ErrTargetChanged)
+			return
+		}
+	}
+	versions, err := s.Deployer.ListRemoteReleasesChecked(r.Context(), id, dep.UpdatedAt)
+	if errors.Is(err, delivery.ErrTargetChanged) {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"versions": versions})
+	writeJSON(w, http.StatusOK, map[string]any{"deployment_id": id, "updated_at": dep.UpdatedAt, "versions": versions})
 }
 
 func (s *Server) handleCaddyPreview(w http.ResponseWriter, r *http.Request) {

@@ -21,6 +21,8 @@ import (
 
 // configurationView 只包含历史索引、版本和脱敏差异，不能将保存原值的内部快照嵌入此结构。
 type configurationView struct {
+	Deployment   string                         `json:"deployment_id"`
+	SampledAt    time.Time                      `json:"sampled_at"`
 	Draft        time.Time                      `json:"draft"`
 	Latest       *records.ConfigurationVersion  `json:"latest,omitempty"`
 	Versions     []records.ConfigurationVersion `json:"versions"`
@@ -97,7 +99,7 @@ func (s *Server) handleConfigurationHistory(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	draft := records.CaptureConfiguration("", d, p)
-	view := configurationView{Draft: d.UpdatedAt, Versions: versions, More: len(versions) > pageSize, Overrides: draft.OverrideChanges()}
+	view := configurationView{Deployment: d.ID, Draft: d.UpdatedAt, Versions: versions, More: len(versions) > pageSize, Overrides: draft.OverrideChanges()}
 	if view.More {
 		view.Versions = versions[:pageSize]
 	}
@@ -166,6 +168,8 @@ func (s *Server) handleConfigurationHistory(w http.ResponseWriter, r *http.Reque
 			view.Note = "暂时无法确认复制范围，请核对目标并刷新历史"
 		}
 	}
+	// 返回出具对照时的设备时钟，浏览器只按剩余时长计时，避免两端时钟不一致让旧确认继续可点。
+	view.SampledAt = time.Now()
 	writeJSON(w, 200, view)
 }
 
@@ -232,7 +236,10 @@ func (s *Server) handleCopyConfiguration(w http.ResponseWriter, r *http.Request)
 	}
 	// 客户端只需要新的配置版本与同步登记状态，不能把含密钥的完整实例对象带回历史面板。
 	writeJSON(w, 200, struct {
-		Updated time.Time `json:"updated_at"`
-		Pending bool      `json:"sync_pending"`
-	}{saved.UpdatedAt, saved.SyncPending})
+		Deployment string    `json:"deployment_id"`
+		Revision   string    `json:"revision"`
+		Draft      time.Time `json:"draft"`
+		Updated    time.Time `json:"updated_at"`
+		Pending    bool      `json:"sync_pending"`
+	}{d.ID, in.Revision, d.UpdatedAt, saved.UpdatedAt, saved.SyncPending})
 }

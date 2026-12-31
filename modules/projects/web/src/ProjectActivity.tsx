@@ -1,9 +1,10 @@
 /** 项目资料页按需查询多个来源。结果只保留在当前展开的视图中，不写浏览器缓存、偏好或同步记录。 */
 import { useEffect, useLayoutEffect, useState } from 'react'
-import { api, CAP, Card, openLink, useCapability, useFeatures, useLiveEvent } from './runtime'
+import { CAP, Card, openLink, useCapability, useFeatures, useLiveEvent } from './runtime'
 import { useResourceVisibility } from './useResourceVisibility'
 import { developmentEventKey } from './taskDevelopmentRefs'
-import { checkedActivityPage, labels, orderedActivity, timelinePage, type Selection, type Page, type Pages, type Positions, type Source } from './activityTimeline'
+import { readActivityPage } from './activityRequest'
+import { labels, orderedActivity, timelinePage, type Selection, type Page, type Pages, type Positions, type Source } from './activityTimeline'
 
 type DateRange = { from?: string; to?: string }
 type Request = DateRange & { project: string; scope: string; source: Source; query: string; cursor: string; merged?: boolean }
@@ -43,11 +44,8 @@ function SourceRequest({ request, receive }: { request: Request; receive: (value
       controller.abort()
       receive(null)
     }, 4000)
-    // 脚本查询必须经过与控制台一致的宿主权限，不能在失败后退回公共查询入口。
-    const path = source === 'script' ? '/activity/scripts' : '/activity/query'
-    void api<Page>('/api/projects-hub/' + encodeURIComponent(project) + path, {
-      method: 'POST', cache: 'no-store', signal: controller.signal, body: JSON.stringify({ source, scope, query, cursor, from, to, merged }),
-    }).then(result => { if (live) receive(checkedActivityPage(result, source, project, scope, cursor, { from, to })) }).catch(() => { if (live) receive(null) })
+    void readActivityPage({ project, source, scope, query, cursor, from, to, merged }, controller.signal)
+      .then(result => { if (live) receive(result) }).catch(() => { if (live) receive(null) })
       .finally(() => window.clearTimeout(timeout))
     return () => { live = false; window.clearTimeout(timeout); controller.abort() }
   }, [project, source, scope, query, cursor, from, to, merged, receive])

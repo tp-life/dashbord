@@ -3,7 +3,8 @@ import { canApprove, runPullQueue, type PullProgress, type PullReview } from './
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useExecutionScope } from './useExecutionScope'
 import { useResourceSuspension, useResourceWindow } from './useResourceVisibility'
-import { CAP, useCapability, useShell } from './runtime'
+import { CAP, useCapability, useLiveEvent, useShell } from './runtime'
+import { projectAccessDenied } from './projectPages'
 import { projectsApi, type BatchItemResult, type ProjectSummary } from './api'
 import { batchCounts, batchLabels, batchOutcome, batchTarget, pullReport, sameTargets, previewStillCurrent, type BatchAction, type BatchReport } from './batchTargets'
 
@@ -18,6 +19,9 @@ export function useProjectBatch() {
   const [review, setReview] = useState<PullReview>()
   const [progress, setProgress] = useState<PullProgress>()
   const reading = useRef<AbortController | null>(null)
+  const [previewing, setPreviewing] = useState(false)
+  // 快进预检与确认期间监视全部原目标，派发期间只监视尚未开始的目标。只在当前页面内存中生效。
+  const remaining = useRef(new Map<string, ReturnType<typeof batchTarget> & { directory?: string }>())
   const queue = useRef<AbortController | null>(null)
   const page = useResourceWindow()
   const authorized = useExecutionScope('batch-pull', canPull)
@@ -26,12 +30,30 @@ export function useProjectBatch() {
 
   /** 无参数和返回值。取消快进预览读取和旧批准，写入仅停止派发。普通归档的确认范围独立处理。 */
   function invalidate() {
+    remaining.current.clear()
     reading.current?.abort()
     review?.close()
     stopQueue()
   }
   useResourceSuspension(invalidate)
+  // 开关事件先于权限快照到达。立即撤回快进批准，避免停用和恢复被合并为一次渲染后继续派发。
+  useLiveEvent(event => {
+    if (event.type === 'features.changed' || event.type === 'reset') invalidate()
+  })
   useLayoutEffect(() => { invalidate() }, [canPull, page.visibility])
+
+  /** 接收 visible（ProjectSummary[]，本次已渲染的可拉取范围），无返回值或异常。
+   * 每次筛选变化均消除失效的批准，避免只在派发时核对导致短暂离开范围的目标重新入队。 */
+  function observePull(visible: ProjectSummary[]) {
+    if (!remaining.current.size) return
+    const scope = new Map(visible.map(project => [project.id, project]))
+    for (const [id, target] of remaining.current) {
+      const project = scope.get(id)
+      if (project && project.local_dir === target.directory && previewStillCurrent('pull_behind', [target], [project])) continue
+      if (!queue.current) { invalidate(); return }
+      remaining.current.delete(id)
+    }
+  }
 
   /** 无参数、无返回值。只通知调度器停止出队，不取消任何在途的 HTTP 写入。 */
   function stopQueue() {
@@ -47,6 +69,7 @@ export function useProjectBatch() {
 
   /** 无参数，清除防重复提交标记，无返回值，不抛异常。 */
   function finish() {
+    remaining.current.clear()
     pending.current = false
     setBusy(false)
   }
@@ -75,6 +98,10 @@ export function useProjectBatch() {
     }
     const preview = action === 'pull_behind' ? new AbortController() : null
     reading.current = preview
+    if (preview) {
+      remaining.current = new Map(targets.map(target => [target.id, { ...target, directory: directories.get(target.id) }]))
+      setPreviewing(true)
+    }
     try {
       const { results } = await projectsApi.batch(action, targets, true, preview?.signal)
       if (preview?.signal.aborted) { finish(); return }
@@ -99,18 +126,27 @@ export function useProjectBatch() {
           setReview(undefined)
           const ctl = new AbortController()
           queue.current = ctl
+          let denied = false
           try {
             ensureCurrent()
             const chosen = items.filter(item => ids.has(item.target.id) && canApprove(item))
             if (!chosen.length || chosen.length !== ids.size) throw new Error('请选择已通过检查的仓库')
+            for (const id of remaining.current.keys()) if (!ids.has(id)) remaining.current.delete(id)
             setReport(undefined)
             // 队列不传递取消信号到写请求。每次只提交一个目标，仓库锁内仍需再次核实工作树和上游。
             const receipts = await runPullQueue(chosen, ctl.signal, async item => {
-              const reply = await projectsApi.batch('pull_behind', [{ ...item.target, pull_proof: item.preview.pull!.proof }], false)
+              // 宿主拒绝与单仓状态漂移分别处理。只停止后续排队，当前失败仍由调度器归入原项目。
+              const reply = await projectsApi.batch('pull_behind', [{ ...item.target, pull_proof: item.preview.pull!.proof }], false).catch(error => {
+                if (projectAccessDenied(error)) {
+                  denied = true
+                  ctl.abort()
+                }
+                throw error
+              })
               if (!sameTargets([item.target], reply.results)) throw new Error('项目回执不匹配')
               return reply.results[0]
             }, setProgress, item => {
-              if (!authorized() || !page.isCurrent()) return false
+              if (!remaining.current.delete(item.target.id) || !authorized() || !page.isCurrent()) return false
               const now = current().find(p => p.id === item.target.id)
               return !!now && directories.get(now.id) === now.local_dir && previewStillCurrent('pull_behind', [item.target], [now])
             })
@@ -122,7 +158,9 @@ export function useProjectBatch() {
             setReport(pullReport(previous, entries))
             const { counts, summary } = batchCounts(entries)
             notify('快进拉取 · ' + summary, counts.success !== entries.length)
-            try { await done(receipts) } catch { notify('回执已保留，请手动刷新项目列表', true) }
+            if (!denied && authorized() && page.isCurrent()) {
+              try { await done(receipts) } catch { notify('回执已保留，请手动刷新项目列表', true) }
+            }
           } catch (error) {
             notify(error instanceof Error ? error.message : '无法提交批量操作', true)
           } finally {
@@ -202,8 +240,11 @@ export function useProjectBatch() {
       finish()
       if (!preview?.signal.aborted) notify(error instanceof Error ? error.message : '无法预览操作范围', true)
     } finally {
-      if (reading.current === preview) reading.current = null
+      if (reading.current === preview) {
+        reading.current = null
+        if (preview) setPreviewing(false)
+      }
     }
   }
-  return { run, busy, report, dismiss, review, progress, stopQueue, canPull }
+  return { run, busy, report, dismiss, review, progress, stopQueue, canPull, previewing, cancelPreview: invalidate, observePull }
 }

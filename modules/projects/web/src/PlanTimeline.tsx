@@ -3,6 +3,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type DragEvent
 import { api, Dialog, Field, Notice, useLiveEvent, useShell } from './runtime'
 import { useResourceSuspension } from './useResourceVisibility'
 import { useTaskSnapshot } from './useTaskSnapshot'
+import { TaskSegments } from './TaskWindow'
 import { verifyTimelineReceipt, type Span, type Proposal } from './timelineReceipt'
 
 type Row = {
@@ -67,20 +68,51 @@ function Chart({ project, reload }: { project: string; reload: () => Promise<voi
   const [group, setGroup] = useState(false)
   const [first, setFirst] = useState(() => add(today(), -3))
   const [edit, setEdit] = useState<Edit>()
+  const [query, setQuery] = useState('')
+  const [dragged, setDragged] = useState<string>()
+  const viewport = useRef<HTMLDivElement>(null)
   const drag = useRef<{ id: string; x: number; version: string } | null>(null)
   const path = '/api/projects-hub/' + encodeURIComponent(project) + '/plan/timeline' + (group ? '?scope=group' : '')
   /** 接收 signal（取消信号），返回当前范围快照，网络异常由通用快照入口处理。 */
   const read = useCallback((signal: AbortSignal) => api<Timeline>(path, { signal, cache: 'no-store' }), [path])
-  /** 无参数、返回值或异常。切换范围或失去项目权限后，同时丢弃拖动起点和改期草稿。 */
-  const clear = useCallback(() => {
+  /** 无参数、返回值或异常。立即使旧拖动坐标失效，再解除分段挂载对原行的保留。 */
+  const endDrag = useCallback(() => {
     drag.current = null
-    setEdit(undefined)
+    setDragged(undefined)
   }, [])
+  /** 无参数、返回值或异常。关闭改期窗口时保留当前检索，便于返回同一条任务。 */
+  const clear = useCallback(() => {
+    endDrag()
+    setEdit(undefined)
+  }, [endDrag])
+  /** 无参数、返回值或异常。切换项目组或撤权后清除旧范围中的本地输入，不保留曾查询的任务内容。 */
+  const clearScope = useCallback(() => {
+    clear()
+    setQuery('')
+  }, [clear])
   // 跨标签或离线时可能没有拖动结束事件。旧坐标不能参与后续另一轮放置。
-  useResourceSuspension(() => { drag.current = null })
-  const { data, error, load } = useTaskSnapshot(read, clear)
+  useResourceSuspension(endDrag)
+  const { data, error, load } = useTaskSnapshot(read, clearScope)
   const rows = useMemo(() => new Map(data?.rows.map(row => [row.id, row] as const)), [data])
   const markers = useMemo(() => new Map(data?.markers.map(m => [m.id, m] as const)), [data])
+  // 分段后浏览器的页内查找无法匹配未挂载行。检索覆盖整个快照，前置关系、冲突与顺延批准
+  // 始终使用上面的完整索引。项目组内任务号可重复，精确查号时保留所有同号任务及其项目名。
+  const filter = query.trim().toLowerCase()
+  /** 无参数，返回匹配的行并保持服务端顺序。尚无快照时返回空数组，无异常。 */
+  const visible = useMemo(() => {
+    if (!data || !filter) return data?.rows ?? []
+    if (/^#\d+$/.test(filter)) return data.rows.filter(row => '#' + row.number === filter)
+    return data.rows.filter(row => row.title.toLowerCase().includes(filter) || row.project.toLowerCase().includes(filter))
+  }, [data, filter])
+  // 仅筛选改变时回到纵向开头。保留横向日期位置，普通刷新不能打断滚动或改期后的定位。
+  useLayoutEffect(() => {
+    if (viewport.current) viewport.current.scrollTop = 0
+  }, [filter])
+  /** 接收 value（本机检索字符串），无返回值或异常。行集即将变化，旧拖动坐标不可继续使用。 */
+  function search(value: string) {
+    endDrag()
+    setQuery(value)
+  }
   const dates = Array.from({ length: days }, (_, index) => add(first, index))
   /** 接收 row（当前任务）与 delta（自然日移动量），只构造草稿。未排期项从今日开始，已结束或失效任务不可拖动。 */
   function open(row: Row, delta = 0) {
@@ -92,7 +124,7 @@ function Chart({ project, reload }: { project: string; reload: () => Promise<voi
   function drop(row: Row, event: DragEvent<HTMLDivElement>) {
     event.preventDefault()
     const prior = drag.current
-    drag.current = null
+    endDrag()
     if (!prior || prior.id !== row.id || prior.version !== data?.version) return
     const delta = Math.round((event.clientX - prior.x) * days / event.currentTarget.clientWidth)
     if (delta) open(row, delta)
@@ -105,11 +137,11 @@ function Chart({ project, reload }: { project: string; reload: () => Promise<voi
   }
   return <>
     <div className="flex flex-wrap items-center gap-2 text-xs">
-      <button type="button" className="ui-btn" disabled={!group && !data?.group} onClick={() => { clear(); setGroup(!group) }}>
+      <button type="button" className="ui-btn" disabled={!group && !data?.group} onClick={() => { clearScope(); setGroup(!group) }}>
         {group ? '返回当前项目' : data?.group ? '查看项目组 · ' + data.group : '当前项目'}
       </button>
       <button type="button" className="ui-btn" onClick={() => void load()}>刷新</button>
-      <span className="text-muted">包含范围内全部任务。仅调整计划，不移动日程或提醒。</span>
+      <span className="text-muted">仅调整计划，不移动日程或提醒。</span>
     </div>
     {error && <Notice tone="error">{error}</Notice>}
     {!data && !error && <p className="text-xs text-muted">正在读取计划…</p>}
@@ -124,20 +156,29 @@ function Chart({ project, reload }: { project: string; reload: () => Promise<voi
         {data.markers.map(m => <button key={m.id} type="button" className="text-xs text-primary" disabled={!m.day}
           onClick={() => m.day && setFirst(add(m.day, -14))}>◆ {group && m.project + ' · '}{m.title} · {m.day || '未定日期'}</button>)}
       </div>}
-      {!data.rows.length && <p className="text-xs text-muted">暂无任务</p>}
-      <div className="max-h-[55vh] overflow-auto">
+      {(data.rows.length > 0 || !!query) && <div className="flex flex-wrap items-center gap-2 text-xs">
+        <input type="search" className="ui-input min-w-0 flex-1" aria-label="筛选甘特图任务"
+          placeholder="任务标题、项目名或 #编号" value={query}
+          onChange={event => search(event.target.value)} />
+        <span aria-live="polite" className="text-muted">{visible.length} / {data.rows.length} 项</span>
+        {query && <button type="button" className="ui-btn" onClick={() => search('')}>清除筛选</button>}
+      </div>}
+      {filter && <p className="text-xs text-muted">顺延预览也会列出受影响的隐藏任务。</p>}
+      {!visible.length && <p className="text-xs text-muted">{data.rows.length ? '没有匹配的任务' : '暂无任务'}</p>}
+      <div ref={viewport} data-task-scroll="" className="max-h-[55vh] overflow-auto">
         <div className="sticky top-0 z-10 hidden min-w-[780px] grid-cols-[230px_1fr] bg-surface py-2 text-xs md:grid">
           <span>任务与前置关系</span>
           <div className="flex">{dates.map(day => <span key={day} title={day} className={'flex-1 text-center ' +
             (day === today() ? 'font-semibold text-primary' : 'text-muted')}>{day.slice(-2)}</span>)}</div>
         </div>
-        {data.rows.map(row => {
+        {/* 按行渲染可见任务及警告。编辑时保留源行，关闭对话框后键盘焦点仍能回到原按钮。 */}
+        <TaskSegments rows={visible} pin={edit?.row.id ?? dragged} render={row => {
           const goal = markers.get(row.milestone ?? '')
           const warning = warnings(row, rows, goal)
           const start = row.span ? Math.max(0, offset(first, row.span.start)) : 0
           const end = row.span ? Math.min(days, offset(first, row.span.end) + 1) : 0
           const point = goal?.day ? offset(first, goal.day) : -1
-          return <div key={row.id} className="grid items-center border-t border-line py-2 text-xs md:min-w-[780px] md:grid-cols-[230px_1fr]">
+          return <div key={row.id} data-timeline-row={row.number} className="grid items-center border-t border-line py-2 text-xs md:min-w-[780px] md:grid-cols-[230px_1fr]">
             <div className="space-y-1 pr-2">
               <button type="button" className="block w-full break-words text-left font-medium disabled:text-muted"
                 disabled={row.closed || !!error} onClick={() => open(row)}>
@@ -162,13 +203,14 @@ function Chart({ project, reload }: { project: string; reload: () => Promise<voi
                 title={describe(row.span)} aria-label={'调整计划 · ' + row.title}
                 onDragStart={event => {
                   drag.current = { id: row.id, x: event.clientX, version: data.version }
+                  setDragged(row.id)
                   event.dataTransfer.setData('text/plain', 'plan')
-                }} onDragEnd={() => { drag.current = null }} />}
+                }} onDragEnd={endDrag} />}
               {point >= 0 && point < days && <span className="pointer-events-none absolute top-0 text-ink"
                 style={{ left: (100 * (point + 0.5) / days) + '%' }}>◆</span>}
             </div>
           </div>
-        })}
+        }} />
       </div>
       {edit && <RangeDialog edit={edit} path={path} rows={rows} markers={markers}
         stale={!!error || edit.version !== data.version} close={clear} refresh={refresh} />}

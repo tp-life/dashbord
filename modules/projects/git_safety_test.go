@@ -3,10 +3,13 @@ package projects
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"dashbord/modules/projects/domain/repository"
 	"github.com/tp-life/workbench/syncer"
 )
 
@@ -140,9 +143,10 @@ func TestCommitScanDoesNotCompleteTask(t *testing.T) {
 	head := fixtureGit(t, dir, "rev-parse", "HEAD")
 	fixtureGit(t, dir, "checkout", "main")
 	fixtureGit(t, dir, "checkout", "topic")
-	m.linkCommits(t.Context(), p, base, legacy, dir)
-	m.linkCommits(t.Context(), p, base, head, dir)
-	m.linkCommits(t.Context(), p, base, head, dir)
+	// 覆盖旧编号、有效引用及相同范围重放。此处直接传入已核对的项目，改绑拒绝由缓存写入用例核对。
+	for _, target := range []string{legacy, head, head} {
+		m.recordCommitLinks(p, readCommitLinks(t.Context(), base, target, dir))
+	}
 	got, err := st.GetTask(task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -155,6 +159,131 @@ func TestCommitScanDoesNotCompleteTask(t *testing.T) {
 	}
 	if n, err := wb.PendingOutboxCount(SyncModProjects); err != nil || n != 0 {
 		t.Fatalf("扫描不应产生出站变更，数量 %d，错误 %v", n, err)
+	}
+}
+
+// TestGitRiskBinding 接收 t（*testing.T），无返回值。临时仓库在相同提交间切换分支及分离头指针，
+// 目录和详情必须给出相同的本机提醒范围。首次改动时刻被重置、旧范围未失效或进入同步时失败。
+func TestGitRiskBinding(t *testing.T) {
+	dir := newFixtureRepo(t)
+	wb, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "本机提醒", Kind: ProjectKindCode, LocalDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pending.txt"), []byte("待核对"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	// 无参数，返回真实 Git 采样结果。每一步都回读数据库，避免只测到请求对象上的临时修改。
+	check := func() GitSnapshot {
+		t.Helper()
+		snap := m.Refresh(t.Context(), p)
+		if snap.Error != "" || snap.Untracked != 1 || snap.DirtySince.IsZero() || len(snap.RiskBinding) != 64 {
+			t.Fatal("未形成工作区改动证据")
+		}
+		detail, err := st.GetProject(p.ID)
+		if err != nil || detail.Git == nil || detail.Git.RiskBinding != snap.RiskBinding {
+			t.Fatal("详情丢失工作区证据", err)
+		}
+		page, err := st.summaryPage(t.Context(), "", "")
+		if err != nil || len(page.Items) != 1 || page.Items[0].Git == nil ||
+			page.Items[0].Git.RiskBinding != snap.RiskBinding || !page.Items[0].Git.DirtySince.Equal(snap.DirtySince) {
+			t.Fatal("目录与详情的工作区证据不一致", err)
+		}
+		return *snap
+	}
+	first := check()
+	if err := wb.ClearOutbox(SyncModProjects); err != nil {
+		t.Fatal(err)
+	}
+	if check().RiskBinding != first.RiskBinding {
+		t.Fatal("重复采样改变提醒范围")
+	}
+	fixtureGit(t, dir, "checkout", "-b", "fixture-private-branch")
+	next := check()
+	fixtureGit(t, dir, "checkout", "--detach", "HEAD")
+	detached := check()
+	if first.Branch != "main" || next.Branch != "fixture-private-branch" || !detached.Detached ||
+		first.HeadSHA != next.HeadSHA || next.HeadSHA != detached.HeadSHA ||
+		!next.DirtySince.Equal(first.DirtySince) || !detached.DirtySince.Equal(first.DirtySince) ||
+		first.RiskBinding == next.RiskBinding || detached.RiskBinding == next.RiskBinding || detached.RiskBinding == first.RiskBinding {
+		t.Fatal("相同提交的不同工作区状态共用延后，或连续改动的起点发生变化")
+	}
+	record, err := NewProjectsAdapter(st).ExportEntity(t.Context(), "project", p.ID, syncer.ExportOpts{IncludeCredentials: true})
+	if err != nil || record == nil || bytes.Contains(record.Payload, []byte(detached.RiskBinding)) ||
+		bytes.Contains(record.Payload, []byte("risk_binding")) || bytes.Contains(record.Payload, []byte(dir)) {
+		t.Fatal("本机提醒证据进入项目同步", err)
+	}
+	if count, err := wb.PendingOutboxCount(SyncModProjects); err != nil || count != 0 {
+		t.Fatal("切换本机分支引发同步", err)
+	}
+}
+
+// TestGitCacheRebind 接收 t（*testing.T），无返回值。通过串行交错模拟旧目录探测晚于改绑完成，
+// 任一写入口保留原快照、接收迟到资料或改变新仓库任务时失败。只操作临时项目和临时仓库。
+func TestGitCacheRebind(t *testing.T) {
+	dir, next := newFixtureRepo(t), t.TempDir()
+	wb, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "目录保护", Kind: ProjectKindCode, LocalDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{ProjectID: p.ID, Title: "不得关联旧仓库"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	initial := m.Refresh(t.Context(), p)
+	if initial.HeadSHA == "" {
+		t.Fatal("原工作区没有基线")
+	}
+	fixtureGit(t, dir, "commit", "--allow-empty", "-m", "fixes task:1")
+	late, err := gitStatus(t.Context(), dir)
+	if err != nil || late.HeadSHA == initial.HeadSHA {
+		t.Fatal("未取得原仓库的新提交", err)
+	}
+	if err := wb.ClearOutbox(SyncModProjects); err != nil {
+		t.Fatal(err)
+	}
+	same, err := st.BindProjectLocal(p.ID, dir, "", "")
+	if err != nil || same.Git == nil || same.Git.HeadSHA != initial.HeadSHA {
+		t.Fatal("保存原路径不应丢失缓存", err)
+	}
+	bound, err := st.BindProjectLocal(p.ID, next, "", "")
+	if err != nil || bound.Git != nil {
+		t.Fatal("改绑路径时未清除旧工作区快照", err)
+	}
+	// 原工作区在查询前有效，提交条件更新时已经失效。不得写入旧缓存、远端地址或提交引用。
+	m.store(t.Context(), p, &late.GitSnapshot, dir)
+	remote := "https://github.com/example/old.git"
+	if _, err := st.updateProjectMeta(p.ID, ProjectMeta{RepoRemote: &remote}, &dir); !errors.Is(err, repository.ErrBindingChanged) {
+		t.Fatal("接受了旧工作区的远端资料", err)
+	}
+	current, err := st.GetProject(p.ID)
+	if err != nil || current.LocalDir != next || current.Git != nil || current.RepoRemote != "" {
+		t.Fatal("旧回执污染新工作区", err)
+	}
+	if got, err := st.GetTask(task.ID); err != nil || len(got.Commits) != 0 {
+		t.Fatal("新工作区收到旧提交引用", err)
+	}
+	if count, err := wb.PendingOutboxCount(SyncModProjects); err != nil || count != 0 {
+		t.Fatal("仅改绑本机目录产生便携变更", err)
+	}
+	// 元数据入口与部署表单同样允许更新本机路径。分别先放入快照，确保清除确实由该次写入触发。
+	if err := st.SetProjectGit(p.ID, initial); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := st.UpdateProjectMeta(p.ID, ProjectMeta{LocalDir: &dir})
+	if err != nil || restored.Git != nil {
+		t.Fatal("元数据入口保留旧缓存", err)
+	}
+	if err := st.SetProjectGit(p.ID, initial); err != nil {
+		t.Fatal(err)
+	}
+	restored.LocalDir = next
+	if saved, err := st.UpdateProject(p.ID, *restored); err != nil || saved.Git != nil || saved.LocalDir != next {
+		t.Fatal("配置回执混入原工作区快照", err)
 	}
 }
 

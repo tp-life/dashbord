@@ -79,10 +79,14 @@ func (s *Store) LocalServicesStore() *modlocal.Store {
 func (s *Store) PracticeStore() *modpractice.Store {
 	return modpractice.NewStore(s.mustWorkbenchStore("PracticeStore"))
 }
+
+// ScheduleStore 无参数，返回宿主装配的日程仓储。直接打开旧库的入口也要执行模块迁移，
+// 避免跳过正式注册时按新版列读取旧表。迁移事务由内核控制，包装失败沿用工厂的异常处理。
 func (s *Store) ScheduleStore() *modschedule.Store {
 	wb := s.mustWorkbenchStore("ScheduleStore")
-	if v, err := wb.ModuleSchemaVersion("schedule"); err == nil && v < 3 {
-		_ = wb.MigrateModule("schedule", modschedule.Migrations())
+	migrations := modschedule.Migrations()
+	if v, err := wb.ModuleSchemaVersion("schedule"); err == nil && v < migrations[len(migrations)-1].Version {
+		_ = wb.MigrateModule("schedule", migrations)
 	}
 	return modschedule.NewStore(wb)
 }

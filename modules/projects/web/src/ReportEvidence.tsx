@@ -1,7 +1,8 @@
 /** 项目复盘的核对区只允许用户明确采纳的发布回执进入草稿，工作流、资料与部署状态仅在本机显示。 */
 import { useEffect, useState } from 'react'
-import { api, CAP, openLink, useCapability, useLiveEvent } from './runtime'
-import { compareActivityTime, type Page } from './activityTimeline'
+import { CAP, openLink, useCapability, useLiveEvent } from './runtime'
+import { readActivityPage } from './activityRequest'
+import { compareActivityTime } from './activityTimeline'
 
 const labels = { plan: '本机计划变更', ci: 'CI 样本', run: '工作流', script: '本机运行', commit: '任务提交', release: '发布回执', note: '资料索引' }
 export type Evidence = { source: keyof typeof labels; id?: string; title: string; at?: string; receipt?: string }
@@ -47,12 +48,10 @@ function useIncidentRuns(project: string, window?: ScriptWindow) {
     /** 无参读取受限来源，返回 Promise<void>。错误只影响当前来源，禁止改用无权限要求的通用检索。 */
     async function load() {
       try {
-        const page = await api<Page>('/api/projects-hub/' + encodeURIComponent(project) + '/activity/scripts', {
-          method: 'POST', cache: 'no-store', signal: controller.signal, timeoutMs: 4000,
-          body: JSON.stringify({ source: 'script', scope: 'project', from, to }),
-        })
+        // 必须整页通过项目、时间和请求号核对，不能过滤异常行后声称期间没有运行。
+        const page = await readActivityPage({ project, source: 'script', scope: 'project', from, to }, controller.signal)
         if (controller.signal.aborted) return
-        const rows: Evidence[] = page.items.filter(item => item.project === project && item.id && item.at)
+        const rows: Evidence[] = page.items
           .map(item => ({ source: 'script', id: item.id, title: item.title, at: item.at }))
         if (!rows.length) rows.push({ source: 'script', title: '期间没有仍可查看的运行记录' })
         if (page.next) rows.push({ source: 'script', title: '仅列最近 20 项，可在项目检索中继续翻页' })

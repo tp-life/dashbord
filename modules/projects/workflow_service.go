@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"dashbord/modules/projects/domain/script"
 	"github.com/tp-life/workbench/broker"
@@ -66,24 +67,46 @@ func (m *Module) callWorkflowService(ctx context.Context, action string, req wor
 		return reply, errors.New("本机服务能力不可用")
 	}
 	data, ok := result.([]byte)
-	if err != nil || !ok || json.Unmarshal(data, &reply) != nil || reply.Project != req.Project || reply.Target != req.Target || strings.TrimSpace(reply.Name) == "" || len(reply.Version) != 64 || req.Version != "" && req.Version != reply.Version || req.Instance != "" && reply.Instance != req.Instance {
+	if err != nil || !ok || json.Unmarshal(data, &reply) != nil || !reply.matches(req) {
 		return workflowServiceReply{}, errWorkflowService
 	}
-	valid := false
-	switch action {
-	case "inspect":
-		valid = reply.Lease == "" && (reply.State == "running" && reply.Instance != "" || reply.State == "stopped" && reply.Instance == "")
-	case "acquire":
-		valid = req.Instance == "" && reply.State == "started" && reply.Instance != "" && reply.Lease != "" || req.Instance != "" && reply.State == "existing" && reply.Lease == ""
-	case "probe":
-		valid = reply.Instance != "" && reply.Lease == "" && (reply.State == "ready" || reply.State == "waiting")
-	case "keep", "stop":
-		valid = reply.Lease == "" && (reply.State == "exited" || action == "keep" && reply.State == "kept" || action == "stop" && reply.State == "stopped")
-	}
-	if !valid {
+	// 只读结果超时后不能再授权预览或派发后继。写入可能已经发生，必须把有效回执交还调度器，
+	// 尤其是取消与启动同时完成时，丢弃唯一的停止凭证会让收尾失去依据。
+	if ctx.Err() != nil && (action == "inspect" || action == "probe") {
 		return workflowServiceReply{}, errWorkflowService
 	}
 	return reply, nil
+}
+
+// matches 接收 req（workflowServiceRequest，本次实际请求），返回回执是否能证明对应操作，无错误。
+// 身份与凭证使用原值精确比较，空白或控制字符不能充当实例或停止权，校验失败不输出任何原始字段。
+func (reply workflowServiceReply) matches(req workflowServiceRequest) bool {
+	if reply.Project != req.Project || reply.Target != req.Target || strings.TrimSpace(reply.Name) == "" ||
+		len(reply.Version) != 64 || req.Version != "" && req.Version != reply.Version ||
+		req.Instance != "" && reply.Instance != req.Instance {
+		return false
+	}
+	// 版本由服务所有者生成，项目端只校验约定长度和原值，不假设其内部编码。
+	for _, value := range []string{reply.Version, reply.Instance, reply.Lease} {
+		if strings.TrimSpace(value) != value || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+			return false
+		}
+	}
+	switch req.Action {
+	case "inspect":
+		return reply.Lease == "" && (reply.State == "running" && reply.Instance != "" || reply.State == "stopped" && reply.Instance == "")
+	case "acquire":
+		if req.Instance == "" {
+			return reply.State == "started" && reply.Instance != "" && reply.Lease != ""
+		}
+		return reply.State == "existing" && reply.Lease == ""
+	case "probe":
+		return req.Instance != "" && reply.Lease == "" && (reply.State == "ready" || reply.State == "waiting")
+	case "keep", "stop":
+		return req.Instance != "" && req.Lease != "" && reply.Lease == "" &&
+			(reply.State == "exited" || req.Action == "keep" && reply.State == "kept" || req.Action == "stop" && reply.State == "stopped")
+	}
+	return false
 }
 
 // inspectWorkflowService 接收 ctx（期限）、choice（组内引用）、view（设备预览）和 command（已核对配置），返回冻结目标、展示摘要或错误。

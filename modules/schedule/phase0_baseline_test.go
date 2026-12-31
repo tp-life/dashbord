@@ -1,3 +1,4 @@
+// 日程独立样本的旧库升级、回滚预检和备份恢复核对，全部使用临时数据库。
 package schedule
 
 import (
@@ -153,8 +154,8 @@ func TestPhase0_A3_LateNightAutoScheduleMustNotCrossMidnight(t *testing.T) {
 	}
 }
 
-// TestPhase0_IsolatedSampleFixtureAndPreUpgradeSnapshot 验证 Phase 0 隔离样本构建与升级前导出快照：
-// 覆盖 v1->v2 迁移、空库、重复事件例外、历史日计划、已删除外部引用、加锁笔记摘要与本地脏修改。
+// TestPhase0_IsolatedSampleFixtureAndPreUpgradeSnapshot 接收 t（*testing.T），无返回值。
+// 从第一版逐步迁移并恢复到独立副本，旧事件、计划或无来源版本的执行时间块无法读取时失败。
 func TestPhase0_IsolatedSampleFixtureAndPreUpgradeSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	cip, err := crypto.LoadOrCreate(filepath.Join(dir, "master.key"))
@@ -167,7 +168,7 @@ func TestPhase0_IsolatedSampleFixtureAndPreUpgradeSnapshot(t *testing.T) {
 	}
 	defer wb.Close()
 
-	// 先迁移至 v1，按 v1 旧表结构写入旧样本数据，再升级至最新版本（v3），验证零损迁移与向后兼容。
+	// 先迁移至第一版，按当时的表结构写入样本，再分段升级，避免新库默认值掩盖旧行丢失。
 	migs := scheduleMigrations()
 	if err := wb.MigrateModule("schedule", migs[:1]); err != nil {
 		t.Fatalf("migrate v1: %v", err)
@@ -191,7 +192,15 @@ VALUES ('dp-v1', '2026-12-01', 'active', '历史计划', '', '[{"id":"p1","title
 		t.Fatalf("seed v1 plan: %v", err)
 	}
 
-	// 升级至全部迁移版本（v1 -> v2 -> v3）。
+	// 第四版允许外部引用但不记录来源版本。样本库没有并发写入，单条插入在下一次迁移前独立提交。
+	if err := wb.MigrateModule("schedule", migs[:4]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wb.DB().Exec(`INSERT INTO schedule_time_blocks
+		(id,external_source,external_ref,title,start_at,end_at,created_at,updated_at)
+		VALUES ('legacy-block','fixture','legacy-task','历史安排',?,?,?,?)`, start, start.Add(time.Hour), start, start); err != nil {
+		t.Fatal(err)
+	}
 	if err := wb.MigrateModule("schedule", migs); err != nil {
 		t.Fatalf("migrate latest: %v", err)
 	}
@@ -225,5 +234,11 @@ VALUES ('dp-v1', '2026-12-01', 'active', '历史计划', '', '[{"id":"p1","title
 	}
 	if res.Restored != len(exported) {
 		t.Fatalf("backup restored %d, want %d", res.Restored, len(exported))
+	}
+	for _, sample := range []*scheduleStore{st, stBackup} {
+		block, err := sample.GetTimeBlock("legacy-block")
+		if err != nil || block.ExternalRef != "legacy-task" || block.ExternalVersion != nil || block.ExternalBatchSize != 0 || !block.CreatedAt.Equal(start) {
+			t.Fatal("升级或恢复丢失旧块或伪造来源版本、批次数量", err)
+		}
 	}
 }

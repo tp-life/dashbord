@@ -58,6 +58,8 @@ type sourcePageView struct {
 	Count     int            `json:"count"`
 	Reason    string         `json:"reason,omitempty"`
 	History   []Commit       `json:"history,omitempty"`
+	// 只在编辑器定位时传入本次工作树文件，避免为比较全文再次打开可变路径。该字段不返回浏览器或持久化。
+	expectedText []byte
 }
 
 // sourceGit 接收 ctx（限时上下文）、root（项目根目录）和 args（只读 Git 参数），返回有上限的原始输出或错误。
@@ -198,6 +200,10 @@ func (v *sourcePageView) content(ctx context.Context, root string, blame bool) e
 	if int64(len(raw)) != v.Entry.Size {
 		return errSourceChanged
 	}
+	// 行号只对全文相同的版本有效。分页输出不能发现当前页之外的插入、换行或末尾变化。
+	if v.expectedText != nil && !bytes.Equal(raw, v.expectedText) {
+		return errors.New("工作树文件与提交内容不同，请从本机目录打开")
+	}
 	if img := inspectImage(raw); img != nil {
 		v.Image = img
 		return nil
@@ -271,6 +277,9 @@ func sourceOrigins(raw []byte, skip int, lines []string) ([]sourceOrigin, error)
 // 数据库只取项目快照，不持有事务等待 Git。跨页核对绑定版本与 HEAD，避免重绑目录后把新仓库内容放到旧页面。
 func (m *Module) handleSource(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	if !m.requireSource(w, false) {
+		return
+	}
 	p, _, ok := m.project(w, r)
 	if !ok {
 		return
@@ -319,6 +328,9 @@ func (m *Module) handleSource(w http.ResponseWriter, r *http.Request) {
 	}
 	if !m.sourceCurrent(ctx, p.ID, scope, v.Head) {
 		writeErr(w, 409, errSourceChanged)
+		return
+	}
+	if !m.requireSource(w, false) {
 		return
 	}
 	writeJSON(w, 200, v)

@@ -1,13 +1,17 @@
 /** 项目源码和比较共用的本机行号定位与栅格图展示，选择仅存于组件内存。 */
-import { useLayoutEffect, useState, type CSSProperties } from 'react'
-import { openApi, type Opener } from './api'
-import { CAP, useCapability } from './runtime'
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { openApi, type HubProject, type Opener } from './api'
+import { CAP, useCapability, useLiveEvent, useShell } from './runtime'
+import { useResourceSuspension } from './useResourceVisibility'
 
 export type SourceImage = { width: number; height: number; format: string; data: string }
 
-/** 无参数。返回当前宿主支持定位的编辑器标识和选择控件，权限缺失或探测失败时隐藏定位入口。 */
-export function useLineEditors() {
-  const canLaunch = useCapability(CAP.projectScripts).available
+/** 接收 project（HubProject，项目绑定）、scope（当前页或比较详情对象）及 workspace（可选工作树摘要字符串）。
+ * 返回编辑器、选择控件、打开状态和定位函数。权限缺失或探测失败时隐藏定位入口。 */
+export function useLineEditors(project: HubProject, scope: object, workspace?: string) {
+  const { notify } = useShell()
+  const canRead = useCapability(CAP.fileBrowser).available
+  const canLaunch = useCapability(CAP.projectScripts).available && canRead
   const [editors, setEditors] = useState<Opener[]>([])
   const [editor, setEditor] = useState('')
   useLayoutEffect(() => {
@@ -22,8 +26,50 @@ export function useLineEditors() {
     return () => ctl.abort()
   }, [canLaunch])
   const current = canLaunch ? editor : ''
+  const pending = useRef<AbortController | null>(null)
+  const [locating, setLocating] = useState(false)
+  /** 无参数、返回值或异常。先解除旧请求的归属，再取消等待，防止迟到的异常提示覆盖新页面。 */
+  function cancel() {
+    const previous = pending.current
+    pending.current = null
+    previous?.abort()
+    if (previous) setLocating(false)
+  }
+  useResourceSuspension(cancel)
+  useLiveEvent(event => {
+    if (event.type === 'features.changed' || event.type === 'reset') cancel()
+  })
+  // 原页卸载、切换编辑器或项目重新绑定时同步撤销旧窗口的定位请求。后续请求有独立的控制器。
+  useLayoutEffect(() => {
+    setLocating(false)
+    return () => {
+      pending.current?.abort()
+      pending.current = null
+    }
+  }, [scope, current, workspace, project.id, project.local_dir, project.updated_at])
+
+  /** 接收 path（相对路径字符串）、line（数值行号）和 version（来源提交或比较侧摘要）。
+   * 返回异步结束通知。取消或页面已切换时不提示成功或失败，其他错误仅展示在发起定位的页面。 */
+  async function locate(path: string, line: number, version: { head: string } | { digest: string }) {
+    if (!current || !workspace || document.hidden || pending.current) return
+    const request = new AbortController()
+    pending.current = request
+    setLocating(true)
+    try {
+      await openApi.open(project.id, current, path, project.local_dir, line, 'head' in version ? version.head : undefined,
+        'digest' in version ? version.digest : undefined, workspace, request.signal)
+    } catch (reason) {
+      if (pending.current === request) notify(reason instanceof Error ? reason.message : '编辑器定位失败', true)
+    } finally {
+      if (pending.current === request) {
+        pending.current = null
+        setLocating(false)
+      }
+    }
+  }
   return {
     editor: current,
+    locating, locate,
     chooser: current && <select aria-label="定位编辑器" className="ui-input" value={current} onChange={e => setEditor(e.target.value)}>
       {editors.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
     </select>,

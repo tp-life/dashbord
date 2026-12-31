@@ -90,3 +90,14 @@ test('来源时间按纳秒降序并且符合左闭右开区间', () => {
     assert.equal(checkedActivityPage({ items }, 'task', 'p', 'project', '', range), null)
   }
 })
+
+/** 无参数或返回值。复盘和决策任务应拒绝其他项目、来源、范围或前一轮查询的空响应。 */
+test('空结果也要匹配项目和当次请求', () => {
+  const page = { items: [], request_id: 'read', scope: 'project', project_id: 'p', source: 'script' }
+  const args = ['script', 'p', 'project', '', { from: '2026-12-30T00:00:00Z', to: '2026-12-31T00:00:00Z' }, 'read']
+  assert.equal(checkedActivityPage(page, ...args), page)
+  for (const patch of [{ request_id: 'old' }, { source: 'task' }, { project_id: 'q' }, { scope: 'all' }, { items: null },
+    { items: [{ id: 'r', title: '越界运行', project: 'p', at: args[4].to }] }]) {
+    assert.equal(checkedActivityPage({ ...page, ...patch }, ...args), null)
+  }
+})

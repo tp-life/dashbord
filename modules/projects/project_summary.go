@@ -58,6 +58,7 @@ func scanSummary(sc scanner) (projectSummary, string, error) {
 		if git.Error != "" {
 			git.Error = "仓库检查失败，请打开项目核对"
 		}
+		git.bindRisk(p.ID, p.LocalDir)
 		p.Git = &git
 	}
 	return p, p.ID, nil

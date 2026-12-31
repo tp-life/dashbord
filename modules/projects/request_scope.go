@@ -39,7 +39,12 @@ type confirmationWindow struct {
 // 进入数据库事务前完成宿主身份解析，避免解析器占用项目事务正在使用的连接。
 func (m *Module) confirmationFor(r *http.Request) confirmationWindow {
 	epoch := m.st.restoreEpoch.Load()
-	owner := m.requestIdentity(r)
+	return confirmationForOwner(m.requestIdentity(r), epoch)
+}
+
+// confirmationForOwner 接收 owner（宿主已解析的身份字符串）和 epoch（解析前读取的恢复代次）。
+// 返回本机确认窗口，身份缺失时返回空窗口。工作树和模板共用同一次身份读取，避免为旧会话附上新用户的范围。
+func confirmationForOwner(owner string, epoch uint64) confirmationWindow {
 	if owner == "" {
 		return confirmationWindow{}
 	}

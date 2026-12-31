@@ -608,10 +608,12 @@ func (m *Module) WeeklyStats(ctx context.Context, from, to time.Time) (module.We
 	}
 	prevFrom := period.Previous(from, to)
 	var curDone, prevDone int
+	// 软删除保留原完成时刻，便于恢复后还原到原周。本期与上期都只统计仍可见的待办，
+	// 不关联执行时间块，避免同一任务分段安排后被重复计为个人完成量。
 	err := m.st.db().QueryRowContext(ctx, `SELECT
         COUNT(CASE WHEN done_at>=? THEN 1 END),
         COUNT(CASE WHEN done_at<? THEN 1 END)
-        FROM schedule_todos WHERE done=1 AND done_at>=? AND done_at<?`, from.UTC(), from.UTC(), prevFrom.UTC(), to.UTC()).Scan(&curDone, &prevDone)
+        FROM schedule_todos WHERE deleted_at IS NULL AND done=1 AND done_at>=? AND done_at<?`, from.UTC(), from.UTC(), prevFrom.UTC(), to.UTC()).Scan(&curDone, &prevDone)
 	if err != nil {
 		return module.WeeklySection{}, err
 	}

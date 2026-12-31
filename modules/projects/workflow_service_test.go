@@ -81,6 +81,86 @@ func TestWorkflowServiceReceipt(t *testing.T) {
 	}
 }
 
+// TestWorkflowServiceLostReply 接收 t（*testing.T），无返回值。所有者先记录实际启动再模拟丢包、非法凭证、取消或撤权。
+// 对照完整调用顺序，重复启动、无权停止、遗漏收尾和把过期探测当作就绪都会使测试失败。
+func TestWorkflowServiceLostReply(t *testing.T) {
+	for _, tc := range []struct {
+		fault, state, calls string
+		manual              bool
+	}{
+		{"丢失", "unknown", "acquire", true},
+		{"空白凭证", "unknown", "acquire", true},
+		{"撤权", "error", "acquire,probe,stop", true},
+		{"取消后收到启动回执", "cancelled", "acquire,stop", false},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		// 两个无参业务判断分别允许内置模块和禁止特权执行。撤权由处理器逐次决定，无外部服务。
+		bus := broker.New(func(string) bool { return true }, func() bool { return false })
+		m := &Module{Broker: bus}
+		req := workflowServiceRequest{Project: "p", Target: strings.Repeat("a", 64), Version: strings.Repeat("b", 64), Port: 34001}
+		var calls []string
+		// 消息处理器接收上下文、内置调用者及本地 JSON，返回回执字节或拒绝错误。调用与断言在同一协程串行执行。
+		err := bus.ProvideWithLocal("local", module.CapabilitySpec{ID: localWorkflowProcessV1, Effect: "write", Visibility: "compiled_only"}, nil,
+			func(_ context.Context, _ broker.Caller, arg any) (any, error) {
+				var in workflowServiceRequest
+				if err := json.Unmarshal(arg.(json.RawMessage), &in); err != nil {
+					return nil, err
+				}
+				calls = append(calls, in.Action)
+				reply := workflowServiceReply{Project: req.Project, Target: req.Target, Version: req.Version, Name: "测试", Instance: "one"}
+				switch in.Action {
+				case "acquire":
+					reply.State, reply.Lease = "started", "private-lease"
+					switch tc.fault {
+					case "丢失":
+						return nil, context.DeadlineExceeded
+					case "空白凭证":
+						reply.Lease = "  "
+					case "取消后收到启动回执":
+						cancel()
+					}
+				case "stop":
+					if tc.fault == "撤权" || in.Instance != "one" || in.Lease != "private-lease" {
+						return nil, broker.ErrCapabilityDenied
+					}
+					reply.State = "stopped"
+				case "probe":
+					if tc.fault == "撤权" {
+						return nil, broker.ErrCapabilityDenied
+					}
+					// 独立模拟前驱探测期间取消，请求端不能采纳返回时已过期的就绪信号。
+					cancel()
+					reply.State = "ready"
+				default:
+					return nil, broker.ErrCapabilityDenied
+				}
+				return json.Marshal(reply)
+			})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		step := script.Step{Key: "网关", ReadySeconds: 5}
+		plan := workflowPlan{workflowPreview: workflowPreview{Layers: [][]string{{step.Key}}, Definition: script.Workflow{Steps: []script.Step{step}}}}
+		row := m.executeWorkflowService(ctx, step, req, workflowStepRecord{Key: step.Key}, make(chan workflowStepRecord, 1))
+		record := workflowRecord{Steps: map[string]workflowStepRecord{step.Key: row}}
+		manual := m.finishWorkflowServices(plan, &record, ctx.Err() != nil)
+		cancel()
+		if row.State != tc.state || manual != tc.manual || strings.Join(calls, ",") != tc.calls || record.Steps[step.Key].service != nil {
+			t.Fatal(tc.fault, row.State, manual, calls)
+		}
+		if tc.fault == "取消后收到启动回执" {
+			ctx, cancel = context.WithCancel(t.Context())
+			req.Instance = "one"
+			_, err := m.callWorkflowService(ctx, "probe", req)
+			cancel()
+			if err == nil {
+				t.Fatal("迟到的前驱就绪回执不能放行后继")
+			}
+		}
+	}
+}
+
 // TestWorkflowCleanupOrder 接收 t（测试上下文），无返回值。模拟启动回执丢失、外部复用和两个自有实例。
 // 无凭证时必须提示核对，不能让一条未知结果中断其他资源的逆序收尾。重复收尾不能再次发送停止。
 func TestWorkflowCleanupOrder(t *testing.T) {

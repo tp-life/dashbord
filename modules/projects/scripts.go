@@ -44,6 +44,7 @@ type Script struct {
 	// 运行配置用独立参数启动，不继承旧脚本的登录 Shell 及未声明的凭据。
 	flowOwner      string
 	flowContext    context.Context // 工作流取消后，等待启动锁的排队任务不得再创建进程。
+	batchAccess    string          // 批量测试、构建的本机授权周期，不保存到命令定义、运行记录或同步数据。
 	profileVersion string
 	profile        *script.Profile
 	permit         *profilePermit // 只随启动请求携带，不进入日志、检查点或同步数据。
@@ -429,11 +430,17 @@ func (m *Module) startScript(p *Project, dir string, sc Script) (*ScriptRun, err
 		cancel()
 		return nil, sc.flowContext.Err()
 	}
-	// 工作流可能等待前驱探测或其他任务释放启动锁，此时初次预检的目录、程序和任务时限均可能失效。
-	if sc.profile != nil && (ctx.Err() != nil || sc.permit == nil || !sc.permit.current(wd, sc.program)) {
+	// 等待前驱探测或启动锁时项目可能停用后恢复，初次批准、目录、程序和任务时限均须在启动前再核对。
+	if sc.profile != nil && (ctx.Err() != nil || !m.profilePermits.allowsStart(sc.permit) || !sc.permit.current(wd, sc.program)) {
 		m.opMu.Unlock()
 		cancel()
 		return nil, errScriptChanged
+	}
+	// 只对批量命令核对签发时的周期。此处仍持有启动锁，与停用使用相同锁序，避免等锁期间恢复的旧批准启动进程。
+	if sc.batchAccess != "" && !m.batchAuthorized(sc.batchAccess) {
+		m.opMu.Unlock()
+		cancel()
+		return nil, errBatchRevoked
 	}
 	if err := cmd.Start(); err != nil {
 		m.opMu.Unlock()

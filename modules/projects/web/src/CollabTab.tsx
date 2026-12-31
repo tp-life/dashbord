@@ -51,6 +51,9 @@ export function CollabTab({
 }) {
   const { notify, confirm, openPanelSettings } = useShell()
   const [caps, setCaps] = useState<PlatformCapabilities | null>(null)
+  // 同一账号可以原地更换凭据，仓库来源键仍然相同。每次授权刷新都产生新一轮确认，窗口本身继续保留手写草稿。
+  const [generation, setGeneration] = useState(0)
+  const binding = JSON.stringify([project.id, project.git_account_id, project.repo_remote, project.github_repo, project.archived, generation])
   const [sub, setSub] = useState<'prs' | 'issues'>('prs')
   const [stateFilter, setStateFilter] = useState<'open' | 'closed'>('open')
   const [prs, setPrs] = useState<RemotePR[] | null>(null)
@@ -114,6 +117,7 @@ export function CollabTab({
 
   /** 无参数，无返回值。旧行和检出预览依赖账号授权，切换后立即撤下。保留独立的评审草稿供用户核对回执。 */
   function reloadBinding() {
+    setGeneration(previous => previous + 1)
     setCaps(null)
     setPrs(null)
     setIssues(null)
@@ -190,7 +194,7 @@ export function CollabTab({
 
   return (
     <div className="space-y-4">
-      {form && <ProposalDialog key={project.id} project={project} initial={form} caps={caps}
+      {form && <ProposalDialog key={project.id} project={project} binding={binding} initial={form} caps={caps}
         branch={status?.detached ? '' : status?.branch || ''}
         dismiss={() => setCreating(undefined)}
         done={message => {
@@ -199,7 +203,7 @@ export function CollabTab({
           if (stateFilter === 'open') void load()
           else setStateFilter('open')
         }} />}
-      {target && <ReviewActions key={project.id} project={project.id} target={target}
+      {target && <ReviewActions key={project.id} project={project.id} binding={binding} target={target}
         actions={!project.archived && caps?.review_source === target.source_key ? caps?.review_actions ?? [] : []}
         showPolicy={!!(caps?.review_checks || caps?.review_protection)}
         latest={prs?.find(item => item.source_key === target.source_key && item.object_id === target.object_id && item.number === target.number)}

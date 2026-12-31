@@ -125,14 +125,17 @@ func readOverviewSample(server *Server, src *overviewSource, kinds map[string]in
 	server.handleOverview(w, r)
 	elapsed := time.Since(start)
 	var view struct {
-		Deployments []deploymodel.Deployment
-		Signals     map[string]delivery.RuntimeSignal
-		Recovery    map[string]delivery.Recovery
-		Count       int `json:"projects_count"`
-		Running     int `json:"running_deps"`
-		Stopped     int `json:"stopped_deps"`
-		Failed      int `json:"failed_deps"`
-		Unknown     int `json:"unknown_deps"`
+		Deployments []struct {
+			deploymodel.Deployment
+			RouteKey string `json:"route_key"`
+		}
+		Signals  map[string]delivery.RuntimeSignal
+		Recovery map[string]delivery.Recovery
+		Count    int `json:"projects_count"`
+		Running  int `json:"running_deps"`
+		Stopped  int `json:"stopped_deps"`
+		Failed   int `json:"failed_deps"`
+		Unknown  int `json:"unknown_deps"`
 	}
 	if w.Code != http.StatusOK || src.calls-before != 1 || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.Count != len(kinds) || len(view.Deployments) != len(kinds) || len(view.Signals) != len(kinds) || len(view.Recovery) != len(kinds)/4 {
 		return elapsed, fmt.Errorf("概览异常 HTTP=%d 摘要调用=%d 实例=%d 证据=%d 维护=%d", w.Code, src.calls-before, len(view.Deployments), len(view.Signals), len(view.Recovery))
@@ -145,7 +148,7 @@ func readOverviewSample(server *Server, src *overviewSource, kinds map[string]in
 	for _, d := range view.Deployments {
 		kind, found := kinds[d.ID]
 		signal, ok := view.Signals[d.ID]
-		if !found || !ok || seen[d.ID] || d.ProjectName == "" || d.ProjectName != src.names[d.ProjectID] {
+		if !found || !ok || seen[d.ID] || d.RouteKey == "" || d.ProjectName == "" || d.ProjectName != src.names[d.ProjectID] {
 			return elapsed, errors.New("实例或项目摘要串项")
 		}
 		seen[d.ID] = true

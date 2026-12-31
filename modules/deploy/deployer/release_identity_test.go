@@ -450,3 +450,55 @@ func TestFirstDeploymentAndManualRecovery(t *testing.T) {
 		t.Fatalf("手工回滚误报健康 %+v %v", manual, err)
 	}
 }
+
+// TestRollbackDirectoryScope 接收 t（*testing.T），无返回值。隔离目录模拟版本混入文件、链接、换行和重名。
+// 验证清单读取与执行都拒绝改名或跟随链接，版本漂移、意外切换或在外部目录解压时终止测试。
+func TestRollbackDirectoryScope(t *testing.T) {
+	eng, _, dep, _ := releaseFixture(t)
+	root := filepath.Join(dep.RemoteDir, "releases")
+	for _, name := range []string{"正式 1", " 正式 1", "多行\n目录", "制表\t目录"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "文件"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "链接")); err != nil {
+		t.Fatal(err)
+	}
+	list, err := eng.ListRemoteReleasesChecked(t.Context(), dep.ID, dep.UpdatedAt)
+	if err != nil || len(list) != 1 || list[0] != "正式 1" {
+		t.Fatal("目录读取错误", list, err)
+	}
+	if _, err := eng.ListRemoteReleasesChecked(t.Context(), dep.ID, dep.UpdatedAt.Add(-1)); err == nil {
+		t.Fatal("接受了过期实例版本")
+	}
+	if rel, err := eng.Rollback(t.Context(), dep.ID, " 正式 1", nil); err == nil || rel != nil {
+		t.Fatal("回滚改写了确认时的目录名", rel, err)
+	}
+
+	// 版本目录自身为普通目录时，上级链接同样不能被接管。移动只发生在本次临时站点内部。
+	moved := root + "-moved"
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.ListRemoteReleases(t.Context(), dep.ID); err == nil {
+		t.Fatal("目录链接被当成有效清单")
+	}
+	if _, err := eng.Rollback(t.Context(), dep.ID, "正式 1", nil); err == nil {
+		t.Fatal("允许回滚到链接下的目录")
+	}
+	if _, err := eng.Deploy(t.Context(), dep.ID, deployer.DeployOptions{SkipBuild: true}, nil); err == nil {
+		t.Fatal("首次发布允许写入链接下的目录")
+	}
+	if rows, err := os.ReadDir(moved); err != nil || len(rows) != 6 {
+		t.Fatal("链接外的目录被改写", rows, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dep.RemoteDir, "current")); !os.IsNotExist(err) {
+		t.Fatal("意外切换了当前版本", err)
+	}
+}

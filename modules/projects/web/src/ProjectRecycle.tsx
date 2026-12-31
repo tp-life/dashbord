@@ -1,8 +1,9 @@
 /** 项目批次操作只保留当前窗口的预览，切换目标、服务端冲突或窗口关闭时必须重新查询。 */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { RecycledGroups, useProjectGroups, type GroupController } from './ProjectGroups'
 import { ReferenceImpact } from './ReferenceImpact'
 import { Loader2, RotateCcw, Trash2 } from 'lucide-react'
+import { useResourceSuspension, useResourceWindow } from './useResourceVisibility'
 import { RecycleRow } from './RecycleRow'
 import { checkedProjectImpact, recycleWarning, type ProjectImpact } from './recycleReceipt'
 import { api, Dialog, Notice, Page, PageHeader, useLiveEvent, useShell } from './runtime'
@@ -33,10 +34,19 @@ export function ProjectBatchDialog({ id, batch, onClose, onDone }: {
   const path = '/api/projects-hub/' + encodeURIComponent(id) + '/recycle/'
   const label = batch ? '恢复项目' : '移入回收站'
 
+  const preview = useRef<AbortController | null>(null)
+  // 预览失效不取消已提交的写入。等待原回执期间禁用重读，防止用另一批项目的结果覆盖写入提示。
+  useResourceSuspension(() => {
+    preview.current?.abort()
+    setValue(undefined)
+    if (!writing.current) setError('页面已离开，请重新预览项目影响')
+  })
   // 只允许当前请求填充预览。恢复列表中的旧行不能主动切换到同一项目的新批次。
-  useEffect(() => {
+  useLayoutEffect(() => {
     const control = new AbortController()
     mounted.current = true
+    preview.current = control
+    if (document.hidden) return () => { mounted.current = false; control.abort() }
     setError('')
     setValue(undefined)
     void api<ProjectImpact>(path + 'preview', { signal: control.signal, cache: 'no-store' }).then(result => {
@@ -52,7 +62,7 @@ export function ProjectBatchDialog({ id, batch, onClose, onDone }: {
   const blocked = !batch && !!(value?.active || deploy?.jobs)
   /** 无参数，提交已确认的预览，返回 Promise。写入不跟随页面卸载取消，部分登记成功只提示，不自动重放。 */
   const submit = async () => {
-    if (!value || value.id !== id || value.batch !== batch || blocked || writing.current) return
+    if (document.hidden || preview.current?.signal.aborted || !value || value.id !== id || value.batch !== batch || blocked || writing.current) return
     writing.current = true
     setBusy(true)
     try {
@@ -116,10 +126,12 @@ export function ProjectRecycle({ onReload, groups, inline = false }: { onReload:
   const [more, setMore] = useState(false)
   const [loading, setLoading] = useState(false)
   const request = useRef<AbortController | null>(null)
+  const { visibility, isCurrent } = useResourceWindow()
 
   /** 按可选末行 after 读取下一页，返回 Promise。刷新会取消旧的分页请求，避免移除的行重新出现。 */
   const load = useCallback(async (after?: RecycledProject) => {
     request.current?.abort()
+    if (!visibility || document.hidden) return
     const control = new AbortController()
     request.current = control
     setLoading(true)
@@ -134,7 +146,7 @@ export function ProjectRecycle({ onReload, groups, inline = false }: { onReload:
       if (control.signal.aborted) return
       // 暂时断网可以继续展示旧数据。权限撤销时必须清掉当前工作区缓存的名称和标识。
       const status = (e as { status?: number })?.status
-      if (status === 401 || status === 403) {
+      if (status === 401 || status === 403 || status === 409) {
         setRows([])
         setMore(false)
       }
@@ -142,13 +154,18 @@ export function ProjectRecycle({ onReload, groups, inline = false }: { onReload:
     } finally {
       if (!control.signal.aborted) setLoading(false)
     }
-  }, [])
+  }, [visibility])
 
-  useEffect(() => {
-    if (!open || target) return
+  // 进入后台或重新取得连接时撤下旧名称及展开的设备状态。已发出的写入独立完成，恢复后只读取。
+  useLayoutEffect(() => {
+    setRows([])
+    setMore(false)
+    setLoading(false)
+    setError('')
+    if (!open || target || !visibility) return
     void load()
     return () => request.current?.abort()
-  }, [open, target, load])
+  }, [open, target, load, visibility])
   useLiveEvent(event => {
     if (!writing.current && open && !target && (event.type === 'projects.changed' || event.type === 'reset')) void load()
   })
@@ -156,22 +173,23 @@ export function ProjectRecycle({ onReload, groups, inline = false }: { onReload:
   /** 接收 row（选中的项目批次）和 confirmation（本次预检摘要），返回提交完成的 Promise。
    * 写入期间暂停分页和事件刷新。请求结果不明时只重新读取，避免自动重试不可撤销的操作。 */
   async function cleanup(row: RecycledProject, confirmation: string) {
-    if (writing.current || loading) return
+    if (writing.current || loading || !isCurrent()) return
     writing.current = true
     setSaving(true)
     try {
       const result = await api<{ ok: boolean; warning?: string }>('/api/projects-hub/' + encodeURIComponent(row.id) + '/recycle/cleanup', {
         method: 'POST', body: JSON.stringify({ kind: 'project', id: row.id, batch: row.batch, confirmation }),
       })
+      if (!isCurrent()) return
       const warning = recycleWarning(result)
       setRows(previous => previous.filter(item => item.id !== row.id || item.batch !== row.batch))
       notify(warning || '已永久清理「' + row.name + '」及关联计划', !!warning)
     } catch (e) {
-      notify(e instanceof Error ? e.message : '清理结果未确认，请重新核对项目和同步状态', true)
+      if (isCurrent()) notify(e instanceof Error ? e.message : '清理结果未确认，请重新核对项目和同步状态', true)
     } finally {
       writing.current = false
       setSaving(false)
-      void load()
+      if (isCurrent()) void load()
       void onReload().catch(() => notify('项目列表刷新失败，请重新加载', true))
     }
   }

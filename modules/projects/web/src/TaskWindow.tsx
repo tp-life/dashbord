@@ -1,4 +1,4 @@
-/** 看板只挂载视口附近的卡片。分段高度、焦点和拖动保留范围是本机视图状态，不写入同步或备份。 */
+/** 看板和甘特图只挂载视口附近的任务。分段高度、焦点和拖动保留范围是本机视图状态，不写入同步或备份。 */
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Task } from './api'
 import type { BoardColumn } from './boardColumns'
@@ -90,11 +90,22 @@ export function TaskWindows({ rows, pin, focusKey, render }: {
   focusKey?: string
   render: (task: Task, index: number) => ReactNode
 }) {
-  const [focused, setFocused] = useState<number>()
-  const pinned = useMemo(() => pin ? rows.findIndex(task => task.id === pin) : -1, [pin, rows])
   // 快捷键连续移动时复用本列索引，避免每次定位都为上万张卡片重新编码复合键。
   const positions = useMemo(() => new Map(rows.map((task, index) => [taskKey(task), index])), [rows])
   const target = focusKey ? positions.get(focusKey) ?? -1 : -1
+  return <TaskSegments rows={rows} pin={pin} target={target} render={render} />
+}
+
+/** 接收 rows（包含稳定标识的有序任务数组）、pin（操作中的可选标识）、target（可选焦点下标）和 render（单项渲染函数）。
+ * 返回按视口挂载的任务段。看板另有快捷键索引，甘特图只需要保留编辑或拖动中的行。找不到旧标识时无需重试。 */
+export function TaskSegments<T extends { id: string }>({ rows, pin, target = -1, render }: {
+  rows: readonly T[]
+  pin?: string
+  target?: number
+  render: (row: T, index: number) => ReactNode
+}) {
+  const [focused, setFocused] = useState<number>()
+  const pinned = useMemo(() => pin ? rows.findIndex(task => task.id === pin) : -1, [pin, rows])
   return <div onBlurCapture={event => {
     if (!event.currentTarget.contains(event.relatedTarget)) setFocused(undefined)
   }}>
@@ -123,9 +134,12 @@ function TaskSegment({ count, force, activate, children }: {
   useLayoutEffect(() => {
     const node = ref.current
     if (!node || typeof IntersectionObserver === 'undefined') return
+    // 甘特图在面板内独立滚动。以窗口为根时，面板会先裁掉屏幕外的行，
+    // 导致预加载距离无法生效。直接从已挂载的节点定位滚动容器，看板仍使用窗口。
+    const root = node.closest('[data-task-scroll]')
     const observer = new IntersectionObserver(entries => {
       setNear(entries[entries.length - 1].isIntersecting)
-    }, { rootMargin: '800px 0px' })
+    }, { root, rootMargin: '800px 0px' })
     observer.observe(node)
     return () => observer.disconnect()
   }, [])

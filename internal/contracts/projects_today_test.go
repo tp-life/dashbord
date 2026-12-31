@@ -1,4 +1,4 @@
-// 宿主联验只使用项目页面消息和授权的日程能力，不引用业务包或读取各模块的存储。
+// 宿主联验通过项目页面消息、授权日程能力和通用同步适配器核对任务与时间块，不读取业务私表。
 package contracts_test
 
 import (
@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tp-life/workbench/broker"
+	"github.com/tp-life/workbench/events"
+	"github.com/tp-life/workbench/syncer"
 )
 
 // TestProjectTimelineAndToday 接收 t（*testing.T，隔离宿主），无返回值。
@@ -157,11 +159,11 @@ func TestProjectTimelineAndToday(t *testing.T) {
 	if err := e.app.Features().Set("schedule", true); err != nil {
 		t.Fatal(err)
 	}
-	// pending 无参数，返回公开能力中属于本任务的待执行块数量，能力缺失或读取失败时终止。
-	pending := func() int {
+	// pending 接收 target（隔离宿主），返回公开能力中属于本任务的待执行块数量，读取失败时终止。
+	pending := func(target hubEnv) int {
 		t.Helper()
 		type page struct{ Items []struct{ Ref string } }
-		result, err := broker.Invoke[map[string]string, page](t.Context(), e.app.Broker(), "projects", "schedule.pending_refs.v1", map[string]string{"after": ""})
+		result, err := broker.Invoke[map[string]string, page](t.Context(), target.app.Broker(), "projects", "schedule.pending_refs.v1", map[string]string{"after": ""})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,19 +175,32 @@ func TestProjectTimelineAndToday(t *testing.T) {
 		}
 		return n
 	}
-	if pending() != 2 {
-		t.Fatal("恢复前应保留两块未来占用")
-	}
-	e.pm.Start()
-	defer e.pm.Stop()
-	// 后台任务由生命周期启动，按可观测的能力回执等待，不假定调度延迟或自行重发写请求。
-	deadline := time.Now().Add(5 * time.Second)
-	for pending() != 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("后台未释放两块未来占用")
+	// reconcile 接收 target（隔离宿主）、want（int，待释放数量）和 late（bool，是否已经启动后才到达）。
+	// 无返回值。先确认实际占用，再等待释放，避免漏块也能通过。五秒上限小于一分钟的兜底轮询周期。
+	reconcile := func(target hubEnv, want int, late bool) {
+		t.Helper()
+		if pending(target) != want {
+			t.Fatal("核对前的未来占用数量不符", want)
 		}
-		time.Sleep(10 * time.Millisecond)
+		if late {
+			// 手动合入适配器不会经过宿主同步引擎，补发相同的公开刷新通知，不能重启后台掩盖漏唤醒。
+			target.app.Bus().Publish(events.Event{Source: "sync", Type: "schedule.changed"})
+		} else {
+			// 保持后台运行，直到重开与再次排程核对完毕。关闭先于宿主拆卸。
+			target.pm.Start()
+			t.Cleanup(target.pm.Stop)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for pending(target) != 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("后台未释放未来占用", want, late)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
+	// 先传递来源端尚未释放的时间块。若先启动本机核对，接收端会直接拿到已释放状态，无法验证乱序合入。
+	checkTodayArrivalOrder(t, e, project.ID, item.ID, now, reconcile)
+	reconcile(e, 2, false)
 	reopened := changeStatus(done, "todo")
 	preview["expected_updated_at"] = reopened.Updated
 	var after day
@@ -202,7 +217,106 @@ func TestProjectTimelineAndToday(t *testing.T) {
 	booking["selected"] = selected[1:]
 	checkDay(booking, true)
 	checkDay(booking, true)
-	if pending() != 2 {
+	if pending(e) != 2 {
 		t.Fatal("重新安排后未保留两块未来占用")
+	}
+}
+
+// checkTodayArrivalOrder 接收 t（测试环境）、source（发送宿主）、project、task（稳定标识）、
+// now（核对时刻）和 reconcile（接收宿主、预期数量、迟到标记的核对回调），无返回值。只传递同步协议记录，
+// 检查两个模块的首次到达顺序及运行中补到的未来块。缺少版本、丢失已开始的块或误删历史时失败。
+func checkTodayArrivalOrder(t *testing.T, source hubEnv, project, task string, now time.Time, reconcile func(hubEnv, int, bool)) {
+	t.Helper()
+	ctx := t.Context()
+	opts := syncer.ExportOpts{DeviceID: "sender"}
+	clock := syncer.NewClock(opts.DeviceID)
+	var tasks, blocks []syncer.ChangeRecord
+	// 项目归属先于任务，跨模块通道独立。发送端的账本尚未推送，补上正常日志封装时分配的设备与时钟。
+	for _, key := range [][2]string{{"project", project}, {"task", task}} {
+		row, err := source.pm.SyncAdapter().ExportEntity(ctx, key[0], key[1], opts)
+		if err != nil || row == nil {
+			t.Fatal("项目同步记录缺失", key[0], err)
+		}
+		row.DeviceID, row.HLC, row.At = opts.DeviceID, clock.Next(), time.Now().UTC()
+		tasks = append(tasks, *row)
+	}
+	rows, err := source.sm.SyncAdapter().ExportAll(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.EntityType == "time_block" {
+			row.DeviceID, row.HLC, row.At = opts.DeviceID, clock.Next(), time.Now().UTC()
+			blocks = append(blocks, row)
+		}
+	}
+	if len(blocks) != 3 {
+		t.Fatal("发送端应含三块执行时间")
+	}
+	// 按绝对起点挑选迟到样本，不假设导出顺序。验收时仍按原身份回读全部三块。
+	type projection struct {
+		Start   time.Time `json:"start_at"`
+		End     time.Time `json:"end_at"`
+		Version time.Time `json:"external_version"`
+		Status  string    `json:"status"`
+	}
+	var initial, late []syncer.ChangeRecord
+	for _, row := range blocks {
+		var block projection
+		if err := json.Unmarshal(row.Payload, &block); err != nil {
+			t.Fatal(err)
+		}
+		if block.Start.After(now) && len(late) == 0 {
+			late = append(late, row)
+		} else {
+			initial = append(initial, row)
+		}
+	}
+	for _, first := range []string{"projects", "schedule"} {
+		target := newHubEnv(t)
+		// 无参时钟返回相同的绝对时刻，不依赖接收端时区。启动前固定，后台退出前不再改写。
+		target.sm.SetClock(func() time.Time { return now })
+		device := "receiver-" + first
+		apply := syncer.ApplyOpts{LocalDeviceID: device, Clock: syncer.NewClock(device), ApplyMode: "auto"}
+		// deliver 接收 ad（模块注册的通用适配器）和 records（该通道的首批记录），无返回值。
+		// 每份记录均为首次到达，不能用另一个模块的基线替代。推迟合入或出现冲突均不算成功。
+		deliver := func(ad syncer.Adapter, records []syncer.ChangeRecord) {
+			t.Helper()
+			for _, row := range records {
+				apply.Clock.Observe(row.HLC)
+				result, err := ad.ApplyRemote(ctx, row, nil, apply)
+				if err != nil || !result.Applied || result.Deferred || result.Conflict != nil {
+					t.Fatal("首次合入失败", first, row.EntityType, err)
+				}
+			}
+		}
+		if first == "projects" {
+			deliver(target.pm.SyncAdapter(), tasks)
+			deliver(target.sm.SyncAdapter(), initial)
+			reconcile(target, 1, false)
+			// 第一块释放成功证明启动扫描已经读完当前唯一一页。下一块只能由后续信号触发核对。
+			deliver(target.sm.SyncAdapter(), late)
+			reconcile(target, 1, true)
+		} else {
+			deliver(target.sm.SyncAdapter(), blocks)
+			deliver(target.pm.SyncAdapter(), tasks)
+			reconcile(target, 2, false)
+		}
+		// 仅数未来占用无法区分释放、删除和错误移动。逐项核对同一标识的状态、原时段与来源版本。
+		for _, row := range blocks {
+			got, err := target.sm.SyncAdapter().ExportEntity(ctx, row.EntityType, row.EntityID, syncer.ExportOpts{})
+			var before, after projection
+			if err != nil || got == nil || json.Unmarshal(row.Payload, &before) != nil || json.Unmarshal(got.Payload, &after) != nil {
+				t.Fatal("时间块历史缺失", first, err)
+			}
+			// 便携载荷省略默认 planned 状态。只有未来两块可以由默认状态改成已释放。
+			if before.Start.After(now) {
+				before.Status = "released"
+			}
+			if before.Version.IsZero() || !before.Version.Equal(after.Version) || !before.Start.Equal(after.Start) ||
+				!before.End.Equal(after.End) || before.Status != after.Status {
+				t.Fatal("执行时段、来源版本或释放状态不符", first)
+			}
+		}
 	}
 }

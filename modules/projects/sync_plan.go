@@ -306,9 +306,18 @@ func (a *ProjectsAdapter) applyPlan(ctx context.Context, rec syncer.ChangeRecord
 			return zero, err
 		}
 	}
+	// 旧设备升级时，原库里的完成时间可能比已发布的秒级摘要精确。只给整条胜负判定
+	// 和重放确认使用比较副本。字段合并、删除保护和生命周期核对仍读取原始账本。
+	comparison := base
+	if patch == nil && local != nil && rec.EntityType == "task" && !rec.Deleted && rec.BaseHLC != "" {
+		comparison, err = local.completionReplayBase(base, prior.Hash)
+		if err != nil {
+			return zero, err
+		}
+	}
 	var useRemote, remove bool
 	res, err := syncer.ApplyStandardLWW(syncer.LWWEntitySpec{
-		Module: SyncModProjects, EntityType: rec.EntityType, Rec: rec, Base: base, Opts: opts,
+		Module: SyncModProjects, EntityType: rec.EntityType, Rec: rec, Base: comparison, Opts: opts,
 		// 无参数，返回事务中已读取的本机记录及标签，无额外数据库调用或异常。
 		LoadLocal: func() (bool, string, json.RawMessage, string, error) {
 			return local != nil, prior.Hash, prior.Payload, label, nil
@@ -442,9 +451,33 @@ func (a *ProjectsAdapter) applyPlan(ctx context.Context, rec syncer.ChangeRecord
 	res.NeedsPush = merged.Hash != rec.Hash
 	res.NewHash = rec.Hash
 	if patch == nil && base != nil && !base.Deleted && base.BaseHLC != "" && prior.Hash != "" && merged.Hash == prior.Hash {
-		reconcilePlanReplay(prior, rec, base, &res)
+		reconcilePlanReplay(prior, rec, comparison, &res)
 	}
 	return res, nil
+}
+
+// completionReplayBase 接收 base（*wbstore.SyncState，可能为空的旧账本）和 hash（string，本机完整任务摘要）。
+// 返回仅供本轮版本比较使用的基线或规范化错误。值接收者只修改任务副本，不写数据库或出站队列。
+func (p planVersion) completionReplayBase(base *wbstore.SyncState, hash string) (*wbstore.SyncState, error) {
+	if base == nil || base.LocalDirty || base.Deleted || base.BaseHLC == "" || base.BaseHash == "" ||
+		hash == "" || hash == base.BaseHash || p.task.DoneAt == nil || p.task.DoneAt.Nanosecond() == 0 {
+		return base, nil
+	}
+	// 旧程序在本机保存完整时刻，但上传时截到秒。只还原这一处旧格式，再核对包括
+	// 分类、工作明细和回收状态在内的整条摘要。任何其他差异仍须按未同步修改处理。
+	p.task.DoneAt = syncer.TruncTimePtr(p.task.DoneAt)
+	legacy, err := syncer.CanonicalHash(p.task)
+	if err != nil {
+		return nil, err
+	}
+	if legacy != base.BaseHash {
+		return base, nil
+	}
+	// 不把旧分支的冲突备份登记为新编辑，否则同轮随后到达的人工决议会被临时时钟挡住。
+	// 仅替换比较摘要，不截断实际完成时间，避免影响同一秒内的排程释放和恢复。
+	clean := *base
+	clean.BaseHash = hash
+	return &clean, nil
 }
 
 // reconcilePlanReplay 接收 prior、rec（本机和已核验字段的远端记录）、base（同步账本）和 res（回执指针）。

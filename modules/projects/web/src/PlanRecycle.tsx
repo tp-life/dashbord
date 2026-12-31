@@ -1,6 +1,7 @@
 /** 项目看板的回收站。按用户展开的范围拉取摘要，恢复前再次提交原批次和行版本。 */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Loader2, RotateCcw, Trash2 } from 'lucide-react'
+import { useResourceWindow } from './useResourceVisibility'
 import { RecycleRow } from './RecycleRow'
 import { recycleWarning } from './recycleReceipt'
 import { Dialog, Notice, useLiveEvent, useShell } from './runtime'
@@ -28,6 +29,7 @@ function RecycleDialog({ projectId, onChanged, onClose }: { projectId: string; o
   const [error, setError] = useState('')
   const [saving, setSaving] = useState('')
   const [cleaning, setCleaning] = useState(false)
+  const { visibility, isCurrent } = useResourceWindow()
   const request = useRef<AbortController | null>(null)
   const writing = useRef(false)
   const mounted = useRef(false)
@@ -35,6 +37,7 @@ function RecycleDialog({ projectId, onChanged, onClose }: { projectId: string; o
   /** 接收可选上页末项 after，返回加载 Promise。新请求取消旧查询，防止恢复后迟到的分页将旧项加回。 */
   const load = useCallback(async (after?: RecycledPlanItem) => {
     request.current?.abort()
+    if (!visibility || document.hidden) return
     const control = new AbortController()
     request.current = control
     setLoading(true)
@@ -45,14 +48,23 @@ function RecycleDialog({ projectId, onChanged, onClose }: { projectId: string; o
       setItems(prev => after ? [...prev, ...page.items] : page.items)
       setMore(page.more)
     } catch (e) {
-      if (!control.signal.aborted) setError(e instanceof Error ? e.message : '回收站加载失败')
+      if (control.signal.aborted) return
+      // 失去访问资格或恢复代次变化时，不能沿用已缓存的任务名称和批次。
+      if ([401, 403, 409].includes((e as { status?: number })?.status || 0)) {
+        setItems([])
+        setMore(false)
+      }
+      setError(e instanceof Error ? e.message : '回收站加载失败')
     } finally {
       if (!control.signal.aborted) setLoading(false)
     }
-  }, [projectId])
+  }, [projectId, visibility])
 
   // 卸载时只取消读取。已发送的变更需要等待服务端回执，不能因切换项目重复写入。
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setItems([])
+    setMore(false)
+    setError('')
     mounted.current = true
     void load()
     return () => { mounted.current = false; request.current?.abort() }
@@ -65,7 +77,7 @@ function RecycleDialog({ projectId, onChanged, onClose }: { projectId: string; o
    * 未传确认参数时才走恢复。请求失败保留错误和原行，登记延迟视为已提交并提示，不重复删除。 */
   const submit = async (item: RecycledPlanItem, confirmation?: string) => {
     const cleanup = confirmation !== undefined
-    if (writing.current || loading || (cleanup && !confirmation)) return
+    if (!isCurrent() || writing.current || loading || (cleanup && !confirmation)) return
     writing.current = true
     setCleaning(cleanup)
     setSaving(item.lifecycle.batch)
@@ -74,13 +86,13 @@ function RecycleDialog({ projectId, onChanged, onClose }: { projectId: string; o
       const receipt = cleanup
         ? await planApi.cleanupPlan(projectId, item, confirmation)
         : await planApi.restore(projectId, item)
-      if (!mounted.current) return
+      if (!mounted.current || !isCurrent()) return
       const warning = recycleWarning(receipt)
       notify(warning || (cleanup ? '已永久清理「' : '已恢复「') + item.title + '」', !!warning)
       onChanged()
       await load()
     } catch (e) {
-      if (mounted.current) setError(e instanceof Error ? e.message : cleanup ? '清理结果未确认，请刷新回收站' : '恢复失败')
+      if (mounted.current && isCurrent()) setError(e instanceof Error ? e.message : cleanup ? '清理结果未确认，请刷新回收站' : '恢复失败')
     } finally {
       writing.current = false
       if (mounted.current) setSaving('')

@@ -39,6 +39,23 @@ func TestTaskDraftScopeAndReplay(t *testing.T) {
 		return reply
 	}
 	first := scope()
+	// 第一次解析仍是原账号，读取密钥后模拟身份切换。拒绝时不能把范围或解密密钥写入错误响应。
+	original := m.DraftOwner
+	reads := 0
+	// 接收模拟请求，按读取顺序返回账号，无并发写入或异常。
+	m.DraftOwner = func(*http.Request) string {
+		reads++
+		if reads == 1 {
+			return owner
+		}
+		return "B"
+	}
+	switched := httptest.NewRecorder()
+	router.ServeHTTP(switched, httptest.NewRequest(http.MethodGet, "/projects-hub/drafts/v1", nil))
+	m.DraftOwner = original
+	if switched.Code != 403 || bytes.Contains(switched.Body.Bytes(), []byte(first.ID)) || bytes.Contains(switched.Body.Bytes(), []byte(first.Key)) {
+		t.Fatal("切换账号后草稿握手未被安全拒绝", switched.Code)
+	}
 	// submit 接收 body（草稿请求）和 status（预期状态），返回已确认任务。异常时终止当前测试。
 	submit := func(body any, status int) Task {
 		t.Helper()

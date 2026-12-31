@@ -18,6 +18,10 @@ test('源码的文件历史和逐行来源必须来自原工作树和同一次�
   const location = { ...first, path: 'dir/[sample]', mode: 'blame', skip: 200 }
   const response = { ...location, entry: { name: location.path }, lines: ['one'], origins: [{ sha: head }] }
   assert.ok(sourcePageMatches(location, response))
+  const selected = { ...location, object: '1'.repeat(40) }
+  assert.equal(sourcePageMatches(selected, response), false)
+  assert.equal(sourcePageMatches(selected, { ...response, entry: { name: location.path, object: '2'.repeat(40) } }), false)
+  assert.ok(sourcePageMatches(selected, { ...response, entry: { name: location.path, object: selected.object } }))
   for (const patch of [{ workspace: 'new' }, { head: 'b'.repeat(40) }, { mode: 'history' }, { skip: 0 },
     { entry: { name: 'other' } }, { path: 'other' }, { origins: [] }]) {
     assert.equal(sourcePageMatches(location, { ...response, ...patch }), false)
@@ -25,6 +29,26 @@ test('源码的文件历史和逐行来源必须来自原工作树和同一次�
   const history = { ...location, mode: 'history', skip: 0 }
   assert.ok(sourcePageMatches(history, { ...history, entry: response.entry }))
   assert.equal(sourcePageMatches({ ...history, workspace: undefined }, { ...history, entry: response.entry }), false)
+})
+
+/** 无参数与返回值。提交侧大小可以延后读取，工作树侧不能以同名文件替换原对象。任一错位详情通过时断言失败。 */
+test('比较详情核对对象号、文件大小和工作树修改时间', () => {
+  const left = { mode: '100644', object: '1'.repeat(40), size: 0 }
+  const right = { mode: '100644', size: 32, modified: 123 }
+  const item = { path: 'sample', status: 'M', left, right }
+  const view = { workspace, base: head, target: 'worktree', version: 'v1' }
+  /** 输入 detail（两侧详情对象）与 original（可选原始清单条目），返回能否显示该响应，无异常。 */
+  function accepts(detail, original = item) {
+    return compareViewMatches({ kind: 'commit', ref: head }, { kind: 'worktree', ref: '' }, item.path,
+      { ...view, items: [original] }, { ...view, detail })
+  }
+  assert.ok(accepts({ ...item, left: { ...left, size: 64 } }))
+  assert.equal(accepts({ ...item, left: { ...left, object: '2'.repeat(40) } }), false)
+  assert.equal(accepts({ ...item, right: { ...right, size: 0 } }), false)
+  assert.equal(accepts({ ...item, right: { ...right, modified: 124 } }), false)
+  // 缺失的一侧由清单的零对象转换为空对象，正常的新增和删除仍须可读。
+  const added = { ...item, status: 'A', left: { mode: '000000', object: '0'.repeat(40) } }
+  assert.ok(accepts({ ...added, left: { mode: '000000' } }, added))
 })
 
 /** 无参数及返回值。比较不能使用错误方向、错位文件、其他清单或其他目录的同名文件，工作树与索引不可混用。 */

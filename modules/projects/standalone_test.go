@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tp-life/workbench/events"
 	"github.com/tp-life/workbench/moduletest"
 	"github.com/tp-life/workbench/syncer"
 )
@@ -19,6 +20,24 @@ func TestProjectsStandalone(t *testing.T) {
 	m := New(h.Store())
 	if err := app.Register(m); err != nil {
 		t.Fatal(err)
+	}
+	// 在启动后台前同步投递，确定本机释放和无关同步不会引发循环。只观察唤醒，不依赖轮询时间。
+	app.Bus().Publish(events.Event{Source: "schedule", Type: TypeScheduleChanged})
+	app.Bus().Publish(events.Event{Source: "sync", Type: "todos.changed"})
+	if len(m.scheduleWake) != 0 {
+		t.Fatal("非排程同步触发了重新核对")
+	}
+	for _, typ := range []string{TypeProjectsChanged, TypeScheduleChanged} {
+		app.Bus().Publish(events.Event{Source: "sync", Type: typ})
+		app.Bus().Publish(events.Event{Source: "sync", Type: typ})
+		select {
+		case <-m.scheduleWake:
+		default:
+			t.Fatal("同步刷新未唤醒核对", typ)
+		}
+		if len(m.scheduleWake) != 0 {
+			t.Fatal("重复刷新应合并为一次核对", typ)
+		}
 	}
 	// 纯项目设备只声明自己的通道。没有部署表时仍可导出项目，但不能把历史实例当作已删除。
 	parts := app.SyncModules()

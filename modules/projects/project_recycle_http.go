@@ -104,9 +104,19 @@ func (m *Module) handleRecycledProjects(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	// 分页读可能跨越账号切换或整机恢复。每页独立核对读取窗口，失效时不交付项目及任务标题。
+	owner := m.windowReader(r)
+	if owner == "" {
+		writeErr(w, http.StatusConflict, errors.New("回收站访问范围已变化"))
+		return
+	}
 	items, err := m.st.recycledProjects(r.Context(), before, id)
 	if err != nil {
 		writeErr(w, 500, errors.New("无法读取项目回收站"))
+		return
+	}
+	if owner != m.windowReader(r) || r.Context().Err() != nil {
+		writeErr(w, http.StatusConflict, errors.New("请重新读取当前工作区的回收站"))
 		return
 	}
 	more := len(items) > 50

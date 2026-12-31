@@ -67,3 +67,30 @@ export function matchesAnswer(approved: Evidence, answer: Answer) {
   }
   return true
 }
+
+/** 接收 raw（不可信的停止响应）与 project（停止请求的项目编号），返回是否确认本机该项目已撤权。
+ * 不使用布尔值以外的真值，旧版或其他项目的回执统一显示待核实，不会自动重发停止请求。 */
+export function matchesStop(raw: unknown, project: string): boolean {
+  const result = raw as Record<string, unknown> | null
+  return !!project && result?.project_id === project && result.revoked === true
+}
+
+/** 接收 expected（请求时已核对的窗口）和 actual（响应中的窗口），返回项目、任务及授权版本是否全部相符。
+ * 同一任务在账号或停止代次变化后也会换版。缺失回显的旧服务不能继续交付材料，无异常。 */
+export function sameAssistantSession(expected?: AssistantSession, actual?: AssistantSession): boolean {
+  return !!expected && !!actual && matchesSession(actual, expected.project_id, expected.task_id) && actual.revision === expected.revision
+}
+
+/** 交接文档的范围在请求发出时固定。编辑正文在预览时会脱敏，只有最终下载时才能按原样比较。 */
+export type BriefScope = {
+  session?: AssistantSession; tree_version: string; level: string; template: string; template_id: string
+  instructions: boolean; targets: string
+}
+
+/** 接收 result（脱敏文档响应）和 scope（原始选择），返回是否允许展示或另行核对下载，字段不全时返回假。 */
+export function matchesBrief(result: BriefScope & { body: string }, scope: BriefScope): boolean {
+  return !!result && sameAssistantSession(scope.session, result.session) && !!scope.tree_version &&
+    result.tree_version === scope.tree_version && result.level === scope.level && result.template === scope.template &&
+    result.template_id === scope.template_id && result.instructions === scope.instructions && result.targets === scope.targets &&
+    typeof result.body === 'string' && !!result.body.trim()
+}

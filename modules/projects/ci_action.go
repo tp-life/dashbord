@@ -223,7 +223,8 @@ func (m *Module) handleCICommand(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{
-			"approval": token, "repository": rr.WebURL, "account": rr.AccountName,
+			// 预览与运行列表沿用同一仓库地址格式，避免清理后链接和原始地址被当成不同目标。
+			"approval": token, "repository": collabWebURL(rr.WebURL), "account": rr.AccountName,
 			"sha": run.HeadSHA, "branch": run.HeadBranch, "attempt": run.RunAttempt, "run_id": id,
 			"source": in.Source, "revision": in.Revision, "action": in.Action,
 		})

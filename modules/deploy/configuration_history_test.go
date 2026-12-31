@@ -68,7 +68,7 @@ func TestConfigurationCopyReview(t *testing.T) {
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, endpoint, nil))
 		var view configurationView
 		if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-store" || strings.Contains(w.Body.String(), "private-") || json.Unmarshal(w.Body.Bytes(), &view) != nil ||
-			!view.Copyable || view.Confirmation == "" || view.ExpiresAt == nil || !view.ExpiresAt.After(time.Now()) {
+			view.Deployment != s.dep.ID || view.SampledAt.IsZero() || !view.Copyable || view.Confirmation == "" || view.ExpiresAt == nil || !view.ExpiresAt.After(time.Now()) {
 			t.Fatalf("配置历史响应缺少有效确认或泄露敏感内容，状态 %d", w.Code)
 		}
 		return view.Confirmation
@@ -84,6 +84,18 @@ func TestConfigurationCopyReview(t *testing.T) {
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, endpoint+"/copy", bytes.NewReader(body)))
 		if w.Code != want || w.Header().Get("Cache-Control") != "private, no-store" || strings.Contains(w.Body.String(), "private-") {
 			t.Fatalf("配置复制应返回 %d，实际 %d 或响应泄密", want, w.Code)
+		}
+		if want == 200 {
+			var result struct {
+				Deployment string    `json:"deployment_id"`
+				Revision   string    `json:"revision"`
+				Draft      time.Time `json:"draft"`
+				Updated    time.Time `json:"updated_at"`
+			}
+			if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Deployment != s.dep.ID || result.Revision != s.history.ReleaseID ||
+				!result.Draft.Equal(s.dep.UpdatedAt) || !result.Updated.After(result.Draft) {
+				t.Fatal("复制回执未绑定实例、历史及前后草稿版本")
+			}
 		}
 	}
 	submit("", 409)

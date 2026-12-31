@@ -23,10 +23,11 @@ export function checkRunPage(page: CIRunPage, source: string, provider: string, 
   return page
 }
 
-/** 接收 plan（CIApproval，预览）、source（来源摘要）、run（选定尝试）和 action（确认操作）。
- * 返回票据是否可展示。同号运行可能出现在不同仓库或不同尝试，缺少来源、版本或动作回显时拒绝，无异常。 */
-export function matchesApproval(plan: CIApproval, source: string, run: WorkflowRun, action: CIAction): boolean {
+/** 接收 plan（CIApproval，预览）、source（来源摘要）、run（选定尝试）、action（确认操作）与 repository（当前仓库网址）。
+ * 返回票据是否可展示。同号运行可能出现在不同仓库或不同尝试，来源摘要和可见的仓库地址都须一致，无异常。 */
+export function matchesApproval(plan: CIApproval, source: string, run: WorkflowRun, action: CIAction, repository?: string): boolean {
   return typeof plan?.approval === 'string' && !!plan.approval.trim() && !!source && plan.source === source && exactRun(run) &&
+    !!repository && plan.repository === repository &&
     !!run.revision && plan.revision === run.revision && plan.action === action && plan.run_id === run.id &&
     plan.sha === run.head_sha && plan.branch === run.head_branch && plan.attempt === run.run_attempt
 }

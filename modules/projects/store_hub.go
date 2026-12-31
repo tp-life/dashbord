@@ -39,6 +39,10 @@ func normalizeProjectLinks(in []ProjectLink) []ProjectLink {
 	return profile.Links(in)
 }
 
+// 所有本机目录写入口共用两次相同的路径参数。SQLite 在同一行更新前计算右侧表达式，
+// 改绑时原子清空旧工作区缓存，重存原路径则保留首次发现时间。缓存仅属本机，不写同步或备份。
+const localBindingColumns = "git_cache_json=CASE WHEN local_dir=? THEN git_cache_json ELSE '{}' END, local_dir=?"
+
 // projectMetaColumns 将 m（已限定写入范围的项目字段）转换为固定赋值片段和参数，无数据库访问或异常。
 // 仅更新实际提供的列，避免无关资料变更重设账号绑定时间或清掉仍待登记的解绑记录。
 func projectMetaColumns(m ProjectMeta) ([]string, []any) {
@@ -57,7 +61,9 @@ func projectMetaColumns(m ProjectMeta) ([]string, []any) {
 		add("kind", k)
 	}
 	if m.LocalDir != nil {
-		add("local_dir", strings.TrimSpace(*m.LocalDir))
+		dir := strings.TrimSpace(*m.LocalDir)
+		sets = append(sets, localBindingColumns)
+		args = append(args, dir, dir)
 	}
 	if m.RepoRemote != nil {
 		add("repo_remote", repository.PortableRemote(*m.RepoRemote))
@@ -103,6 +109,13 @@ func projectMetaColumns(m ProjectMeta) ([]string, []any) {
 // 返回更新后的 *Project，记录缺失或数据库异常时返回 error。
 // 单次 UPDATE 仅改指定列，无需额外加锁。相同字段并发编辑沿用最后写入者生效的语义。
 func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
+	return s.updateProjectMeta(id, m, nil)
+}
+
+// updateProjectMeta 接收 id（项目标识）、m（更新字段）、expectedDir（可选的采样目录字符串指针）。
+// 返回更新后项目或写入错误。Git 探测在数据库事务外执行，因此把原目录条件放在同一条更新中，
+// 防止旧仓库的远端资料跟随迟到的探测写入新绑定。失败时禁止用新路径重试旧结果。
+func (s *Store) updateProjectMeta(id string, m ProjectMeta, expectedDir *string) (*Project, error) {
 	if err := s.beginProjectWrite(); err != nil {
 		return nil, err
 	}
@@ -120,13 +133,21 @@ func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
 		(m.Name != nil && strings.TrimSpace(*m.Name) != "")
 	sets = append(sets, "updated_at=?")
 	args = append(args, time.Now().UTC(), id)
-	res, err := s.db.Exec(`UPDATE projects_items SET `+strings.Join(sets, ", ")+` WHERE id=? AND recycled_at IS NULL`, args...)
+	where := " WHERE id=? AND recycled_at IS NULL"
+	if expectedDir != nil {
+		where += " AND local_dir=?"
+		args = append(args, *expectedDir)
+	}
+	res, err := s.db.Exec(`UPDATE projects_items SET `+strings.Join(sets, ", ")+where, args...)
 	if err != nil {
 		return nil, err
 	}
 	if n, e := res.RowsAffected(); e != nil {
 		return nil, e
 	} else if n != 1 {
+		if expectedDir != nil {
+			return nil, repository.ErrBindingChanged
+		}
 		return nil, ErrNotFound
 	}
 	if syncFieldChanged {
@@ -138,18 +159,40 @@ func (s *Store) UpdateProjectMeta(id string, m ProjectMeta) (*Project, error) {
 	return s.GetProject(id)
 }
 
-// SetProjectGit stores the latest repository snapshot without touching updated_at.
+// SetProjectGit 接收 id（项目标识）和 g（指定快照或空值），返回缓存写入错误。
+// 保留显式设置缓存的旧接口，异步扫描通过 saveProjectGit 额外核对原目录。
 func (s *Store) SetProjectGit(id string, g *GitSnapshot) error {
+	return s.saveProjectGit(id, g, nil)
+}
+
+// saveProjectGit 接收 id（项目标识）、g（可空快照）与 expectedDir（可选的原目录字符串指针）。
+// 单条条件更新只修改本机缓存，无需额外事务或锁。目录已经变更时返回绑定错误，不更新项目版本或同步账本。
+func (s *Store) saveProjectGit(id string, g *GitSnapshot, expectedDir *string) error {
 	raw := "{}"
 	if g != nil {
-		b, err := json.Marshal(g)
+		// 提醒范围从当前目录重新派生，不信任调用者传入的摘要，也不把它留在可再生缓存中。
+		cache := *g
+		cache.RiskBinding = ""
+		b, err := json.Marshal(cache)
 		if err != nil {
 			return err
 		}
 		raw = string(b)
 	}
-	_, err := s.db.Exec(`UPDATE projects_items SET git_cache_json=? WHERE id=?`, raw, id)
-	return err
+	if expectedDir == nil {
+		_, err := s.db.Exec(`UPDATE projects_items SET git_cache_json=? WHERE id=?`, raw, id)
+		return err
+	}
+	res, err := s.db.Exec(`UPDATE projects_items SET git_cache_json=? WHERE id=? AND local_dir=? AND recycled_at IS NULL`, raw, id, *expectedDir)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return repository.ErrBindingChanged
+	}
+	return nil
 }
 
 // BindProjectLocal 接收 id、localDir、serviceType、buildCommand（均为 string），返回绑定后的项目或占用、查询及写入错误。
@@ -195,8 +238,9 @@ func (s *Store) bindProjectLocal(id, localDir, serviceType, buildCommand string,
 			bc = buildCommand
 		}
 	}
-	res, err := tx.Exec(`UPDATE projects_items SET local_dir=?, service_type=?, build_command=?, updated_at=? WHERE id=? AND recycled_at IS NULL`,
-		strings.TrimSpace(localDir), st, bc, time.Now().UTC(), id)
+	dir := strings.TrimSpace(localDir)
+	res, err := tx.Exec(`UPDATE projects_items SET `+localBindingColumns+`, service_type=?, build_command=?, updated_at=? WHERE id=? AND recycled_at IS NULL`,
+		dir, dir, st, bc, time.Now().UTC(), id)
 	if err != nil {
 		return nil, err
 	}

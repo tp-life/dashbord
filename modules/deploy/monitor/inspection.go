@@ -19,12 +19,38 @@ type HealthProbe func(context.Context, sshkit.Target, *deploymodel.Deployment) s
 // InspectInstance 接收 ctx（可取消上下文）、st（仓储）、ctrl（本机端口）、dep（已授权实例）及 probe（可选主动探活）。
 // 返回实例或读取和保存错误。取消不计为离线；十秒连接失败只标记目标不可达，不推断进程停止。
 func InspectInstance(ctx context.Context, st records.Records, ctrl LocalProcessController, dep *deploymodel.Deployment, probe HealthProbe) (*deploymodel.Deployment, error) {
+	return InspectInstanceChecked(ctx, st, ctrl, dep, probe, "")
+}
+
+// manualInspection 只包装用户手动发起的检查，统一拦截拨号失败和成功后的写入。
+// 路径摘要限于这次请求，不加入部署模型或本机同步记录，也不影响批量定时巡检的查询次数。
+type manualInspection struct {
+	records.Records
+	route string
+}
+
+// RecordInspection 接收 d（实例快照）、sample（本轮证据）和 message（固定状态说明），返回改绑或持久化错误。
+// 拨号及探活期间不持锁。写前重读全部跳板，首次登记指纹等变化也需要重新核对。实例版本仍由仓储条件更新兜底。
+func (m manualInspection) RecordInspection(d deploymodel.Deployment, sample delivery.Inspection, message string) error {
+	h, err := m.GetHost(d.HostID)
+	if err != nil || h.InspectionKey() != m.route {
+		return delivery.ErrTargetChanged
+	}
+	return m.Records.RecordInspection(d, sample, message)
+}
+
+// InspectInstanceChecked 接收 ctx（上下文）、st（仓储）、ctrl（本机控制器）、dep（实例）、probe（探活函数）及 route（页面连接路径摘要）。
+// 返回巡检后的实例或读取、目标变化、记录错误。内部定时巡检没有页面，手动巡检在建立连接前对实际使用的快照校验整条路径。
+func InspectInstanceChecked(ctx context.Context, st records.Records, ctrl LocalProcessController, dep *deploymodel.Deployment, probe HealthProbe, route string) (*deploymodel.Deployment, error) {
 	host, err := st.GetHost(dep.HostID)
 	if err != nil {
 		return nil, err
 	}
-	if host == nil || !dep.MatchesInspectionHost(host) {
+	if host == nil || !dep.MatchesInspectionHost(host) || route != "" && route != host.InspectionKey() {
 		return nil, delivery.ErrTargetChanged
+	}
+	if route != "" {
+		st = manualInspection{Records: st, route: route}
 	}
 	started := time.Now().UTC()
 	client, err := sshkit.ConnectTarget(ctx, host.Connection(), 10*time.Second)

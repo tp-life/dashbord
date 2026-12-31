@@ -34,6 +34,13 @@ type workflowStepRecord struct {
 	PID      int    `json:"pid,omitempty"`
 }
 
+// missingProcessReceipt 无参数，返回短任务的检查点是否丢失了启动身份，无异常。
+// 只对已结束调度的短任务调用。准备重试时旧进程号已清空，尝试次数不能证明新进程是否已启动。
+// 等待派发和只读复核均未执行命令，服务则由实例所有者核对，不能按短任务进程号判断。
+func (row workflowStepRecord) missingProcessReceipt() bool {
+	return row.PID <= 0 && (row.State == "running" || row.State == "unknown")
+}
+
 // workflowRecord 属于本机工作台，历史只持有流程标识、版本与结果，不复制程序参数、环境或日志。
 type workflowRecord struct {
 	ID        string                        `json:"id"`
@@ -64,11 +71,46 @@ type workflowJob struct {
 
 // workflowEngine 保护批准和运行索引。不会跨数据库写入、文件检查、进程等待或消息发布持有互斥锁。
 type workflowEngine struct {
-	last    map[string]workflowBaseline
-	mu      sync.Mutex
-	tickets map[string]workflowTicket
-	jobs    map[string]workflowJob
-	closed  bool
+	last       map[string]workflowBaseline
+	mu         sync.Mutex
+	tickets    map[string]workflowTicket
+	jobs       map[string]workflowJob
+	generation uint64
+	paused     bool
+	closed     bool
+}
+
+// setExecutionEnabled 接收 enabled（bool，项目模块是否启用），无返回值或错误。由模块生命周期锁串行调用。
+// 停用仅撤销本机临时批准与在途调度，不修改便携定义、历史记录或其他模块的服务。重新启用不能解除永久关闭。
+func (m *Module) setExecutionEnabled(enabled bool) {
+	e := &m.workflows
+	e.mu.Lock()
+	e.paused = !enabled
+	if !enabled {
+		// 清空票据只能挡住尚未确认的请求。递增代次还会拦住在途预检和已确认但尚未登记的作业。
+		e.generation++
+		clear(e.tickets)
+		for _, job := range e.jobs {
+			// 取消通知与登记、收尾决定共用一把锁。已开始收尾的作业不能改判，进程等待交给调度协程。
+			if !job.finishing {
+				job.cancel()
+			}
+		}
+	}
+	e.mu.Unlock()
+
+	// 和实际启动一样先取项目操作锁，再取批准锁。进程已入册才能越过停用边界，排队中的旧批准一律失效。
+	m.opMu.Lock()
+	m.repoBatches.setEnabled(enabled)
+	a := &m.profilePermits
+	a.mu.Lock()
+	a.paused = !enabled
+	if !enabled {
+		a.generation++
+		clear(a.entries)
+	}
+	a.mu.Unlock()
+	m.opMu.Unlock()
 }
 
 // authorize 接收 plan（重读后的设备计划）、token（预览时为空），返回单次确认值或范围变化错误。
@@ -82,6 +124,9 @@ func (e *workflowEngine) authorize(plan workflowPlan, token string) (string, err
 	defer e.mu.Unlock()
 	if e.closed {
 		return "", errors.New("工作流调度已关闭")
+	}
+	if e.paused || plan.generation != e.generation {
+		return "", errors.New("项目启用状态已变化，请重新预检")
 	}
 	now := time.Now()
 	if e.tickets == nil {
@@ -231,11 +276,12 @@ func (m *Module) startWorkflow(plan workflowPlan) (string, error) {
 	job := workflowJob{owner: plan.owner, cancel: cancel, done: make(chan struct{})}
 	engine := &m.workflows
 	engine.mu.Lock()
-	if engine.closed {
+	// 和停用共用登记锁。旧批准即使已经成功消费，也不能在重新启用后登记一个新作业。
+	if engine.closed || engine.paused || plan.generation != engine.generation {
 		engine.mu.Unlock()
 		cancel()
 		release()
-		return "", errors.New("调度器正在关闭")
+		return "", errors.New("工作流调度已关闭或项目启用状态已变化，请重新预检")
 	}
 	if engine.jobs == nil {
 		engine.jobs = map[string]workflowJob{}

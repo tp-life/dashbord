@@ -166,7 +166,7 @@ export function BranchesTab({
   return (
     <div className="space-y-5">
       {!write.available && <Notice tone="info">当前环境只能查看分支与工作树，无法切换或修改。</Notice>}
-      {project.local_dir && !project.archived && <WorktreesPanel onRun={onRun} key={JSON.stringify([project.id, project.local_dir])} writable={write.available} id={project.id} seq={seq} onBumped={onBumped} />}
+      {project.local_dir && !project.archived && <WorktreesPanel onInterrupted={onInterrupted} isCurrent={write.isCurrent} onRun={onRun} key={JSON.stringify([project.id, project.local_dir])} writable={write.available} id={project.id} seq={seq} onBumped={onBumped} />}
       {stashNote && <div role="status" className="ui-card flex flex-wrap items-center gap-3 p-3 text-xs">
         <p className="min-w-0 flex-1 break-all select-text">{stashNote}</p>
         <button type="button" className="ui-btn ui-btn-ghost" onClick={() => setStashNote('')}>关闭</button>

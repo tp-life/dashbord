@@ -103,7 +103,7 @@ export function EnvQuickModal({ target, onClose, onSaved, onNotify }: Props) {
       await submit({
         kind: 'single', mode: 'deploy', action: 'config_sync', project_id: saved.project_id, deployment_id: saved.id,
         expected_versions: { [saved.id]: confirmedVersion },
-      })
+      }, [target.deployment])
     } catch (e: any) {
       if (saved) {
         onSaved()

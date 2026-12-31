@@ -155,6 +155,14 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 丢弃首次成功回执，手动重试原决定。核对两次请求体相同，仅生成一期。逐一读回 34 项的列状态、父级、迭代和里程碑，两个目标的验收与版本保持不变。
 4. 原迭代结转后一项进入下一期，一项回待规划。原范围件数为 2/30，估算和权重均为 100%，验收仍为 0/2。另验结转历史翻页。
 
+### 万任务进度与甘特图
+
+设置 `CHROME` 后，阶段末运行 `node scripts/e2e-projects-progress.mjs bin/dashbord --timeline`。脚本在临时工作台创建一万张任务卡和四个里程碑，两组检查复用同一份数据。省略 `--timeline` 可单独复核已有版本的进度口径。
+
+1. 通过项目接口回读每张任务，再核对浏览器中的 12 组进度。整板排除父项和取消项后应完成 5,000 / 8,000 项、14,000 / 21,000 点，加权进度 54.2%。只选「基础版本」后，跨目标子项不在筛选范围，父项重新计入。筛选结果与里程碑自身统计分别核对。
+2. 展开甘特图，确认首屏没有挂载全部任务，滚至中段能看到相应编号。按标题、精确编号和不存在的编号检索，核对行数与滚动位置。只显示 #5009 时，前置 #4 仍应显示未计划警告。打开改期预览，核对目标和警告后取消，保持当前筛选。
+3. 分段组件与看板共用。同一构建再核对[离线改列与卡片拖动](#离线改列与卡片拖动)及下节双窗口改期。万任务演练核对功能，性能预算另行采样。
+
 ### 甘特图改期与今日安排
 
 阶段末在宿主契约测试中执行 [TestProjectTimelineAndToday](../../internal/contracts/projects_today_test.go)。独立工作台通过项目页面接口和日程公开能力检查归属，不直接查询业务表。临时规划时区让首次预览发生在 08:00，第一块开始 15 分钟后再核对释放结果。
@@ -165,8 +173,16 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 4. 同轮执行[日程批次](../../modules/schedule/reference_batch_test.go)、[项目回执](../../modules/projects/today_test.go)和[甘特图预览](../../modules/projects/web/tests/plan.test.mjs)用例。使用包含当前前端的程序运行 `CHROME=/path/to/chrome node scripts/e2e-projects-timeline.mjs ./bin/dashbord`。需要支持多标签切换的完整 Chrome。
 5. [双窗口演练](../../scripts/e2e-projects-timeline.mjs)在临时宿主使用早上八点所在时区。甲窗口选中空档，依次检查切换标签、断网、停用和恢复日程。每次恢复都要重新选择。乙窗口确认同一任务后，甲窗口应撤销旧选择，重新预览已安排的时间块。
 6. 甘特图先延迟预览回执并切页，再对已展示的提案断网。两次均不能批准。最后实际批准，等宿主返回成功后延迟交付回执并断网。恢复后必须提示核对结果，批准请求只有一次。核对新日期、截止、估时、旧版本拒绝和执行块的绝对起止时刻。
+7. 甲窗口确认一段未来的 30 分钟安排，收到真实成功响应后暂缓交给页面。另一任务的预览应从可安排变成不可安排。乙窗口提交任务完成，等原时段重新可用、甲窗口撤下确认框后才交付迟到的回执。旧任务版本再确认应返回 409。重开任务后仍应有 30 分钟待安排，无旧占用、无成功弹窗且甲窗口只确认一次。
+8. 阶段末一并执行 `TestTodayFinishedDuringConfirmation` 与 `TestReferenceLateCommit`。任务先结束、安排后写入时，项目应提示核对并唤醒释放，原版本仅能释放一次。重开后即使创建时钟落后也应保留新块。原操作号可补发同版本回执，版本不同须重新预览。用 `TestPhase0_IsolatedSampleFixtureAndPreUpgradeSnapshot`、`TestModuleMigrationsMatchFlagshipSchema` 和 `TestScheduleReferenceVersionSync` 核对迁移、旧快照、双端编辑与恢复。
+9. 在发送端启动释放前捕获任务和三块安排。`TestProjectTimelineAndToday` 向两份空工作台投递记录。日程先到时等两组记录到齐再启动核对。项目先到时先释放一块未来安排，再补送另一块并发布同步刷新，五秒内应完成释放。两端均应保留已开始的块、原标识、起止时间和来源版本。用 `TestProjectsStandalone` 检查刷新来源与重复信号合并，`TestTodayReleaseAfterRestore` 检查相差一纳秒的完成时间、异常版本和下一页有效块，`TestProjectTaskTypeSync` 检查离线合并、整机恢复和空轮上传量。
+10. 用 `node scripts/e2e-projects-weekly.mjs <宿主程序>` [联验周报](../../scripts/e2e-projects-weekly.mjs)。两条同名任务中的第一条倒序安排三段，重复确认后依次完成第一条、完成第二条、重开第一条。四次读取的项目完成数应为 0、1、2、1，日程完成待办与活动均为 0。每次改状态后重启临时宿主排除缓存影响。另用 [TestWeeklyTodoRecycle](../../modules/schedule/weekly_test.go) 核对两周已完成待办回收后消失，恢复后各自回到原周。 用 [TestProjectWeeklyZoneBoundary](../../modules/projects/weekly_test.go) 核对同一批任务在上海和纽约的相邻两周归属、夏令时周长与周一零点边界。
+11. 用 [TestReferenceEditLifecycle 和 TestReferenceBatchLifecycle](../../modules/schedule/reference_batch_test.go) 检查过期编辑、复制冲突、拆分第二段失败时整笔回滚，以及释放或永久删除末块后拒绝只含首段的重试。用 `TestPhase0_IsolatedSampleFixtureAndPreUpgradeSnapshot` 和 `TestScheduleReferenceVersionSync` 核对旧块段数未知、新块段数随同步与恢复保留、空轮无上传。
+12. 用 [TestScheduleLegacyBlockRoundTrip](../../internal/syncer/adapters/schedule_legacy_block_test.go) 模拟旧端接收后省略确认字段，再由旧端编辑标题。新端收到原样回传时应保留行版本，接收实际修改时保留新标题和原确认信息，双方收敛后连续两轮上传量应为零。用 [TestTimeBlockConfirmationMerge 和 TestTimeBlockConfirmationIdentity](../../modules/schedule/sync_time_block_test.go) 核对离线胜方、冲突选择出站、身份不一致和同标识旧快照恢复。另需使用实际新旧程序复核。
+13. 运行 `node scripts/e2e-projects-blocks.mjs <宿主程序>`，用[两个日程窗口](../../scripts/e2e-projects-blocks.mjs)分别暂扣一次复制和移除请求。在第二个窗口切换锁定状态后再放行，两个请求均应返回 409，并显示原因、刷新版本。拆分后一小时内留出十分钟间隔。第一次移除失效后两段均保留，用户重新移除第一段后仅第二段保留，回到项目预览应剩四十分钟。另用 `TestReferenceEditLifecycle` 核对缺少版本、已释放及正确版本的请求。
+14. 运行 `node scripts/e2e-projects-schedule-legacy.mjs <日程 v6 宿主> <日程 v4 宿主>`。在[独立工作台](../../scripts/e2e-projects-schedule-legacy.mjs)安排双段和单段任务，旧程序只接收日程并解锁其中两块。新端应接受编辑并保留确认信息，双方空轮零上传。原样重试应成功，任务改名后复用旧确认、移除尾段后以首段重试均应返回 409。旧库原地升级和空白端从头重放后应看到相同的两块和对应任务，两次重试仍被拒绝。三端的日程与项目各自再同步一轮，均应零冲突、零收发、零 PUT。 追加 `--queued` 再运行一次。旧端连续解锁和锁定后，新端一次拉取两批，要看到最后的锁定状态。旧端再分两次发布解锁和移除，接收端只补发保留的首段。
 
-本组覆盖同一宿主内的顺序操作。另需核实两端时钟偏差、确认与任务结束同时发生、时间块和任务乱序同步的结果。
+同一宿主内已覆盖安排先落库、任务结束后页面才收到回执的顺序。反向顺序仍需新版宿主联验。手动投递记录和通知无法验证同步引擎的实际时序。跨设备另查时钟偏差、同秒完成与重开、新旧端交替写入及中途乱序到达的结果。
 
 ### 双仓库同号任务交付
 
@@ -190,7 +206,7 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 ### 资料、报告与风险的来源核对
 
 1. 阶段末执行[目录与决策](../../modules/projects/knowledge_headers_test.go)、[目录与共享页回执](../../modules/projects/web/tests/knowledgePage.test.mjs)、[资料范围](../../modules/projects/activity_test.go)和[时间线分页](../../modules/projects/web/tests/activityTimeline.test.mjs)。解绑后重新选择同一主树，旧窗口提交应在调用笔记前被拒绝。跨项目解除主树后应保留其他项目的单页引用。创建途中修改任务时不重复提交。读取期间同页重绑、身份切换、时间越界和游标不前进时不交付旧内容。
-2. 执行[周期报告](../../modules/projects/reports_test.go)和[周报贡献](../../modules/projects/weekly_test.go)。同名任务交换编号或切换身份，核对正文不变但来源版本变化。检查估算点数及计划分钟均不计实际耗时。另用关闭 AI 的工作台核对下载、保存和再次打开。
+2. 执行[周期报告](../../modules/projects/reports_test.go)和[周报贡献](../../modules/projects/weekly_test.go)。同名任务交换编号、原任务改名或切换身份，核对来源版本变化。用 `node scripts/e2e-projects-reports.mjs <宿主程序>` 运行[关闭 AI 的复盘演练](../../scripts/e2e-projects-reports.mjs)，核对七类下载、周报交付数与计划分钟不计实耗。丢弃首次保存回执，恢复页面并手动重试，确认主目录只有一份报告。延后回执不能触发跨窗口跳转，改写后另存的笔记应能打开。
 3. 执行[风险汇总](../../modules/projects/risk_ci_test.go)与[本机提醒](../../modules/projects/web/tests/projectRisks.test.mjs)。读取缓存时改绑分支，确认不以空结果解除提醒。晚到的旧窗口不能清除另一窗口刚设置的 Git 或部署延后。同一证据续期后分别用新旧窗口恢复，只有看到新期限的窗口可解除。
 4. 执行[资料同步与恢复](../../modules/projects/knowledge_test.go)，对照单项和全量导出，恢复前登记的请求应被取消且旧代次不得再签发确认。资料和报告的窗口摘要应随本机恢复代次切换。另行核对整机恢复的笔记正文、已采纳决定与项目引用。
 
@@ -199,13 +215,23 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 1. 阶段末执行[问答范围](../../modules/projects/ai_answer_test.go)、[窗口来源](../../modules/projects/web/tests/assistantSession.test.mjs)和[停止与外发](../../modules/projects/ai_disclosure_test.go)。任务会话只勾选项目简介，分别在首次预览前、预览后和模型返回前修改任务，核对旧窗口不能预览、旧确认不能外发、迟到回答不会展示。切换身份、禁用项目和替换引用时核对任务归属、历史与来源隔离。在六个生成入口、提交清单、文件和笔记候选读取请求体期间停止项目或切换身份，确认旧请求不能取材或生成预览。执行[模型 HTTP 请求核对](../../modules/projects/ai_transport_test.go)，用本机模拟端点检查换账号后要求重审，实际消息与预览一致，未选任务、凭据和本机路径未进入模型消息。另行联验真实提供方和代理。
 2. 执行[交接导出](../../modules/projects/ai_handoff_export_test.go)、[模板与同步](../../modules/projects/handoff_templates_test.go)。在资料能力返回时移动工作树，检查拒绝旧起点。更换身份后尝试保存模板，编辑正文后核对预览、下载文件和本机记录的授权等级。执行[交接窗口和撤销](../../modules/projects/ai_handoff_test.go)，核对同提交切分支、切到游离状态、同路径替换克隆和停止后旧窗口再次取材。
 3. 执行[回报核对](../../modules/projects/ai_handoff_review_test.go)与[文件和回执](../../modules/projects/web/tests/handoffReport.test.mjs)。旧版对象、粘贴原文和本机文件应得到相同核对版本，重复字段、额外对象、损坏的 UTF-8 和范围变化须拒绝。核对空回报范围、摘要替换、目录外声明及授权等级变化。浏览器另验双窗口切换任务、取消等待、网络中断、模板换版及手工转交。模拟提供者和临时仓库不能证明外部代理已停止。
+4. 复用阶段构建执行 [`node scripts/e2e-projects-handoff.mjs bin/dashbord`](../../scripts/e2e-projects-handoff.mjs)。在任务中保存项目模板，分别编辑 L1 和 L2 简报，逐字节比对预览和下载文件，核对本机记录。使用简报里的回报样例填写合成提交，检查同名文件重选、粘贴、重复字段、损坏编码和目录外改动。确认 L1 不能选提交，L2 复核后只改任务草稿。同路径换克隆后拒绝旧确认，再打开新窗口，分别取消和确认停止，核对迟到的导出响应没有触发下载。
+
+5. 在[模板路由用例](../../modules/projects/handoff_templates_test.go)中切换宿主提供的两个身份，保持项目版本不变，分别核对缺失范围、沿用旧范围、重新打开后保存。导出并恢复项目快照，带最新项目版本和旧范围尝试移除模板，核对请求解析前后和取得写入资格后的保护。浏览器演练在同一地址重启临时宿主，保留已提交但尚未交给页面的保存回执，检查旧窗口失效、没有重复提交且重新打开能看到已保存模板。旗舰每个数据库只有一个面板所有者，重启仅验证进程切换。
 
 ### 配置历史与运行恢复
+
+整阶段编译完成后，使用新版宿主执行 `node scripts/e2e-projects-waves.mjs bin/dashbord`。默认检查错误主机标识被拒绝、两个窗口各获独立确认号、同草稿仅一次复制成功及回执归属。旧宿主使用 `--baseline` 只能验证既有能力，不计入新协议验收。同步核对[页面时效与目标](../../modules/deploy/web/tests/operationEvidence.test.mjs)、[跳板摘要](../../modules/deploy/model/host_test.go)和[迟到的巡检](../../modules/deploy/monitor/inspection_test.go)，验证换端口、首次登记指纹、系统休眠及重签后旧维护请求被拒绝。
 
 1. 阶段末执行[配置复制确认](../../modules/deploy/configuration_history_test.go)与[配置历史](../../modules/deploy/store/configuration_history_test.go)。替换同号历史、保留时间戳改动变量或文件、修改默认值、换主机、停用后重启、删除旧记录，核对旧确认不会覆盖新草稿。两窗口先后提交只允许写入一次。浏览器另验切换版本、窗口和断网使未提交的确认失效。
 2. 执行[主机中断与改绑](../../modules/deploy/store/inspections_test.go)、[采样时效](../../modules/deploy/domain/delivery/inspection_test.go)、[概览汇总](../../modules/deploy/overview_load_test.go)和[运行概览](../../modules/deploy/web/tests/inspection.test.mjs)。检查离线后重连、重启、同地址换端口与旧请求迟到。页面常驻五分钟，核对无实例机器、异常角标和未知状态，再从带筛选的项目页定位异常实例，核对焦点留在本页。
 3. 执行[故障计数](../../modules/deploy/domain/delivery/recovery_test.go)、[设备许可](../../modules/deploy/recovery_permission_test.go)和[启动条件](../../modules/deploy/monitor/recovery_test.go)。检查[服务状态解析](../../modules/deploy/svcmgr/svcmgr_test.go)与[停服证据](../../modules/deploy/store/inspections_test.go)。在两次巡检之间分别断网、手动检查到运行、停服或禁用自启。轮换跳板凭据后再改回，验证旧确认不可重放。复核时切换版本或取消请求，浏览器核对过期后清除勾选及手动刷新。模拟目标不执行真实服务命令，真实 systemd 仍需隔离环境验证。
 4. 执行[元数据合入和恢复](../../modules/deploy/store/portable_delivery_test.go)及[目标机占用](../../modules/deploy/targetguard/guard_test.go)。核对同号异主机、异项目、同版本换目录、异常标识整批回滚和两端同号并发。结合[目标端步骤](../../modules/deploy/targetguard/steps_test.go)与[页面回执解析](../../modules/deploy/web/tests/receiptSteps.test.mjs)检查请求目录替换、新版成功缺少步骤、旧版无步骤、补偿次序和主机换址。临时目录模拟仅覆盖共享同一文件系统的设备，跨机联验仍需隔离目标。
+
+### 部署环境与归档来源
+
+1. 在阶段末执行 `node scripts/e2e-projects-deployment.mjs <旧宿主> <待验宿主>`。旧宿主需支持部署模板且尚未提供环境接口，待验宿主须包含新版页面。按需用 `CHROME` 指定浏览器。脚本创建独立临时库并顺序启动两版。核对旧实例未分配、切换窗口后重新选择、生产风险保留、预发分配与解除、两个实例按顺序复用同一包。只到确认前，后台任务必须为零。
+2. [旧版对照](../../scripts/e2e-projects-deployment.mjs)可加 `--baseline`，只在浏览器补入旧响应缺失的环境编号、归档版本和架构。正式验收不可使用此参数，须核对宿主实际回显。结合[来源与运行](../../modules/deploy/tasks/archive_ci_test.go)、[目标快照](../../modules/deploy/tasks/review_test.go)与[页面确认](../../modules/deploy/web/tests/deliveryImpact.test.mjs)覆盖同名环境、主机替换及同摘要不同来源。实际预发和生产确认、多主机分发与回滚另行验证。
 
 ### 分批发布与故障恢复
 
@@ -214,6 +240,8 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 3. 执行[代理恢复](../../modules/deploy/caddy/recovery_test.go)与[恢复历史](../../modules/deploy/web/tests/releaseRecovery.test.mjs)。代理旧文件恢复后让重载失败，核对原失败原因、现场保留和界面提示。模拟目标只记录命令顺序，真实多主机滚动、Caddy 文件权限与重载仍需在隔离环境联验。
 4. 执行[预检分级](../../modules/deploy/domain/delivery/preflight_test.go)、[共享路径与配置归属](../../modules/deploy/deployer/configuration_checkpoint_test.go)和[发布确认](../../modules/deploy/tasks/review_test.go)。核对未知环境与失真磁盘读数、同路径重复选择、受保护目录与内联配置冲突，以及预览后撤销本机权限。另验仅末台配置冲突时整批无法受理。
 5. 核对[显式替换与恢复](../../modules/deploy/deployer/shared_replacement_test.go)、[共享内容生命周期](../../modules/deploy/deployer/runtime_preserve_test.go)及[恢复记录展示](../../modules/deploy/web/tests/releaseRecovery.test.mjs)。覆盖备份位置冲突、归档内同名目录、人工编辑、目录备份轮换与重置后业务写入。真实目标另验备份空间不足、跨文件系统移动及 SSH 应答丢失。
+6. 使用阶段末的完整宿主运行 `node scripts/e2e-projects-waves.mjs bin/dashbord`。[本机静态站点演练](../../scripts/e2e-projects-waves.mjs)只写临时目录。核对预览后修改次台、两台并行、滚动首台失败并恢复、指定次台金丝雀观察异常，以及手动回滚探活期间的人工切换。严格模式还要求清单回显实例和配置版本，旧版本查询返回 409。`--baseline` 仅供旧程序对照。
+7. 执行[回滚清单用例](../../modules/deploy/web/tests/deliveryImpact.test.mjs)和 `TestRollbackDirectoryScope`。让旧请求晚于切换实例返回，确保旧清单不出现。分别验证目录为空、无权读取、存在同名链接、名称夹带换行及版本冲突。失败时只重读列表，确认没有发布任务。
 
 ### 部署环境与归档授权
 
@@ -226,6 +254,7 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 1. 阶段末集中执行[远端操作](../../modules/projects/ci_action_test.go)、[手动触发](../../modules/projects/ci_dispatch_test.go)与[运行比较](../../modules/projects/web/tests/ciComparison.test.mjs)。在读取作业与签发预览期间轮换凭据，确认旧内容不再交付。用无效运行号或空引用提交后恢复原值，旧票据必须失效。浏览器另验同一行连续预览、切换尝试、代理、分页或账号后恢复，检查平台没有收到旧操作。平台链接不得跳转至其他仓库。
 2. 执行[本机检查](../../modules/projects/local_ci_test.go)与[回执校验](../../modules/projects/web/tests/localCIEvidence.test.mjs)。在临时库更换目录、修改再恢复上游和远端引用。设置独立钩子目录，验证改写暂存内容的提交被保留且提示核对，拒绝推送的钩子不被绕过。浏览器从隐藏窗口返回后重新预览相同提交，检查仍勾选，复核前禁止确认，只能读取原运行。改动提交说明或切换项目后不得沿用原结果。复测[交付演练](../../scripts/lib/project-delivery.mjs)中的项目、用途、历史摘要及工作树回显。
 3. 执行[版本续办](../../modules/projects/release_safety_test.go)与[前端回执](../../modules/projects/web/tests/releaseIntent.test.mjs)。验证同一提交切分支、分离 HEAD、更换工作树、代理切换、已推送标签改为仅本机、平台应答丢失。更换 HEAD 后只改表单提交须被拒绝，刷新后允许核对原计划。另验[升级建议](../../modules/projects/domain/release/plan_test.go)的长数字进位和非法预发布编号。图形设备另验保留说明、服务重启后旧预览失效、过期回执不关闭新窗口。真实平台预发布和断线恢复仍需联验。
+4. 阶段末在包含新页面和服务端的宿主执行 `node scripts/e2e-projects-ci.mjs bin/dashbord`，按需用 `CHROME` 指定浏览器。核对提交前只启动一次检查、复核期间禁止提交、跨仓库预览和换号前的批准被拒绝、迟到的保存回执保留草稿。平台接口和计划保存仅在浏览器模拟。旧宿主对照参数 `--baseline` 会补充预览和检查结果缺少的回显，不能用于阶段验收。
 
 ### 控制台与发布计划
 
@@ -251,13 +280,16 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 7. 阶段末用包含最新前端的完整构建执行 `node scripts/e2e-projects-sync.mjs bin/dashbord --windows`，`CHROME` 指向支持多个标签的完整 Chrome。使用独立的浏览器数据目录、两个临时工作台及回环对象服务。
    - [窗口检查](../../scripts/lib/project-run-windows.mjs)要求命令页刷新后仍只有一个运行配置区。三个入口依次输入模拟值并切到空白标签，再进入批准页，断开并恢复浏览器网络。检查输入框、可用批准和工作流步骤选择均已清除。
    - 在输入和批准两种状态下，从乙端同步无关配置和选中配置的新版本。等甲端显示新名称，分别检查无关更新保留当前操作，目标更新使其失效。控制台重跑须给出失效提示。整个流程只有用于建立历史的合成任务启动一次，最后两端同步均为零上传。
+8. 在具有 `node:sqlite` 的 Node.js 环境执行 `node scripts/e2e-projects-workflow-interrupt.mjs bin/dashbord`。[启动中断演练](../../scripts/e2e-projects-workflow-interrupt.mjs)仅对本轮空库短暂持有空写事务，真实任务启动后强制结束临时宿主。重启后核对原进程仍存活、取消被拒绝，步骤未暴露本机字段。进程组退出前后，续办均应返回 409 并提示未取得启动回执，历史须包含 `resume_blocked`。旧程序对照可加 `--baseline`，此模式不验收新版接口。阶段末同时执行 [TestWorkflowHistoryProcessReceipt](../../modules/projects/workflow_runner_test.go)，排除服务、只读复核、仍在调度和已登记进程号的误判。
+9. 执行 `node scripts/e2e-projects-workflow.mjs bin/dashbord --service-access`。临时服务启动后保持不监听，收到回执再停用项目。检查任务取消、后继零启动、收尾未核实、进程仍存活且未被重复启动。恢复后旧工作流和单项配置批准均须返回 409，同一配置可以重新预检。仅作旧版对照时追加 `--baseline`，跳过旧批准及主动取消断言。阶段末运行 [TestWorkflowServiceLostReply](../../modules/projects/workflow_service_test.go) 和 [TestWorkflowResume](../../modules/projects/workflow_runner_test.go)，覆盖启动回执缺失、凭证无效、撤权、迟到回执与确认后跨停用周期登记。
 
 ### 平台评审与开发环境复核
 
 1. 阶段末集中执行[平台回执](../../modules/projects/collab_review_test.go)、[建单](../../modules/projects/collab_proposal_test.go)、[行内定位](../../modules/projects/collab_review_inline_test.go)及[预览归属](../../modules/projects/web/tests/reviewNavigation.test.mjs)。模拟 GitLab 在读取批准数时推进目标，期望写入零次。模拟平台拒绝、写后推送及合并后发现改投，分别核对拒绝和未知回执，查询与重复确认不得再次写入。
-2. 在评审和建单窗口中分别切换账号、切入后台并恢复，核对原文保留、旧批准不可用。确认已发出后断开连接，只能查询原票据或在平台核对。模拟请求不能证明真实账号有评论、批准和合并权限，实平台写入仅在获得授权的测试仓库验证。
+2. 用 [评审与建单演练](../../scripts/e2e-projects-reviews.mjs) 模拟同仓库的账号变化。分别在预览返回前、勾选后、确认返回前切换，核对原文保留、旧批准失效和原票据查询。另行检查切入后台及断线恢复。模拟请求不能证明真实账号有评论、批准和合并权限，实平台写入仅在获得授权的测试仓库验证。
 3. 集中执行[环境检测和单次票据](../../modules/projects/environment_test.go)及[提示分支](../../modules/projects/web/tests/environmentHints.test.mjs)。在 macOS 和 Linux 各用独立项目，调整工作台进程的 PATH，分别复核缺少工具和只有包装脚本时的提示。只打开窗口不探测，主动检查不执行仓库脚本、不安装依赖。
-4. 用两个窗口先后检查同一项目，在后一次检查中移除可用解释器或变更清单。旧窗口不得继续创建，较慢的旧检查不能恢复批准。只在临时项目确认创建，复查 `.venv/pyvenv.cfg`、无 pip 引导和中断后保留现场。恢复网络后手动检查，不重放创建。
+4. 用 [双窗口演练](../../scripts/e2e-projects-environment.mjs) 先后检查同一临时项目。移除临时解释器链接，确认旧窗口撤下创建按钮。恢复链接后延迟交付旧检查，确认迟到结果不能恢复批准。变更清单后旧批准被拒绝且不自动复检。重新检查并创建，复查 `.venv/pyvenv.cfg`、无 pip 引导和中断后保留现场。恢复网络后手动检查，不重放创建。可通过 `PROJECTS_TEST_PYTHON` 指定宿主认可的 Python 绝对路径。
+   另运行 `node scripts/e2e-projects-environment.mjs bin/dashbord --no-channel`。在打开检查窗口前禁用两个标签的 `BroadcastChannel`，保持同一解释器与清单。两边都看到确认按钮时，先提交旧票据，确认返回 409 且没有创建目录或自动复检。再提交新票据，只创建一次并复检一次。
 
 ### 独立源码浏览与多来源比较
 
@@ -267,10 +299,13 @@ node scripts/e2e-projects-iterations.mjs bin/dashbord > projects-iterations.json
 node scripts/e2e-projects-source.mjs bin/dashbord
 ```
 
-1. 在临时空工作台关闭可选阅读扩展，未安装时记录缺席。使用带方括号的已重命名文件，核对提交内容、重命名前的历史、逐行来源和选中行。未提交的索引与工作树内容不能进入源码页。
+1. 在临时空工作台关闭可选阅读扩展，未安装时记录缺席。使用带方括号的已重命名文件，核对提交内容、重命名前的历史、逐行来源和选中行。已安装时在逐行来源页选中第 2 行，通过宿主开关启用再停用扩展，确认深读入口随之出现和消失，选中行、正文、历史及逐行来源仍可用。未提交的索引与工作树内容不能进入源码页。
 2. 以 1680 像素宽度核对基准、目标、行号、末尾换行和交换方向，显式切换双栏与统一视图。再用 420 像素宽度核对窄栏自动使用统一视图。两轮不得启动编辑器，最终核对分支、提交、索引条目和工作文件未变。
 3. 观察浏览器解码两张不同尺寸的 PNG，核对并排、叠加、左上对齐、等比例显示及目标不透明度。大文件须先展示说明，点击后才允许一次按需请求。报告只包含构建摘要、扩展状态、检查结果和错误计数。
-4. 接口用例覆盖管理目录替换、文件被同大小同时间的新文件替换及编辑器定位失效。真实编辑器跳转、打开期间撤权、阅读扩展运行中移除和外部程序并发改写仍需实机核对。脚本仅验证启动时停用或缺席。
+4. 延迟图片详情响应，取消读取并打开文本差异，再交付图片响应，确保当前文件与行号保留。交换方向后从宿主进程外原子替换工作树文件，保持内容、大小和修改时间一致。再次选择时撤下失效清单和旧补丁，重新比较后可打开相同路径。
+5. 保持文件号、长度和修改时间不变，原地改写第二行并确认状态变更时间已变化。以原清单读取应返回 409，页面清除旧清单和补丁。重新比较后才可看到改写后的第二行。脚本恢复文件后核对索引与工作树，保留[旧宿主对照](./projects-v2-progress.md#phase-9-工作树原地保存与行号定位)。
+6. [TestEditorSaveDuringLookup](../../modules/projects/compare_test.go) 在查找编辑器时分别模拟等长保存和撤权。源码与差异定位应在保存后返回 409，文件读取或程序启动权限撤回时返回 403。另用独立编辑器配置核对实际光标。工作树一侧的第 3 行应定位到合成文件末行，不能用启动命令的退出码推断定位成功。见[本机演练](./projects-v2-progress.md#phase-9-源码阅读开关与编辑器定位)。
+7. [TestReaderRechecksAccess](../../modules/codelab/project_reader_test.go) 核对正常深读和第二次解析项目时撤权。[窗口用例](../../modules/codelab/web/tests/projectReader.test.mjs) 在重新授权后交付旧响应、旧弹窗关闭回调。只有新请求可以打开窗口，宿主重置和注销后不得遗留窗口或在途请求。真实宿主撤权、运行中卸载扩展文件和外部程序实际打开文件期间的并发改写仍需单独验证。
 
 ### 多仓库取消与重试
 
@@ -278,7 +313,9 @@ node scripts/e2e-projects-source.mjs bin/dashbord
 
 1. 五个独立仓库分别跟踪本地上游。三项派发后取消，模拟一项索引被锁、一项已合入但回执丢失。解除锁后仅重新批准失败项。核对四次派发的顺序、五个实际分支头及完整报告。该用例用真实 Git 操作模拟接口返回，不依赖公网。
 2. 在同一项目两次预览之间交换回执，替换 Git 管理目录，或在排队时撤销可见性。旧批准不能用于新仓库。若某工作树结果不明，同一公共仓库的其他项暂停，独立仓库照常执行。
-3. 在浏览器逐项核对取消读取、关闭重试预览、筛选变化、断网、后台恢复及撤权。确认没有新增写请求，已发送的命令可用原票据查询。旧版缺少轮次或票据的响应不能当作成功。真实平台推送、凭据切换与代理中断仍须单独验收。
+3. 用 `CHROME=<浏览器路径> node scripts/e2e-projects-batch.mjs <宿主路径>` 运行[多仓库浏览器演练](../../scripts/e2e-projects-batch.mjs)。需要本机 Git、Make 和包含当前前端的宿主。演练只使用临时工作台、两棵共享仓库的工作树及一个跟踪本地上游的独立仓库。核对快进取消读取、关闭重试预览、筛选变化、断网、后台恢复和其他客户端归档。延迟同仓第一项的回执，在排队目标离开并返回后确认它仍未派发。
+4. 浏览器注入错位票据和旧预览，核对已发送的命令可以按原票据查回。连续点击查询只能产生一个在途读取，失败重试必须用新票据。旧版缺少轮次或票据的响应不能当作成功。
+5. 在同一项目保留成功回执和未使用的测试票据。通过临时宿主停用项目，核对页面撤下及回执查询被拒。恢复后由另一个客户端尝试一次旧确认，须返回 409。原成功回执应保留原运行号，重新预览获得新票据，页面无自动重发。用 `TestRepoBatchTicketScope` 补查迟到的预览与独立撤回命令权限，`TestProjectBatchPull` 核对启停前后的快进证明和实际分支头。宿主单独撤回脚本权限、真实平台推送、凭据切换与代理中断仍须单独验收。
 
 ### Git 操作与工作树身份
 
@@ -288,7 +325,8 @@ node scripts/e2e-projects-source.mjs bin/dashbord
 2. 保持项目、分支、提交和相对路径不变，原地替换 Git 管理目录。旧合并和重置确认不得留下恢复引用。替换附属工作树目录后旧端口确认应被拒绝，新预览应能执行。
 3. 评审检出前切到同一提交的另一分支、更换账号或修改新分支名，旧确认均须被拒绝。模拟平台在抓取期间写入文件，原分支、索引及新增文件应保留。正常执行核对完整提交和临时引用清理，错误项目或游离状态回执不得显示成功。
 4. 运行 `node scripts/e2e-projects-partial.mjs bin/dashbord`。用 [Git 操作演练](../../scripts/e2e-projects-partial.mjs)验证关闭补丁、隐藏再显示、另一窗口归档再恢复、丢弃确认期间断线均不写仓库。延迟宿主已经完成的三次写入回执，分别核对逐行暂存后的索引与工作区、丢弃前的原件、分支切换前的自动储藏。恢复提示须跨页签保留，刷新不能再次写入。
-5. 另验宿主运行时撤回执行权限。用两个真实服务核对独立端口及停止操作，确保收回权限后旧确认不能启动、停止或移除。进程外写入与 Git 最后执行之间仍有竞争窗口，需人工核查失败现场。
+5. 运行 `node scripts/e2e-projects-worktrees.mjs bin/dashbord`。在[两个工作树](../../scripts/e2e-projects-worktrees.mjs)分别启动同名本机服务，核对端口冲突、脏目录与运行中的移除保护、归档后旧启动、停止及移除确认失效。通过回环请求验证两个进程的工作目录和端口，停止一个后另一个仍应响应。清单并发试绑由 `TestTreePortParallelReaders` 在阶段末复验。
+6. 另验宿主运行时撤回执行权限，确保旧确认不能启动、停止或移除。进程外写入与 Git 最后执行之间仍有竞争窗口，需人工核查失败现场。
 
 ### 议题双向修改与独立关闭
 
@@ -405,6 +443,32 @@ Q6、Q71 使用[分组演练](../../scripts/lib/project-group-sync.mjs)。阶段
 2. 在甲打开项目组弹窗。暂扣真实的项目摘要回执，先让分组目录刷新。错版的两行应暂停编辑，第三行仍可用。放行回执后核对旧组与现归属。将项目滤出再重新显示，核对提示仍应保留。用原命令提交须返回 409。
 3. 乙恢复已解散批次。两端回读均应只有第三个项目回到原组。甲核对第一行不应写入或解除其他行的保护，随后主动解除关联只发送一次。两端再次同步应无收发、对象写入或上传字节。
 
+### 离线改列与卡片拖动
+
+Q18、Q72 使用[看板演练](../../scripts/lib/project-board-sync.mjs)。设置 `CHROME` 后执行 `node scripts/e2e-projects-sync.mjs bin/dashbord --columns`。使用三个临时工作台和回环对象服务，只手动交换项目通道。前两轮竞争通过公开接口提交定位意图，最后一次排序使用浏览器原生拖动。
+
+1. 甲把一张卡移入待验证列，乙离线更名、换位并增加同语义列。同步后卡片仍应指向原列。乙预览删列，甲再移入一张同名卡片并同步。乙提交原确认应返回 409，重新预览应包含两张卡片。
+2. 乙删列并迁移两张卡片，甲离线完成首卡。只应产生一条工作流冲突。次卡的过期拖动应被拒绝。保留首卡的完成时间与原工作列，空白端重放后只改状态重开，首卡应回到同语义替代列。
+3. 甲删除替代列，乙离线改列名并移入次卡。只应产生一条列配置冲突。选用甲的布局，核对首卡已迁移、次卡仍携带失效引用。旧列不能用作拖动源或目标。乙打开看板，在实际显示列内拖动次卡。按标识核对三端任务位置和状态，最后各一轮应无收发、冲突和对象写入。
+
+### 本机计划活动与风险提醒
+
+Q62、Q64 使用[时间线和风险演练](../../scripts/lib/project-activity-sync.mjs)。设置 `CHROME` 后运行 `node scripts/e2e-projects-sync.mjs "$full" --activity`。只开启项目通道，两个工作台手动同步，第三个空工作台仅做恢复。
+
+1. 甲用相同操作号再次提交创建逾期任务的请求，应只得到一条任务和一次创建事件。单独搜索任务仍可见。统一时间线中，有同一时刻本机事件的一端去掉重复任务行，另一端保留任务。
+2. 甲将风险延后一小时并同步。乙应看到当前风险且没有创建事件。在甲制作整机备份。乙完成任务，甲在手动同步前仍显示延后记录，收到变更后两端解除风险。
+3. 甲重开任务并改变优先级，原来的延后不能继续隐藏逾期证据。交换后甲只保留创建、重开两条活动，乙只有完成活动。分别执行空轮，检查收发、冲突、对象写入次数和字节均为零。
+4. 第三个工作台只恢复整机备份中的 projects。应有原项目和原优先级的待办任务，无本机计划事件。恢复时会产生本机更新时间，不能用时间戳代替任务内容判断版本。
+
+### Git 风险提醒与分支切换
+
+Q64 在阶段末复用完整构建，运行 `node scripts/e2e-projects-git-risks.mjs "$full"`。[浏览器演练](../../scripts/e2e-projects-git-risks.mjs)只在临时工作台操作无远端仓库，禁用网络协议。
+
+1. 同一文件在两个分支上分别修改，制造真实合并冲突。检查详情、目录、状态三处采样，延后一小时，再次检查并重载页面。相同分支应保留延后。
+2. 在提交、冲突索引、首次发现时间和文件数量都不变时重命名分支。重新采样并重载后，原延后应失效，页面重新提示冲突。核对新旧范围摘要，原始分支名不写入延后记录。
+3. 核对当前分支、提交及未合并索引仍属于测试样本后撤销临时合并。再次检查，确认工作区干净、冲突和延后均消失。
+4. 阶段末集中运行项目包时，核对 [Git 采样与目录改绑](../../modules/projects/git_safety_test.go)和 [CI 默认分支换绑后的明细翻页](../../modules/projects/risk_ci_test.go)。[前端用例](../../modules/projects/web/tests/projectRisks.test.mjs)覆盖目录传递首次改动时间、72 小时边界和跨窗口旧提醒。
+
 ### 空项目绑定本机路径
 
 Q7 使用[路径绑定演练](../../scripts/e2e-projects-binding.mjs)分别核对完整和裁剪宿主。复用阶段末的两个构建，设置 `CHROME`，无需现有仓库或工作台账号。
@@ -434,7 +498,7 @@ node scripts/e2e-projects-ssh-choices.mjs "$trimmed" > choices-trimmed.json
 
 ### 项目访问撤回与恢复
 
-在整个阶段完成编码后，使用同一次构建的工作台运行[项目访问联验](../../scripts/e2e-projects-access.mjs)。沿用上节的浏览器环境。宿主契约检查负责验证受限请求返回 403，浏览器检查只观察入口、切换页面和读回记录。
+在整个阶段完成编码后，使用同一次构建的工作台运行[项目访问联验](../../scripts/e2e-projects-access.mjs)。沿用上节的浏览器环境。宿主契约检查负责验证受限请求返回 403，浏览器检查入口、快捷键、分支预览取消和记录回读。
 
 ```sh
 go test ./internal/apphost -run '^(TestServerModeCapGateContract403|TestCapRulesMatchRoutes)$'
@@ -447,7 +511,8 @@ node scripts/e2e-projects-access.mjs "$full" > projects-access.json
 3. 保存版本计划后，只在合成仓库中创建备用分支和一条储藏，给同一文件写入内容不同的暂存和未暂存改动。桌面模式应能找到分支切换、工作树创建与端口、整文件和逐行暂存与取消、储藏恢复等入口。服务器模式应能读取相同分支、主工作树、储藏和两层差异，且上述写入口均不可用。两轮浏览前后分别对照工作树清单、引用、储藏、工作区状态及索引和文件差异。
 4. 两种环境均应能打开合成工作流、查看 YAML、维护自定义命令和配置。只有桌面模式能添加模板、编辑工作流、读取本地检查清单和运行样本命令。只观察按钮，不执行命令。精确路径 `POST /projects-hub/{id}/ci/check/list` 仅查询清单，单独统计。手动触发使用模拟平台核对旧入口、确认重放、同名仓库替换和参数变化。
 5. 打开任务后由控制端注销会话，触发重连并检查旧正文和抽屉消失。用旧浏览器会话独立读取项目详情，确认返回 401。重新登录后打开任务，停用项目模块，核对详情返回 `409 module_disabled` 且页面清空。重新启用时不得自行打开旧抽屉，任务版本、标签和版本计划保持不变。浏览器不得发起项目写请求。
-6. 按程序摘要分别留存修复前后报告。脚本自行回收临时工作台、仓库和浏览器，禁止传入用户工作目录或持久口令。
+6. Q67 在桌面模式关闭前，先按 G、B、R，再从 Ctrl+K 检索并用回车执行对应的三个项目命令。逐页核对暂存和未暂存的两个文件入口、备用分支及样本命令的运行按钮。不得触发写入或分支预览。手动选择切换备用分支，在自动储藏确认框内按 G、R、P，背景不得切页或弹出项目选择。Esc 取消后再按 G 应恢复导航。整组只允许一次无令牌的切换预览，验证仓库未变且没有脚本运行记录。
+7. 按程序摘要分别留存修复前后报告。脚本自行回收临时工作台、仓库和浏览器，禁止传入用户工作目录或持久口令。
 
 ### 资料检索与撤权
 
@@ -459,9 +524,27 @@ node scripts/e2e-projects-knowledge.mjs "$full" > projects-knowledge.json
 
 1. 填写模板标题后投递浏览器离线事件，保持本机服务可达。核对目录重读、标题保留且没有自动提交。主动创建后暂扣成功回执，投递联网事件，等待旧目录重新授权后再放行。页面应留在原项目。
 2. 使用全部来源检索新标题，同时确认笔记目录和带来源的结果。通过浏览器调试协议切断该标签的网络，等待目录读取失败，确认原项目仍打开且两处标题都已消失。
-3. 恢复网络后重新检索，经宿主停用笔记。页面和目录接口都不得返回旧标题。重新启用后，原关联和唯一一篇子笔记应仍在，旧搜索不自动恢复，模板创建只发送一次。另行实测物理断网、上级目录锁定及跨设备撤权。
+3. 恢复网络后重新检索，经宿主停用笔记。页面和目录接口都不得返回旧标题。重新启用后，原关联和唯一一篇子笔记应仍在，旧搜索不自动恢复，模板创建只发送一次。另行实测物理断网及两台物理设备间的撤权。
+4. 在同一临时工作台创建带任务引用的架构决策草稿。另一个项目先只关联主目录单页，不能读到下级草稿。改为关联草稿后，全项目检索同一页只展示一次。解除共享，原主树中的草稿仍在。
+5. 在笔记编辑器补齐决策内容，停用项目后保留任务标识并撤下任务标题和采纳权限。恢复后先取消采纳，再打开确认框，目录仍无已采纳页。确认后新建修订草稿，选择替代前一结论。核对两份草稿和两份采纳记录分别存在，从阅读视图沿替代链接回到原文，再打开原任务。
 
-4. 在同一临时工作台创建带任务引用的架构决策草稿。另一个项目先只关联主目录单页，不能读到下级草稿。改为关联草稿后，全项目检索同一页只展示一次。解除共享，原主树中的草稿仍在。人工采纳和替代链需另外联验。
+### 上级笔记撤权与迟到的检索结果
+
+运行 `node scripts/e2e-projects-knowledge.mjs "$full" --permissions`，完成资料检索与撤权的前三步后进入[三窗口和双工作台演练](../../scripts/lib/project-knowledge-permissions.mjs)。所有操作限于临时工作台。
+
+1. 让第二个项目直接关联主目录下的子页。两个项目分别打开检索结果，跨项目检索只返回一条。通过第三个窗口将上级笔记设为“对 AI 隐藏”，已打开的检索应清空，人工查阅入口保留。取消隐藏后两处恢复。
+2. 在引用方暂扣一次已返回子页的成功检索。加密上级笔记并隐藏标题，等两处标题消失、引用方显示空结果后，在四秒检索预算内放行旧回执。监测页面文本变化，旧标题不得闪现。
+3. 笔记编辑页锁定再解锁，项目仍只保留关联标识。只有移除密码后，主树、单页标题和两处检索才重新可用。分别核对单项目与全部项目查询。
+4. 将两个项目和笔记同步到第二个工作台，在第二端加密主目录。此后只交换 notes，排除项目自身变更触发刷新的影响。第一端拉取前应仍有原命中，拉取后两个已打开的页面应自行隐藏标题并清空结果。移除密码时反向核对拉取前后状态，最后两端各执行一轮空同步。
+
+### 项目资料的整机恢复与双向同步
+
+运行 `node scripts/e2e-projects-knowledge.mjs "$full" --recovery`，包含上节的检查。[资料恢复演练](../../scripts/lib/project-knowledge-recovery.mjs)在本机开启三个独立进程和临时对象存储。只选 projects、notes 两个通道，关闭自动同步、定时备份和凭据同步。
+
+1. 来源端禁用项目 AI，人工保存周报，并让另一个项目仅引用修订后的决策。确认任务会话在来源端有效。创建整机备份。
+2. 恢复端只从备份还原项目，检查主目录和单页引用标识仍在，笔记正文与标题不可见。再单独还原笔记，核对引用自动解析。同步端只通过同步获取这批数据。两端都要逐字核对周报与两版决策，沿决策链接回到旧记录并打开关联任务。
+3. 在两个目标端分别用目标端当前版本提交相同的禁用规则。来源会话必须被拒绝，目标端当前会话能通过且版本不变。此项仅检查工作台会话，外部代理授权另验。
+4. 同步端修改任务标题、新建手册并让另一项目改选手册。来源端核对单页范围与全项目去重，打开旧记录确认原文未变、任务入口指向新标题。恢复端仍应看到原引用和旧任务。初次接收后、反向同步后各做一次双端空轮，均在打开笔记前检查零收发与零上传字节，避免把随后产生的阅读进度混入空轮。
 
 ### 旧版导入到双端恢复演练
 
@@ -486,9 +569,11 @@ node scripts/e2e-projects-sync.mjs bin/dashbord --delivery=bin/dashbord-a6a89d1 
 node scripts/e2e-projects-sync.mjs bin/dashbord --legacy=bin/dashbord-a6a89d1 > projects-legacy.json
 ```
 
-1. 旧端发布项目、里程碑与任务。新版改标题并补充估算和验收文字。旧版只能看到原目录，改名、完成任务并推送。新版须保留工作明细，列出标题和工作流两项供选择。
+1. 旧端发布项目、里程碑与任务。新版核对任务默认为通用，改标题、设为缺陷并补充估算和验收文字。旧版只能看到原目录，改名、完成任务并推送。新版须保留分类和工作明细，列出标题和工作流两项供选择。
 2. 在新版选旧标题、保留待办状态，重复确认须返回 409。停止旧程序，用新版打开原目录，保留设备身份和同步设置。另启动空白工作台从头接收历史。
 3. 两台重放设备应在关闭历史提示前就显示人工决议，并且没有回推。升级端核对整条候选，空白端核对字段候选。脚本模拟用户核对后关闭提示，要求回执明确未改写内容。三端再各自同步一轮，核对任务身份、归属和明细，收发条数、对象写入次数与上传字节数均须为零。
+4. 在升级端补齐其余七类同名任务。空白端接收后逐类筛选，使用省略分类和工作明细的旧表单逐条改名并完成。按标识核对八条任务的编号、项目、里程碑、分类、完成状态、估算和验收文字。
+5. 升级端把原缺陷显式改回通用，另一端基于相同版本只改标题。三端都要保留新标题和通用分类，再各跑一轮，要求零冲突、零收发和零对象写入。
 
 ### 万任务看板拖动采样
 
@@ -611,3 +696,10 @@ PROJECTS_DEPLOY_SAMPLE=1 go test -v -count=1 -timeout=10m ./modules/deploy -run 
 1. 按[项目回收](../../modules/projects/project_recycle_test.go)、[清理阻断](../../modules/projects/cleanup_test.go)、[清理登记](../../modules/projects/cleanup_receipts_test.go)及[字段决议](../../modules/projects/field_review_test.go)核对身份和恢复代次。清理过程中恢复同一版本后，旧确认必须被拒绝。恢复进行中仍可读阻断原因，不能获取确认号。
 2. 在[回收预览](../../modules/projects/web/tests/recycleReceipt.test.mjs)区分部署缺席、缺少计数和明确的零值。记录不完整时禁止确认。在[显示偏好](../../modules/projects/display_options_test.go)和[入口选择](../../modules/projects/web/tests/projectDisplay.test.mjs)核对默认、单项覆盖及重复字段，不允许异常消息生成出站。
 3. 用本阶段新程序运行轻量项目、双端恢复和四端清理演练。模拟工作台共享同一台物理机器，实机断网、真实历史数据及生产对象存储分别记录。
+
+### 助手与报告的跨窗口核对
+
+1. 阶段末运行[会话授权](../../modules/projects/ai_answer_test.go)、[交接](../../modules/projects/ai_handoff_test.go)和[窗口匹配](../../modules/projects/web/tests/assistantSession.test.mjs)。禁用项目后，在另一窗口停止、切换身份、修改任务，旧窗口应无法恢复。重新读取后恢复应成功。检查停止通知不会引发新的资料读取。
+2. 运行[脚本范围](../../modules/projects/activity_scripts_test.go)和[分页](../../modules/projects/web/tests/activityTimeline.test.mjs)。分别核对正常空页、旧请求号、错来源、时间上界、无权限及查询失败。切换主树后检查旧标题、选择和创建标识均未复用。
+3. 运行[报告](../../modules/projects/reports_test.go)和[报告窗口](../../modules/projects/web/tests/reportWindow.test.mjs)。核对同一账号更新任务后重新预览保留反思，账号切换和快照还原后不带回旧草稿。另验离线、浏览器历史恢复、同一项目多窗口停止以及重新读取时延后提醒保留。
+4. 设置 `CHROME` 后执行 [双窗口演练](../../scripts/e2e-projects-assistant.mjs) `node scripts/e2e-projects-assistant.mjs bin/dashbord`。两个窗口使用独立浏览器上下文和同一临时宿主。一个窗口打开恢复确认并漏收停止通知，另一个窗口在禁用期间撤销批准。旧确认应返回 409、项目仍禁用且候选读取次数不增加。手动重读并恢复后，延迟一次成功的候选响应，再次停止，核对迟到的候选不会恢复会话。该演练无需模型配置，项目与任务的单连接读取另见 [TestAssistantSharedConnection](../../modules/projects/ai_answer_test.go)。

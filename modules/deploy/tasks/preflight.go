@@ -18,6 +18,8 @@ import (
 // 全程只读，不持有多个查询间的事务。确认和真正交付时再次核对目标摘要，避免以预览时的状态授权后续变更。
 func (m *DeployManager) inspectTarget(d *deploymodel.Deployment, p *records.Project, h *deploymodel.Host, action, version string, findings []delivery.Finding, ruleCount int) (ReviewTarget, error) {
 	target := ReviewTarget{ID: d.ID, Instance: d.InstanceName, HostID: h.ID, Host: h.Name, Account: h.Username, Platform: h.TargetPlatform(), Environment: d.EnvironmentName, Risk: d.EnvironmentRisk, Current: d.CurrentRelease, Directory: d.EffectiveRemoteDir()}
+	// 名称允许同步后重复，引用也可能先于定义到达。保留标识供页面和原选择逐项核对。
+	target.EnvironmentID = d.EnvironmentID
 	if d.EnvironmentID == "" {
 		target.Environment = "未分配"
 	} else if target.Environment == "" {

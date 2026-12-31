@@ -1,5 +1,6 @@
 /** 项目快捷键设置。界面草稿只留在内存，持久化偏好由项目模块按动作同步。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useResourceVisibility } from './useResourceVisibility'
 import { api, Dialog, useLiveEvent } from './runtime'
 import { checkedShortcuts, conflictingKeys, type Binding, type ShortcutSet } from './projectShortcuts'
 
@@ -8,8 +9,10 @@ const options = Array.from('abcdefghijklmnopqrstuvwxyz/?')
 
 /** 接收 scope（当前激活的工作区标识），返回配置、失败状态与重新读取方法。未确认身份或读取失败时暂停所有单键。 */
 export function useShortcutSettings(scope: string) {
+  // 后台可能错过设备同步或权限通知。只在新的可见周期读取，用户未保存的选项仍按开始编辑时的版本提交。
+  const visibility = useResourceVisibility()
   const [version, setVersion] = useState(0)
-  const [read, setRead] = useState<{ scope: string; version: number; data?: ShortcutSet }>()
+  const [read, setRead] = useState<{ scope: string; version: number; visibility: number; data?: ShortcutSet }>()
   /** 无参数和返回值。刷新立即使旧键位失效，避免另一台设备停用后继续响应旧键，无异常。 */
   const reload = useCallback(() => setVersion(n => n + 1), [])
   /** 接收宿主通知，无返回值。偏好变更和事件重置都需要重新获取完整版本，其他事件不影响焦点。 */
@@ -22,15 +25,16 @@ export function useShortcutSettings(scope: string) {
       setRead(undefined)
       return
     }
+    if (!visibility) return
     const control = new AbortController()
     void api<ShortcutSet>(path, { signal: control.signal, timeoutMs: 5000, cache: 'no-store' }).then(data => {
-      if (!control.signal.aborted) setRead({ scope, version, data: checkedShortcuts(data) })
+      if (!control.signal.aborted) setRead({ scope, version, visibility, data: checkedShortcuts(data) })
     }).catch(() => {
-      if (!control.signal.aborted) setRead({ scope, version })
+      if (!control.signal.aborted) setRead({ scope, version, visibility })
     })
     return () => control.abort()
-  }, [scope, version])
-  const current = read?.scope === scope && read.version === version ? read : undefined
+  }, [scope, version, visibility])
+  const current = read?.scope === scope && read.version === version && read.visibility === visibility ? read : undefined
   return { set: current?.data, failed: !!current && !current.data, reload }
 }
 

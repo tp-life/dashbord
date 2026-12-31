@@ -1,5 +1,6 @@
 /** 工作区共享项目显示偏好。选项由项目模块拥有，仅在显式保存后改变导航，切换设备不携带焦点、尺寸或打开的弹窗。 */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useResourceVisibility } from './useResourceVisibility'
 import { api, Dialog, useLiveEvent } from './runtime'
 import { checkedDisplaySettings, displayChanged, featureVisible, hiddenFeatures, presets, type DisplaySettings } from './projectDisplay'
 
@@ -15,6 +16,8 @@ export function useHiddenFeatures() {
 export function useDisplaySettings(scope: string) {
   const [opened, setOpened] = useState('')
   const [state, setState] = useState<{ scope: string; data?: DisplaySettings; failed: boolean }>()
+  // 后台可能错过设备同步或权限通知。只在新的可见周期读取，用户未保存的选项仍按开始编辑时的版本提交。
+  const visibility = useResourceVisibility()
   const [version, setVersion] = useState(0)
   const request = useRef<AbortController | null>(null)
   /** 无参数和返回值。只在已授权范围内打开，关闭入口自身不受显示配置影响。 */
@@ -36,6 +39,7 @@ export function useDisplaySettings(scope: string) {
       setState(undefined)
       return
     }
+    if (!visibility) return
     const control = new AbortController()
     request.current = control
     void api<DisplaySettings>(path, { signal: control.signal, timeoutMs: 5000, cache: 'no-store' }).then(data => {
@@ -44,7 +48,7 @@ export function useDisplaySettings(scope: string) {
       if (!control.signal.aborted) setState(old => ({ scope, data: old?.scope === scope ? old.data : undefined, failed: true }))
     })
     return () => control.abort()
-  }, [scope, version])
+  }, [scope, version, visibility])
   const current = state?.scope === scope ? state : undefined
   const hidden = useMemo(() => hiddenFeatures(current?.data), [current?.data])
   return {

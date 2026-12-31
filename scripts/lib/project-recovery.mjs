@@ -1,8 +1,35 @@
 /** Projects V2 的恢复演练仅面向合成工作台。所有标识、确认令牌和保护副本均留在本次临时环境，报告只保留计数。 */
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { request } from './project-sampling.mjs'
 
 const sync = '/api/sync/'
+
+/** 接收 api（已核对范围的临时工作台请求函数）、endpoint（回环对象服务地址）、passphrase（临时口令）和 modules（所需通道的字符串数组）。
+ * 默认仅打开项目通道，文档演练同时打开笔记。返回设备标识，设置失败、设备身份缺失或已有后台同步时中止。 */
+export async function connect(api, endpoint, passphrase, modules = ['projects']) {
+  const settings = await request(api, 'GET', sync + 'settings')
+  assert.ok(settings.modules && modules.every(id => Object.hasOwn(settings.modules, id)), '宿主未登记所需同步通道')
+  for (const id of Object.keys(settings.modules)) settings.modules[id] = modules.includes(id)
+  await request(api, 'PUT', sync + 'settings', {
+    ...settings, enabled: false, auto_backup_enabled: false, sync_credentials: false, interval_minutes: 0,
+    provider: 'custom', endpoint, bucket: 'sample', prefix: 'project-test', path_style: true,
+    access_key: 'sample', secret_key: randomUUID(),
+  })
+  await request(api, 'POST', sync + 'init-passphrase', { passphrase })
+  const status = await request(api, 'GET', sync + 'status')
+  assert.ok(status.device_id && !status.enabled && !status.running, '设备身份或手动同步模式异常')
+  return status.device_id
+}
+
+/** 接收 api（设备请求函数）、task（本端当前任务对象）和 patch（任务字段变更对象）。
+ * 返回保存后的任务，版本过期立即失败。只回传允许编辑的业务字段，避免把派生状态写回任务。 */
+export async function editSampleTask(api, task, patch) {
+  const { title, priority, status, milestone_id, remind_minutes, updated_at } = task
+  return request(api, 'PUT', '/api/projects-hub/tasks/' + encodeURIComponent(task.id), {
+    project_id: task.project_id, title, priority, status, milestone_id, remind_minutes, expected_updated_at: updated_at, ...patch,
+  })
+}
 
 /** 接收 api（设备请求函数）、input（已选来源）、label（候选标签前缀字符串），返回唯一候选的恢复请求。
  * 仅允许在本用例的四条记录中选择，缺项或出现同名候选时拒绝自动选择。 */

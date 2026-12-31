@@ -35,17 +35,27 @@ async function seed(api, repo) {
 /** 接收 view（合成项目的展示样本），在工作台启动前安装只读观察器，无返回值。使用真实宿主响应，网络错误原样传播。
  * 只累计项目请求，不采集请求体或认证头。登录和功能设置由独立控制方处理，不计作项目写入。 */
 function observe(view) {
-  const p = window.accessProbe = { view, writes: 0, lists: 0 }
+  const p = window.accessProbe = { view, writes: 0, lists: 0, previews: 0, keysReady: false }
   const send = window.fetch.bind(window)
   /** 接收 input（地址或请求）与 init（可选请求配置），异步返回原响应。仅检查同源项目请求的方法。 */
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href)
     const project = url.origin === location.origin && url.pathname.startsWith('/api/projects-hub/')
     const method = init?.method || input.method || 'GET'
+    // 相同地址同时承担预览和执行。只给无批准令牌且选择本轮备用分支的请求计数，仍保留在总数中。
+    // 这样单键如果偷偷发起预览，或确认框关闭时补交执行，都会导致核对失败。
+    if (project && method === 'POST' && url.pathname === '/api/projects-hub/' + view.local + '/git/branch' &&
+        typeof init?.body === 'string') {
+      const body = JSON.parse(init.body)
+      if (Object.keys(body).length === 1 && body.choice?.action === 'switch' && body.choice.name === 'access-spare' &&
+          body.choice.auto_stash === true) p.previews++
+    }
     // 本地检查的脚本清单使用 POST 只读查询。仅放行当前样本的精确路径，预览、启动和其他请求仍计入写入。
     if (project && method === 'POST' && url.pathname === '/api/projects-hub/' + view.local + '/ci/check/list') p.lists++
     else if (project && !['GET', 'HEAD'].includes(method)) p.writes++
-    return send(input, init)
+    const response = await send(input, init)
+    if (project && method === 'GET' && url.pathname === '/api/projects-hub/shortcuts' && response.ok) p.keysReady = true
+    return response
   }
   /** 接收 key（项目样本键名），返回当前实际详情是否匹配。空白页和旧项目均返回假。 */
   p.here = key => document.querySelector('[data-project-detail]')?.dataset.projectDetail === view[key]
@@ -124,6 +134,55 @@ async function inspectRepository(tab, writable, checks) {
   await compare('LocalCIList', ['p.lists > 0'])
 }
 
+/** 接收 tab（桌面浏览器标签）与 checks（脱敏检查表），返回 Promise<void>。
+ * 在具备真实写权限的项目按键，逐次核实目标页、焦点与请求。只手动打开一次分支预览，任何非预期操作立即终止。 */
+async function inspectShortcuts(tab, checks) {
+  /** 接收 name（固定步骤名）与 expr（页面条件字符串），返回 Promise<void>。超时只记录步骤名，绝不输出页面正文。 */
+  async function check(name, expr) {
+    checks[name] = await tab.until('((p) => p.here("local") && !!(' + expr + '))(accessProbe)', 6000) === true
+    if (!checks[name]) throw new Error(name)
+  }
+  const changes = 'p.files().length === 2 && p.button("全暂存")'
+  const refs = 'p.button("切换") && document.body.innerText.includes("access-spare")'
+  const scripts = 'p.visible("button").some(n => n.innerText.trim() === "运行" && n.parentElement.querySelector(\'button[title="make verify"]\'))'
+  const pages = [
+    ['g', '查看当前项目改动', changes],
+    ['b', '查看当前项目分支', refs],
+    ['r', '选择当前项目运行配置', scripts],
+  ]
+  await check('keysReady', 'p.keysReady && !p.writes && !p.previews')
+  // 两轮都从不同的页面进入目标页。若只判断地址或按键未报错，快捷键完全失效也可能通过。
+  for (const [key, , page] of pages) {
+    await tab.key(key, 80)
+    await check('key_' + key, '!p.writes && ' + page)
+  }
+  // 工具栏入口也叫“快捷搜索与跳转”。按输入框和结果列表识别弹层，避开关闭后常驻的同名按钮。
+  const palette = '[aria-label=快捷搜索与跳转]'
+  for (const [key, title, page] of pages) {
+    await tab.combo('k', 2, 100)
+    await check('palette_' + key, 'document.activeElement.matches("' + palette + ' input")')
+    await tab.type(title)
+    // 只接受当前选中且文字匹配的命令，避免异步搜索尚未返回时把回车交给其他模块。
+    await check('selected_' + key, 'p.visible("' + palette + ' [role=option][aria-selected=true]").some(n => n.textContent.includes("' + title + '"))')
+    await tab.key('Enter', 100)
+    await check('command_' + key, '!p.writes && !p.visible("' + palette + ' input,#cmd-list").length && ' + page)
+  }
+  await tab.key('b', 80)
+  await check('beforePreview', '!p.writes && ' + refs)
+  await tab.eval('accessProbe.button("切换").click()')
+  const confirming = 'p.writes === 1 && p.previews === 1 && p.button("确认切换") && document.body.innerText.includes("将先储藏")'
+  await check('manualPreview', confirming)
+  // 先验证同样的键能导航，再在确认框内重放。弹层仍在但背景已经切页，也视为穿透。
+  for (const key of ['g', 'r', 'p']) {
+    await tab.key(key, 120)
+    await check('dialog_' + key, confirming + ' && !document.querySelector("#projects-switch-results") && ' + refs)
+  }
+  await tab.key('Escape', 100)
+  await check('previewCancelled', '!p.button("确认切换") && p.writes === 1 && p.previews === 1 && ' + refs)
+  await tab.key('g', 100)
+  await check('afterCancel', 'p.writes === 1 && p.previews === 1 && ' + changes)
+}
+
 /** 接收 tab（桌面模式标签）和 checks（脱敏检查结果对象），返回 Promise<void>。先证明同一批样本有可用操作，避免界面改名或永远隐藏按钮也通过。
  * 仅导航和查看，等待期间不会点击任何执行按钮。超时用固定步骤名称报错，不记录页面正文。
  */
@@ -146,6 +205,7 @@ async function desktopControls(tab, checks) {
   await inspectRepository(tab, true, checks)
   await tab.eval('accessProbe.open("release:" + accessProbe.view.plan)')
   await ready('p.button("新建版本计划") && p.button("打开预览并核对") && p.writes === 0')
+  await inspectShortcuts(tab, checks)
 }
 
 /** 接收 tab（独立标签）、api（临时宿主授权请求函数）、password（本轮随机口令）、sample（合成数据）和 report（脱敏报告）。
@@ -242,6 +302,9 @@ try {
   const control = await openSample(browser, desktop.base, sample.view)
   try {
     await desktopControls(control, report.checks)
+    const commands = await request(desktop.api, 'GET', '/api/projects-hub/' + encodeURIComponent(sample.view.local) + '/scripts?view=overview')
+    report.checks.noCommandRun = Array.isArray(commands.scripts) && commands.scripts.some(row => row.command === 'make verify') &&
+      (commands.runs === null || (Array.isArray(commands.runs) && commands.runs.length === 0))
     report.checks.desktop = true
   } finally {
     await control.close()

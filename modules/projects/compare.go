@@ -107,14 +107,15 @@ func compareInventory(ctx context.Context, root string, p *Project, in compareRe
 	if err != nil {
 		return v, err
 	}
-	// 同路径原子替换可以保留大小和修改时间。额外绑定本机文件身份，不把设备号或文件号传给浏览器。
-	var files [][2]uint64
+	// 两个比较方向都绑定工作树一侧的身份和状态变更时间。服务端摘要覆盖原地保存与同名替换，
+	// 设备号、文件号和状态变更时间不进入浏览器可见的清单，也不影响两个 Git 对象之间的比较。
+	var files []compareFileState
 	if b == "worktree" {
-		files = make([][2]uint64, len(v.Items))
+		files = make([]compareFileState, len(v.Items))
 		for i, item := range v.Items {
-			files[i] = item.Right.fileID
+			files[i] = item.Right.local
 			if reverse {
-				files[i] = item.Left.fileID
+				files[i] = item.Left.local
 			}
 		}
 	}
@@ -158,11 +159,11 @@ func compareRows(ctx context.Context, root string, raw []byte, working, reverse 
 			if err != nil {
 				return nil, err
 			}
-			item.Right.Size, item.Right.Modified = info.Size(), info.ModTime().UnixNano()
-			item.Right.fileID = workflowIdentity(info)
-			if item.Right.fileID == [2]uint64{} {
+			item.Right.local = compareState(info)
+			if item.Right.local.ID == [2]uint64{} {
 				return nil, errCompareChanged
 			}
+			item.Right.Size, item.Right.Modified = item.Right.local.Size, item.Right.local.Modified
 		}
 		if reverse {
 			item.Left, item.Right = item.Right, item.Left
@@ -183,6 +184,9 @@ func compareRows(ctx context.Context, root string, raw []byte, working, reverse 
 // 只短暂读取项目快照，无数据库写锁或跨 Git 的长事务。文件详情读取后再次核对可变来源，避免在途切换分支造成错位。
 func (m *Module) handleCompare(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	if !m.requireSource(w, false) {
+		return
+	}
 	var in compareRequest
 	if !decode(w, r, &in) {
 		return
@@ -244,6 +248,9 @@ func (m *Module) handleCompare(w http.ResponseWriter, r *http.Request) {
 	}
 	if !m.sourceCurrent(ctx, p.ID, scope, "") {
 		writeErr(w, 409, errCompareChanged)
+		return
+	}
+	if !m.requireSource(w, false) {
 		return
 	}
 	writeJSON(w, 200, v)

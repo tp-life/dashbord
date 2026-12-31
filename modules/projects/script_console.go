@@ -118,7 +118,8 @@ func consoleFile(run *ScriptRun, p *Project, path string, line int) (string, str
 	if err != nil || !file.Mode().IsRegular() || file.Size() > sourceMaximum {
 		return "", "", invalid
 	}
-	content, err := readCompareWorktree(wd, path, file.Size(), file.ModTime().UnixNano())
+	// 日志只有行号，没有源码快照。至少保证本次确认行数时读取的是刚才核对过的同一文件版本。
+	content, err := readComparedFile(wd, path, compareState(file))
 	if err != nil || len(content) == 0 || bytes.IndexByte(content, 0) >= 0 || line > 1+bytes.Count(bytes.TrimSuffix(content, []byte("\n")), []byte("\n")) {
 		return "", "", invalid
 	}
@@ -137,6 +138,9 @@ func consoleContainsLocation(text, path string, line int) bool {
 
 // handleConsoleFile 接收 w（响应）与 r（运行标识、位置、编辑器），无返回值。只允许用户显式打开编辑器，不执行日志中的命令。
 func (m *Module) handleConsoleFile(w http.ResponseWriter, r *http.Request) {
+	if !m.requireSource(w, true) {
+		return
+	}
 	var in struct {
 		Run    string `json:"run"`
 		Path   string `json:"path"`
@@ -178,6 +182,10 @@ func (m *Module) handleConsoleFile(w http.ResponseWriter, r *http.Request) {
 	argv, err := m.lineCommand(in.Editor, dir, target, in.Line)
 	if err != nil {
 		writeErr(w, 400, err)
+		return
+	}
+	// 定位期间可能发生权限撤回或客户端取消。只在启动前检查，已经交给系统的程序不自动终止或重启。
+	if !m.requireSource(w, true) || r.Context().Err() != nil {
 		return
 	}
 	if err := launchDetached(argv, dir); err != nil {

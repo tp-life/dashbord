@@ -107,7 +107,9 @@ func (m *Module) serveBatch(w http.ResponseWriter, r *http.Request, pull bool) {
 		results, err = m.st.archiveBatch(r.Context(), in)
 	}
 	if err != nil {
-		if errors.Is(err, errBatchChanged) || errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, errBatchRevoked) {
+			writeErr(w, http.StatusForbidden, errBatchRevoked)
+		} else if errors.Is(err, errBatchChanged) || errors.Is(err, ErrNotFound) || errors.Is(err, sql.ErrNoRows) {
 			writeErr(w, http.StatusConflict, errBatchChanged)
 		} else {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -198,6 +200,10 @@ func (t batchTarget) matchesPull(p *Project, g *GitSnapshot) bool {
 // pullBatch 使用 ctx（context.Context）和 in（batchRequest）逐个核对仓库缓存。
 // 返回有序结果和预检错误。先完成全批次校验，再最多并发三个仓库。取消时停止排队，已开始的命令不重试。
 func (m *Module) pullBatch(ctx context.Context, in batchRequest) ([]batchItemResult, error) {
+	access := m.batchAccess()
+	if access == "" {
+		return nil, errBatchRevoked
+	}
 	results := make([]batchItemResult, len(in.Targets))
 	for i, t := range in.Targets {
 		if err := ctx.Err(); err != nil {
@@ -222,6 +228,17 @@ func (m *Module) pullBatch(ctx context.Context, in batchRequest) ([]batchItemRes
 			return nil, ctx.Err()
 		case sem <- struct{}{}:
 		}
+		// 等待并发空位期间可能停用再启用。保留已派发项的实际回执，未开始项只填跳过，
+		// 不能整批报错让用户误以为前面的仓库都没有执行。每个工作协程只写自己已分配的槽位。
+		if !m.batchAuthorized(access) {
+			<-sem
+			for j := i; j < len(results); j++ {
+				results[j].OK = false
+				results[j].PullProof = in.Targets[j].PullProof
+				results[j].Outcome, results[j].Error = "skipped", errBatchRevoked.Error()
+			}
+			break
+		}
 		// 无参工作函数只修改其独占的结果槽位，无返回值。错误写入该槽位，等待全部完成后才编码。
 		wg.Go(func() {
 			defer func() { <-sem }()
@@ -242,5 +259,9 @@ func (m *Module) pullBatch(ctx context.Context, in batchRequest) ([]batchItemRes
 		})
 	}
 	wg.Wait()
+	// 预览没有写入，撤权后整体丢弃包含本机路径的结果，避免签发跨周期的混合确认。
+	if *in.Preview && !m.batchAuthorized(access) {
+		return nil, errBatchRevoked
+	}
 	return results, nil
 }

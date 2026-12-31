@@ -1,8 +1,9 @@
 /** 研发概览的风险卡片。只在打开概览时读取本机证据，所有处理入口均复用项目的显式导航。 */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectSummary } from './api'
 import type { ProjectRunStats } from './contract'
 import { api, Card, useLiveEvent } from './runtime'
+import { useResourceVisibility } from './useResourceVisibility'
 import { useHiddenFeatures } from './ProjectDisplaySettings'
 import { referenceTab } from './projectVisits'
 import { PlanRiskDetails } from './PlanRiskDetails'
@@ -12,6 +13,7 @@ import {
 
 /** 无参数，返回风险快照、失败状态、当前时间和手动重读回调。取消的请求不回写，撤权时立即清除先前的证据。 */
 function useRiskReport() {
+  const visibility = useResourceVisibility()
   const [report, setReport] = useState<RiskReport | null>(null)
   const [planReadAt, setPlanReadAt] = useState(0)
   const [failed, setFailed] = useState(false)
@@ -21,7 +23,7 @@ function useRiskReport() {
 
   /** 无参数，返回本轮读取的 Promise。仅可见页面轮询本机接口，失败保留旧证据供核对，不能覆盖更新的成功读数。 */
   const reload = useCallback(async () => {
-    if (document.hidden) return
+    if (!visibility || document.hidden) return
     pending.current?.abort()
     const current = new AbortController()
     pending.current = current
@@ -42,19 +44,22 @@ function useRiskReport() {
       if (status === 401 || status === 403 || status === 409) setReport(null)
       setFailed(true)
     }
-  }, [])
-  // 按分钟检查时间边界和 CI 缓存。休眠后立刻补读，离开概览时一并取消轮询、合并刷新及请求。
-  useEffect(() => {
+  }, [visibility])
+  // 休眠、历史恢复和切网均可能错过撤权事件。先在绘制前移除旧证据，再按分钟轮询。
+  // 缺少计划快照时不能判断风险已解除，原有本机提醒由下一次成功读取决定是否清理。
+  useLayoutEffect(() => {
+    setReport(null)
+    setPlanReadAt(0)
+    setFailed(false)
+    if (!visibility) return
     void reload()
     const interval = setInterval(reload, 60_000)
-    document.addEventListener('visibilitychange', reload)
     return () => {
       clearInterval(interval)
       clearTimeout(timer.current)
       pending.current?.abort()
-      document.removeEventListener('visibilitychange', reload)
     }
-  }, [reload])
+  }, [reload, visibility])
   useLiveEvent(event => {
     if (!['projects.changed', 'projects.ci', 'preferences.changed', 'features.changed', 'reset'].includes(event.type)) return
     // 项目改绑、运行完成或功能撤权均可能令当前明细失效。先卸载明细并取消旧响应，再合并事件重读。
@@ -62,7 +67,8 @@ function useRiskReport() {
     pending.current?.abort()
     setReport(null)
     clearTimeout(timer.current)
-    timer.current = setTimeout(reload, 350)
+    setPlanReadAt(0)
+    if (visibility) timer.current = setTimeout(reload, 350)
   })
   return { report, failed, now, reload, setNow, planReadAt }
 }

@@ -1,4 +1,5 @@
 /** 有限恢复授权只属于当前执行设备。预览刷新时丢弃旧勾选，防止用户确认了另一个版本。 */
+import { remainingPermit, startReading } from '../operationEvidence'
 import { usePendingConfirmation } from '../usePendingConfirmation'
 import { useEffect, useRef, useState } from 'react'
 import { api, Dialog, formatTime, Notice, useLiveEvent, type Deployment } from '../runtime'
@@ -7,9 +8,15 @@ import { environmentLabel } from '../environments'
 
 type Props = { dep: Deployment; close: () => void; refresh: () => void }
 type Preview = {
+  deployment_id: string
+  project_id: string
+  host_id: string
+  updated_at: string
+  route_key?: string
   active: boolean
   sampled_at: string
   deadline?: string
+  permit_id?: string
   permit: RecoveryPermit
   reason?: string
   ticket?: string
@@ -24,7 +31,7 @@ const states: Record<string, string> = {
 
 /** 接收 Props（实例快照、关闭与概览刷新函数），返回设备授权对话框。读取或提交失败保留人工操作入口，无自动重发。 */
 export function RecoveryDialog({ dep, close, refresh }: Props) {
-  const [preview, setPreview] = useState<Preview>()
+  const [preview, setPreview] = useState<Preview & { started: ReturnType<typeof startReading> }>()
   const [minutes, setMinutes] = useState(30)
   const [confirmed, setConfirmed] = usePendingConfirmation()
   const [revision, setRevision] = useState(0)
@@ -47,23 +54,33 @@ export function RecoveryDialog({ dep, close, refresh }: Props) {
   /** 依赖实例地址和刷新序号，无显式参数，返回取消函数。旧请求被取消时忽略结果，失败时禁用授权。 */
   useEffect(() => {
     const ctl = new AbortController()
-    const started = performance.now()
+    const started = startReading()
     let timer: number | undefined
     setConfirmed('')
     setPreview(undefined)
     api<Preview>(url, { signal: ctl.signal, cache: 'no-store' }).then(result => {
       if (ctl.signal.aborted) return
-      setPreview(result)
-      // 用服务端时间差扣除本次请求耗时，避免客户端时钟偏差延长确认。过期只撤下勾选，不自动提交或续期。
+      // 设备可在没有许可时只返回拒绝原因。有授权能力的响应必须完整对应当前实例、连接路径和服务版本。
+      if (!result.active && !result.ticket) {
+        setPreview({ ...result, started })
+        return
+      }
+      if ((result.active && !result.permit_id) || !dep.route_key || result.route_key !== dep.route_key || result.deployment_id !== dep.id ||
+          result.project_id !== dep.project_id || result.host_id !== dep.host_id || result.updated_at !== dep.updated_at ||
+          result.host !== dep.host_address || result.service !== dep.service_name || result.release !== dep.current_release) {
+        throw new Error('设备许可目标已变化')
+      }
       const deadline = result.active ? result.permit.expires : result.deadline
-      if (!deadline) return
-      const remaining = Date.parse(deadline) - Date.parse(result.sampled_at) - (performance.now() - started)
+      const remaining = remainingPermit(result.sampled_at, deadline, started)
       /** 无参数和返回值。到期后的界面由用户主动刷新，已发出的操作由提交回调重新核对。 */
-      timer = window.setTimeout(() => {
+      const expire = () => {
         if (ctl.signal.aborted || sending.current) return
         setConfirmed('')
-        setPreview({ ...result, active: false, ticket: undefined, reason: '许可或确认已到期，请刷新状态后重新核对。' })
-      }, Math.max(0, remaining))
+        setPreview({ ...result, started, active: false, ticket: undefined, reason: '许可或确认已到期，请刷新状态后重新核对。' })
+      }
+      if (!remaining) return expire()
+      setPreview({ ...result, started })
+      timer = window.setTimeout(expire, remaining)
     }).catch(() => {
       if (!ctl.signal.aborted) setError('无法核对设备许可，可直接撤销后重新查看。')
     })
@@ -71,11 +88,19 @@ export function RecoveryDialog({ dep, close, refresh }: Props) {
       ctl.abort()
       window.clearTimeout(timer)
     }
-  }, [url, revision, setConfirmed])
+  }, [dep, url, revision, setConfirmed])
 
   /** 接收 action（授权、维护或撤销），返回 Promise<void>。超时后只重读最新状态，防止请求重放。 */
   async function change(action: 'grant' | 'maintenance' | 'disable') {
-    if (sending.current || (action === 'grant' && (!eligible || document.hidden || !navigator.onLine))) return
+    if (sending.current || (action === 'grant' && !eligible)) return
+    // 后台标签页可能延迟执行过期定时器，提交时再次核对。撤销入口独立保留，避免读取失败时无法停止自动恢复。
+    if (action !== 'disable' && (!preview || document.hidden || !navigator.onLine ||
+        !remainingPermit(preview.sampled_at, action === 'grant' ? preview.deadline : preview.permit.expires, preview.started))) {
+      setConfirmed('')
+      setPreview(undefined)
+      setError('无法确认许可仍有效，请刷新状态后重新核对。')
+      return
+    }
     sending.current = true
     setConfirmed('')
     setBusy(true)
@@ -83,7 +108,7 @@ export function RecoveryDialog({ dep, close, refresh }: Props) {
     try {
       const body = action === 'grant'
         ? { action, project_id: dep.project_id, updated_at: dep.updated_at, minutes, desired: true, ticket: confirmed }
-        : { action }
+        : action === 'maintenance' ? { action, permit_id: preview?.permit_id } : { action }
       await api(url, { method: 'POST', body: JSON.stringify(body) })
       if (action === 'disable') close()
     } catch {

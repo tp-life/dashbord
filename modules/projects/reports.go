@@ -38,10 +38,14 @@ type reportScriptWindow struct {
 
 // reportPreview 是用户可手动保存到笔记或直接下载的 Markdown。没有任何发布、编辑任务或自动运行权限。
 type reportPreview struct {
-	TreeScope string `json:"tree_scope"`
-	Title     string `json:"title"`
-	Body      string `json:"body"`
-	Root      string `json:"root"`
+	// 只在 HTTP 输出时绑定请求。草稿不随普通任务更新失效，换账号、进程或还原数据后必须隔离。
+	ProjectID  string         `json:"project_id"`
+	DraftScope string         `json:"draft_scope"`
+	Range      *reportRequest `json:"range,omitempty"`
+	TreeScope  string         `json:"tree_scope"`
+	Title      string         `json:"title"`
+	Body       string         `json:"body"`
+	Root       string         `json:"root"`
 	// 仅供本次保存前核对。正文相同不能证明任务和版本来源相同，摘要不进入 Markdown 或同步载荷。
 	SourceRevision string           `json:"source_revision"`
 	Local          []reportSource   `json:"local,omitempty"`
@@ -235,14 +239,14 @@ func (s *Store) projectReport(ctx context.Context, id string, req reportRequest)
 		doc.WriteString("\n## 归档核对\n\n资源和资料状态以归档时的人工核实记录为准。\n")
 	}
 	out.Body = doc.String()
-	// 只编码稳定标识和确定的选择范围，不把本机采样、任务描述或用户反思带进版本。
-	// 与报告正文复用同一读事务及编号、标识顺序。是否为保存核对、是否展开证据不会改变版本。
+	// 任务改名后标识不变，同名任务交换编号后正文不变。重试保存必须同时核对来源顺序和生成内容，
+	// 因此在同一读事务内将两者纳入摘要。展开的本机证据和浏览器中的人工反思不参与计算。
 	taskIDs := make([]string, len(tasks))
 	for i := range tasks {
 		taskIDs[i] = tasks[i].ID
 	}
-	out.SourceRevision = timelineHash([]any{"report-source/v1", id, out.projectVersion.UTC(), out.Root, req.Kind, req.Zone,
-		window.From.UTC(), window.To.UTC(), req.Iteration, req.Plan, req.Base, taskIDs, out.PlanRevision})
+	out.SourceRevision = timelineHash([]any{"report-source/v2", id, out.projectVersion.UTC(), out.Root, req.Kind, req.Zone,
+		window.From.UTC(), window.To.UTC(), req.Iteration, req.Plan, req.Base, taskIDs, out.PlanRevision, out.Title, out.Body})
 	if out.SourceRevision == "" {
 		return out, errors.New("无法核对报告来源")
 	}
@@ -288,6 +292,8 @@ func (m *Module) handleProjectReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 同一正文可能来自不同账号或恢复代次。只向窗口返回可复核的摘要，保存时需再向目录所有者请求授权。
+	out.ProjectID, out.Range = id, &req
+	out.DraftScope = projectWindowScope("report-draft/v1", id, owner, "")
 	out.TreeScope = current.windowScope(id, owner)
 	out.SourceRevision = projectWindowScope("report-source/v2", id, owner, out.SourceRevision)
 	writeJSON(w, 200, out)

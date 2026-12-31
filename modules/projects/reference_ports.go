@@ -29,7 +29,7 @@ func (m *Module) provideLocalRefs(b *broker.Broker) {
 // 只允许内置源码阅读模块获取本机目录。按标识查询未命中时返回空列表，错误或取消时不发部分结果。
 // 只读查询仅读取目录与展示所需字段，不解密部署凭据或脚本，也不在游标持锁期间调用外部模块。
 func (m *Module) localCheckouts(ctx context.Context, caller broker.Caller, arg any) (any, error) {
-	if !caller.Internal || caller.Kind != module.KindBuiltin || caller.ID != "codelab" {
+	if !caller.Internal || caller.Kind != module.KindBuiltin || caller.ID != "codelab" || !m.sourceAllowed(false) {
 		return nil, broker.ErrCapabilityDenied
 	}
 	raw, ok := arg.(json.RawMessage)
@@ -67,6 +67,10 @@ func (m *Module) localCheckouts(ctx context.Context, caller broker.Caller, arg a
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	// 授权在读取目录期间撤销时，不能把刚得到的本机路径交给调用方。
+	if !m.sourceAllowed(false) || ctx.Err() != nil {
+		return nil, broker.ErrCapabilityDenied
 	}
 	return json.Marshal(reply)
 }

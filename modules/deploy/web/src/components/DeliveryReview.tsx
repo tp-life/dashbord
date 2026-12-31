@@ -16,6 +16,9 @@ export type ReviewPlan = {
   project_id: string
   project: string
   artifact_id?: string
+  artifact_version?: string
+  artifact_arch?: string
+  artifact_commit?: string
   build_digest?: string
   input_sha256?: string
   source: string
@@ -42,6 +45,7 @@ export type ReviewPlan = {
     host: string
     account: string
     platform: string
+    environment_id?: string
     environment: string
     risk: Risk | ''
     directory: string
@@ -108,7 +112,7 @@ export function DeliveryReview({ plan, body, cancel, confirm }: ReviewProps) {
         <span className="text-muted">{expired ? '确认已过期，请返回重新预览' : '本次确认有效至 ' + new Date(plan.expires_at).toLocaleTimeString()}</span>
       </div>
       <div className="space-y-1 rounded-lg border border-hairline bg-surface-sunken p-2">
-        <p className="font-medium text-ink">{plan.source}</p>
+        <p className="font-medium text-ink">{plan.artifact_id ? `归档 ${plan.artifact_version} · ${plan.artifact_arch}` : plan.source}</p>
         <p className={counts.production + counts.staging + counts.unknown ? 'text-tone-warn' : 'text-body'}>
           生产 {counts.production} · 预发 {counts.staging} · 开发和测试 {counts.other} · 待核实 {counts.unknown}
         </p>

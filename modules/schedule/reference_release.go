@@ -77,10 +77,13 @@ func (m *Module) releaseReferenceBlocks(ctx context.Context, caller broker.Calle
 		if item.ID == "" || item.Ref == "" || item.Updated.IsZero() || item.Version.IsZero() || item.Ended.IsZero() || item.Version.Before(item.Ended) {
 			return nil, errors.New("缺少任务或时间块版本")
 		}
-		// 版本比较和状态改变合并为一条条件更新。重复投递自然命中零行，避免再次写出站。
+		// 来源可能先结束，已通过资格核对的旧确认随后才写入。新块按当时的来源版本判断先后，
+		// 不依赖两端创建时钟。相同或更新的来源版本无法证明属于结束前，保留以免误伤重开后的安排。
+		// 旧块仍按创建时间判断。块版本、归属和未开始条件与释放同一语句核对，重复投递不再写出站。
 		res, err := tx.ExecContext(ctx, `UPDATE schedule_time_blocks SET status='released',updated_at=?
- WHERE id=? AND external_source=? AND external_ref=? AND updated_at=? AND deleted_at IS NULL AND status='planned' AND start_at>? AND start_at>? AND created_at<=?`,
-			now, item.ID, caller.ID, item.Ref, item.Updated.UTC(), now, item.Ended.UTC(), item.Ended.UTC())
+ WHERE id=? AND external_source=? AND external_ref=? AND updated_at=? AND deleted_at IS NULL AND status='planned'
+ AND start_at>? AND start_at>? AND (external_version<? OR (external_version IS NULL AND created_at<=?))`,
+			now, item.ID, caller.ID, item.Ref, item.Updated.UTC(), now, item.Ended.UTC(), item.Ended.UTC(), item.Ended.UTC())
 		if err != nil {
 			return nil, err
 		}

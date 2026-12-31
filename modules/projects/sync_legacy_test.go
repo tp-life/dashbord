@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"testing"
+	"time"
 
 	wbstore "github.com/tp-life/workbench/store"
 	"github.com/tp-life/workbench/syncer"
@@ -158,6 +159,54 @@ func TestLegacyPlanReplay(t *testing.T) {
 		if err != nil || !res.Applied || res.NeedsPush || res.Conflict != nil || res.NewHLC != want {
 			t.Fatal("相同正文错误确认了重放前序", parent, res.NewHLC, err)
 		}
+	}
+
+	// 旧设备完成任务后只上传整秒，原库仍有小数。模拟旧格式已发布、用户在新版
+	// 决议中保留旧标题并重新打开任务。中间分支只应留下冲突备份，不得再写一个本机版本。
+	done := time.Unix(1800000001, 123456789).UTC()
+	task.Status, task.DoneAt = TaskDone, &done
+	if _, err = st.SyncUpsertTask(*task); err != nil {
+		t.Fatal(err)
+	}
+	legacy := toTaskPayload(*task)
+	legacy.DoneAt = syncer.TruncTimePtr(&done)
+	_, published := syncer.MarshalAndHash(legacy)
+	base = &wbstore.SyncState{BaseHash: published, BaseHLC: old}
+	res, err = a.ApplyRemote(t.Context(), candidate, base, opts)
+	if err != nil || res.Applied || res.NeedsPush || res.Conflict == nil || res.Conflict.Kind != "edit_conflict" || base.BaseHash != published {
+		t.Fatal("旧库完成时间精度变化被当作本机修改", res, err)
+	}
+	got, err := st.GetTask(task.ID)
+	if err != nil || got == nil || got.DoneAt == nil || !got.DoneAt.Equal(done) {
+		t.Fatal("比较旧摘要时截断了本机完成时间", err)
+	}
+	// 即使整秒投影吻合，本机尚未发布，或其他字段与基线不同，仍不能清除本机编辑。
+	legacy.Title = "另一条基线"
+	_, different := syncer.MarshalAndHash(legacy)
+	for _, offline := range []*wbstore.SyncState{
+		{BaseHash: published, BaseHLC: old, LocalDirty: true, LocalHLC: pending},
+		{BaseHash: different, BaseHLC: old},
+	} {
+		res, err = a.ApplyRemote(t.Context(), candidate, offline, opts)
+		if err != nil || !res.NeedsPush || res.Conflict == nil {
+			t.Fatal("时间精度兼容误清除真实差异", res, err)
+		}
+	}
+	payload.Title, payload.TaskType = task.Title, "bug"
+	payload.Estimate, payload.Acceptance = 5, "核对升级后的计划"
+	decision := syncer.ChangeRecord{EntityType: "task", EntityID: task.ID, HLC: confirmed, BaseHLC: old}
+	decision.Payload, decision.Hash = syncer.MarshalAndHash(payload)
+	if err := exportFields(&decision, nil, "new"); err != nil {
+		t.Fatal(err)
+	}
+	res, err = a.ApplyRemote(t.Context(), decision, base, opts)
+	if err != nil || !res.Applied || !res.NotifyChange || res.NeedsPush || res.Conflict != nil || res.NewHash != decision.Hash {
+		t.Fatal("人工决议没有直接接续旧端发布", res, err)
+	}
+	got, err = st.GetTask(task.ID)
+	if err != nil || got == nil || got.Title != task.Title || got.TaskType != "bug" || got.Status != TaskTodo || got.DoneAt != nil ||
+		got.Work == nil || got.Work.Estimate != payload.Estimate || got.Work.Acceptance != payload.Acceptance {
+		t.Fatal("重放决议后分类、工作明细或重新打开的状态丢失", err)
 	}
 }
 

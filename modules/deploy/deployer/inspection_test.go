@@ -3,6 +3,7 @@ package deployer_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"dashbord/modules/deploy/deployer"
+	"dashbord/modules/deploy/domain/delivery"
 	"dashbord/modules/deploy/model"
 	"dashbord/modules/deploy/monitor"
 )
@@ -101,6 +103,10 @@ func TestManualInspection(t *testing.T) {
 	current, err := monitor.CheckDeploymentStatus(ctx, st, d.ID)
 	if err != nil || requests.Load() != 0 {
 		t.Fatal("普通巡检不应访问探活地址", err)
+	}
+	// 使用旧页面的路径摘要时必须在拨号及探活之前拒绝，不能因为主机标识相同就使用新的连接参数。
+	if _, err := monitor.InspectInstanceChecked(ctx, st, nil, current, deployer.InspectHealth, "stale"); !errors.Is(err, delivery.ErrTargetChanged) || requests.Load() != 0 {
+		t.Fatal("旧路径触发探活或未返回目标变化错误", err)
 	}
 	current, err = monitor.InspectInstance(ctx, st, nil, current, deployer.InspectHealth)
 	if err != nil || requests.Load() != 1 {

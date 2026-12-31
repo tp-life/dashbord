@@ -96,6 +96,19 @@ func TestReportSourceRevision(t *testing.T) {
 			t.Fatal("同名替换未使报告确认失效", kind, err)
 		}
 	}
+	// 隔离库无并发写入。单句改名只改正文，保持任务顺序、项目版本及时间不变，排除其他版本变化的干扰。
+	req := reportRequest{Kind: "day", Zone: "UTC", Day: date}
+	prior, err := st.projectReport(t.Context(), p.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec("UPDATE projects_tasks SET title=? WHERE id=?", "改名后的任务", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := st.projectReport(t.Context(), p.ID, req)
+	if err != nil || renamed.Body == prior.Body || renamed.SourceRevision == prior.SourceRevision {
+		t.Fatal("正文变化后不能复用旧保存操作", err)
+	}
 }
 
 // TestReportEvidenceScope 接收 t（*testing.T 隔离环境），无返回值。
@@ -189,18 +202,19 @@ func TestReportWindowIdentity(t *testing.T) {
 		t.Helper()
 		w := aiPost(t, m, path, req)
 		var preview reportPreview
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.TreeScope == "" || preview.SourceRevision == "" || strings.Contains(w.Body.String(), owner) {
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.TreeScope == "" || preview.SourceRevision == "" ||
+			preview.ProjectID != p.ID || preview.Range == nil || *preview.Range != req || len(preview.DraftScope) != 64 || strings.Contains(w.Body.String(), owner) {
 			t.Fatal(w.Code, w.Body.String())
 		}
 		return preview
 	}
 	original := read()
 	req.VerifyOnly = true
-	if verified := read(); verified.SourceRevision != original.SourceRevision || verified.TreeScope != original.TreeScope || verified.Body != original.Body {
+	if verified := read(); verified.SourceRevision != original.SourceRevision || verified.TreeScope != original.TreeScope || verified.DraftScope != original.DraftScope || verified.Body != original.Body {
 		t.Fatal("同一窗口无法复读")
 	}
 	owner = "reader-B"
-	if other := read(); other.SourceRevision == original.SourceRevision || other.TreeScope == original.TreeScope || other.Body != original.Body {
+	if other := read(); other.SourceRevision == original.SourceRevision || other.TreeScope == original.TreeScope || other.DraftScope == original.DraftScope || other.Body != original.Body {
 		t.Fatal("相同正文未隔离访问身份")
 	}
 	owner = ""

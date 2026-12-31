@@ -306,12 +306,29 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, errors.New("工作树目录已变化，请重新打开交接"))
 		return
 	}
+	// 同一工作树可被多个项目或任务共用。草稿、预览和下载都回显已核对的窗口及模板，防止相同目录的迟到回包串项。
+	// documentReply 接收 text（脱敏后的简报）、token（可选一次确认号），返回只读展示数据，不含账号、绝对路径和原始授权资料。
+	documentReply := func(text, token string) map[string]any {
+		result := map[string]any{"body": text, "level": level, "tree_version": treeVersion}
+		// 旧客户端按纯字符串字典解码，下载时也不接收目录清单。只有带有效会话的新请求才返回结构化字段。
+		if in.Session != nil || operation != "export" {
+			result["targets"] = strings.Join(in.Directories, "\n")
+		}
+		if in.Session != nil {
+			result["session"], result["template"] = in.Session, in.Template
+			result["template_id"], result["instructions"] = in.TemplateID, in.Instructions
+		}
+		if token != "" {
+			result["confirmation"] = token
+		}
+		return result
+	}
 	var reply any
 	switch operation {
 	case "draft":
 		var text string
 		text, err = handoffDraft(ctx, task, tree, in, extra)
-		reply = map[string]string{"body": text, "level": level, "tree_version": treeVersion, "targets": strings.Join(in.Directories, "\n")}
+		reply = documentReply(text, "")
 	case "preview", "export":
 		// 先检查工作树和任务版本，随后再取笔记，缩短源模块授权与响应之间的间隔。
 		if _, err = handoffScope(ctx, tree, tree.Head, in.Directories); err != nil {
@@ -337,7 +354,11 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 		}
 		switch operation {
 		case "report":
-			reply = view
+			// 仅在对照结果上附加会话，不能把传输字段混入后续逐文件复核的内容版本。
+			reply = struct {
+				handoffReview
+				Session *assistantSession `json:"session,omitempty"`
+			}{view, in.Session}
 		case "patch":
 			var patch string
 			patch, err = handoffPatch(ctx, tree, view, in.File)
@@ -400,13 +421,13 @@ func (m *Module) handleHandoff(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 429, errors.New("待确认的简报过多，请稍后重试"))
 			return
 		}
-		reply = map[string]string{"body": document, "level": level, "tree_version": treeVersion, "confirmation": token, "targets": strings.Join(in.Directories, "\n")}
+		reply = documentReply(document, token)
 	case "export":
 		if !claimed.accepts(digest, time.Now()) {
 			writeErr(w, 409, errors.New("交接资料已变化或确认已失效，请重新预览"))
 			return
 		}
-		reply = map[string]string{"body": document, "level": level, "tree_version": treeVersion}
+		reply = documentReply(document, "")
 	}
 	// 只登记交接步骤，不能把预览成功记作下载、发送或采纳。回执不记录分支、路径及回报原文。
 	dispatch := aiDispatch{Project: id, Task: tid, Owner: owner, Action: "handoff-" + operation, Level: level, Sources: []aiReference{{Kind: "task", ID: tid}}}

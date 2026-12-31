@@ -1,7 +1,7 @@
 /** 发布确认仅基于本模块构造的原始请求与预览，无网络、凭据或真实主机。 */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkedArtifacts, deliveryImpact, matchesSource, readablePreflight } from '../src/deliveryImpact.ts'
+import { checkedArtifacts, checkedRollbackVersions, deliveryImpact, matchesSelection, matchesSource, readablePreflight } from '../src/deliveryImpact.ts'
 
 const body = { project_id: 'p', kind: 'batch', level: 'L2', deployment_ids: ['a', 'b', 'c'], strategy: 'canary',
   rollout: { max_unavailable: 2, observe_seconds: 10, canary_id: 'b' } }
@@ -21,6 +21,27 @@ test('主机计数使用稳定标识，风险使用真实级别', () => {
   assert.equal(result.hosts, 2)
   assert.equal(result.mismatch, false)
   assert.deepEqual(result.counts, { production: 1, staging: 1, other: 0, unknown: 1 })
+})
+
+/** 无参数、无返回值。保留实例编号和包体，逐项替换主机、同名环境及归档来源，任何错配放行即失败。 */
+test('只接受选中实例的原主机、环境和归档来源', () => {
+  const targets = plan.targets.map(row => row.risk ? { ...row, environment_id: 'env-' + row.id } : row)
+  const instances = targets.map(row => ({ id: row.id, host_id: row.host_id, project_id: 'p',
+    environment_id: row.environment_id, environment_name: row.risk ? row.environment : '', environment_risk: row.risk }))
+  const archive = { id: 'package', project_id: 'p', sha256: 'a'.repeat(64), version: 'v1', arch: 'any',
+    build_digest: 'b'.repeat(64), git_commit: 'c'.repeat(40) }
+  const preview = { ...plan, targets, artifact_id: archive.id, sha256: archive.sha256, artifact_version: archive.version,
+    artifact_arch: archive.arch, build_digest: archive.build_digest, artifact_commit: archive.git_commit }
+  assert.ok(matchesSelection(preview, [...instances].reverse(), archive))
+  assert.ok(matchesSelection(preview, instances, { ...archive, pinned: true, notes: '补充说明' }))
+  for (const change of [{ host_id: '2' }, { environment_id: undefined }, { environment_id: 'other' },
+    { environment: '其他' }, { risk: 'test' }]) {
+    assert.equal(matchesSelection({ ...preview, targets: [{ ...targets[0], ...change }, ...targets.slice(1)] }, instances, archive), false)
+  }
+  for (const change of [{ artifact_version: 'v2' }, { artifact_arch: 'amd64' }, { artifact_commit: undefined },
+    { build_digest: 'd'.repeat(64) }]) assert.equal(matchesSelection({ ...preview, ...change }, instances, archive), false)
+  assert.equal(matchesSelection(preview, instances), false)
+  assert.equal(matchesSelection(preview, [instances[0], instances[1], instances[1]], archive), false)
 })
 
 /** 无参数、无返回值。分批目标、请求或授权不一致仍可确认时断言失败。 */
@@ -131,4 +152,15 @@ test('核对预检等级和授权范围', () => {
     { targets: [{ findings: [null] }] }, { targets: [{ findings: [{ ...warning, message: ' ' }] }] },
   ]) assert.equal(readablePreflight({ ...review, ...change }), false)
   assert.ok(deliveryImpact({ ...plan, level: 'L1' }, { ...body, level: 'L1' }).mismatch)
+})
+
+/** 无参数、无返回值。实例更换、版本漂移、重复目录和缺失清单必须拒绝，合法的空目录可返回空数组。 */
+test('回滚清单仅属于读取时的实例版本', () => {
+  const list = { deployment_id: 'a', updated_at: 'v1', versions: ['正式 2', '正式 1'] }
+  assert.deepEqual(checkedRollbackVersions('a', 'v1', list), list.versions)
+  assert.deepEqual(checkedRollbackVersions('a', 'v1', { ...list, versions: [] }), [])
+  for (const change of [{ deployment_id: 'b' }, { updated_at: 'v2' }, { versions: null },
+    { versions: ['a', 'a'] }, { versions: ['a', '..'] }, { versions: [' a'] }, { versions: ['a\nb'] }]) {
+    assert.throws(() => checkedRollbackVersions('a', 'v1', { ...list, ...change }))
+  }
 })

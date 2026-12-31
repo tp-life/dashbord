@@ -10,6 +10,7 @@ import { loadProposalDrafts, removeProposalDraft, saveProposalDraft, type Propos
 
 type Props = {
   project: HubProject
+  binding: string
   branch: string
   initial: PlatformCapabilities
   caps: PlatformCapabilities | null
@@ -17,14 +18,15 @@ type Props = {
   done: (message: string) => void
 }
 
-/** 接收 project（项目）、branch（当前分支）、initial（打开时来源）、caps（最新能力）、dismiss 和 done（退出与完成回调）。
+/** 接收 project（项目）、binding（账号绑定轮次字符串）、branch（当前分支）、initial（打开时来源）、caps（最新能力）、dismiss 和 done（退出与完成回调）。
  * 返回建单窗口。远端拒绝或草稿保存失败保留输入，来源变化禁止沿用原批准。
  */
-export function ProposalDialog({ project, branch, initial, caps, dismiss, done }: Props) {
+export function ProposalDialog({ project, binding, branch, initial, caps, dismiss, done }: Props) {
   const source = initial.review_source!
   const { visibility, isCurrent } = useResourceWindow()
   const writable = !!visibility && !!source && caps?.review_source === source && !!caps?.review_create && !project.archived
-  const scope = JSON.stringify([project.id, project.updated_at, project.git_account_id, source, visibility])
+  const bound = useExecutionScope(binding, true)
+  const scope = JSON.stringify([binding, project.updated_at, source, visibility])
   const active = useExecutionScope(scope, writable)
   const label = initial.provider === 'gitlab' ? 'MR' : 'PR'
   const [text, setText] = useState<ProposalText>({
@@ -169,8 +171,8 @@ export function ProposalDialog({ project, branch, initial, caps, dismiss, done }
       const result = step === 'confirm'
         ? await collabApi.confirmProposal(project.id, plan.input, plan.preview.ticket)
         : await collabApi.proposalReceipt(project.id, plan.preview.ticket)
-      // 切网时请求可能已经成功。只保留原票据供主动查询，迟到或错配的回执不得关闭窗口、删除草稿或重发。
-      if (!isCurrent() || !matchesReviewReceipt(plan.preview.ticket, result)) throw new Error('回执与当前窗口不符，请查询原操作')
+      // 账号已变时，即使票据匹配也不能自动清除原账号保存的草稿。保留原票据供用户重新查询。
+      if (!bound() || !isCurrent() || !matchesReviewReceipt(plan.preview.ticket, result)) throw new Error('回执与当前窗口不符，请查询原操作')
       if (result.outcome === 'done') {
         // 只有原文完整匹配的已提交版本才可清理，其他窗口和此前保存的独立版本继续保留。
         let note = ''

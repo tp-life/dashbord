@@ -4,7 +4,6 @@ package tasks
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +21,7 @@ type ReviewTarget struct {
 	Host          string             `json:"host"`
 	Account       string             `json:"account"`
 	Platform      string             `json:"platform"`
+	EnvironmentID string             `json:"environment_id,omitempty"`
 	Environment   string             `json:"environment"`
 	Risk          string             `json:"risk"`
 	Current       string             `json:"current"`
@@ -54,6 +54,10 @@ type DeliveryReview struct {
 	SHA256        string             `json:"sha256,omitempty"`
 	Waves         *delivery.WavePlan `json:"waves,omitempty"`
 	Targets       []ReviewTarget     `json:"targets"`
+	// 同一份包可能有不同的来源记录。单独回显结构化字段，页面无需解析展示文案或读取本机路径。
+	ArtifactVersion string `json:"artifact_version,omitempty"`
+	ArtifactArch    string `json:"artifact_arch,omitempty"`
+	ArtifactCommit  string `json:"artifact_commit,omitempty"`
 }
 
 // reviewPermit 保存输入与各实例独立摘要，避免长期持有命令、主机凭据、路径或文件正文。
@@ -131,7 +135,7 @@ func (m *DeployManager) inspectReview(ctx context.Context, req DeployTaskRequest
 	}
 	if req.Mode == "rollback" {
 		view.Action = "rollback"
-		if strings.TrimSpace(req.TargetVersion) == "" || req.TargetVersion == "." || req.TargetVersion == ".." || strings.ContainsAny(req.TargetVersion, "/\\\x00\r\n") {
+		if !delivery.ValidReleaseVersion(req.TargetVersion) {
 			return view, permit, errors.New("请指定有效回滚版本")
 		}
 	}
@@ -256,6 +260,7 @@ func (m *DeployManager) inspectReview(ctx context.Context, req DeployTaskRequest
 			return view, permit, delivery.ErrReviewRequired
 		}
 		view.Source = "归档 " + a.Version + " · " + a.Arch
+		view.ArtifactVersion, view.ArtifactArch, view.ArtifactCommit = a.Version, a.Arch, a.Commit
 		view.ArtifactID, view.SHA256, view.BuildDigest = a.ArtifactID, a.SHA256, a.BuildDigest
 		permit.source = a
 	}

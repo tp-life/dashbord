@@ -1,4 +1,5 @@
 /** 部署控制器通过宿主事件刷新机器与实例。项目配置只由授权能力提供，不缓存到本地存储。 */
+import { elapsedReading, startReading } from './operationEvidence'
 import { inspectionViews } from './inspection'
 import { listProjectConfigs } from './projectConfig'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -87,7 +88,7 @@ export function useDeployController(
   // Core data
   const [overview, setOverview] = useState<OverviewData | null>(null)
   // 以服务器返回的时刻为基准。时钟偏差不会让跨设备查看的旧结果重新有效。
-  const [receivedAt, setReceivedAt] = useState(0)
+  const [reading, setReading] = useState<ReturnType<typeof startReading> | null>(null)
   const [expiry, setExpiry] = useState(0)
   const [instanceStatsReady, setInstanceStatsReady] = useState(false)
   const [projects, setProjects] = useState<Project[]>([])
@@ -176,23 +177,29 @@ export function useDeployController(
   /** 无参数，返回 Promise<void>。并行读取概览与项目配置，过期结果直接丢弃，最新请求失败时通知用户。 */
   const refreshAll = useCallback(async () => {
     const version = ++refreshVersion.current
+    if (!navigator.onLine) {
+      setReading(null)
+      setInstanceStatsReady(false)
+      return
+    }
     try {
       // 主机和部署流水独立于项目配置。提供方不可用时清空旧的配置快照，禁止继续编辑失效的引用。
-      // 记录概览到达时刻。项目配置可能单独超时，等待它的时间也要从巡检有效期中扣除。
-      const snapshot = api<OverviewData>('/api/overview').then(data => ({ data, at: Date.now() }))
+      // 读取前就开始计时。概览传输、项目配置超时和标签页休眠都应从现场证据的有效期中扣除。
+      const started = startReading()
+      const snapshot = api<OverviewData>('/api/overview', { cache: 'no-store' })
       const [ov, configs] = await Promise.allSettled([snapshot, listProjectConfigs()])
       // 跨设备合入可能与本机操作重叠。旧请求即使最后返回，也不能恢复已撤销的配置或覆盖更新的实例。
       if (version !== refreshVersion.current) return
       setProjects(configs.status === 'fulfilled' ? configs.value : [])
       // 只有最新完整结果能对外声明统计就绪。配置加载独立失败不影响实例计数。
-      setInstanceStatsReady(ov.status === 'fulfilled' && Array.isArray(ov.value.data.deployments) && !!ov.value.data.signals)
+      setInstanceStatsReady(ov.status === 'fulfilled' && Array.isArray(ov.value.deployments) && !!ov.value.signals)
       if (ov.status === 'rejected') {
         // 整个概览请求失败才撤销主机和实例的全部证据。仅回执统计失败时仍可展示本轮主机读数。
-        setReceivedAt(0)
+        setReading(null)
         throw ov.reason
       }
-      setReceivedAt(ov.value.at)
-      setOverview(ov.value.data)
+      setReading(started)
+      setOverview(ov.value)
       if (configs.status === 'rejected') throw configs.reason
     } catch (e: any) {
       if (String(e.message).includes('口令')) {
@@ -202,6 +209,25 @@ export function useDeployController(
       notify('加载数据失败: ' + e.message, true)
     }
   }, [notify])
+
+  /** 无参数，返回移除网络监听的清理函数。断网时保留列表供阅读，但撤销运行结论和所有在途概览。
+   * 重连后只读取已保存的证据，不自动探活、发版或续签恢复许可。 */
+  useEffect(() => {
+    /** 无参数及返回值，推进请求序号，令断网前发出的慢响应失效。 */
+    const offline = () => {
+      refreshVersion.current++
+      setReading(null)
+      setInstanceStatsReady(false)
+    }
+    /** 无参数及返回值，读取失败沿用公开提示。 */
+    const online = () => { void refreshAll() }
+    window.addEventListener('offline', offline)
+    window.addEventListener('online', online)
+    return () => {
+      window.removeEventListener('offline', offline)
+      window.removeEventListener('online', online)
+    }
+  }, [refreshAll])
 
   const refreshInitTasks = useCallback(async () => {
     try {
@@ -565,10 +591,9 @@ export function useDeployController(
 
   // 每次只安排最近一项证据失效时的本地重算。没有轮询，切回休眠标签页时立即核对过期时间。
   const inspection = useMemo(() => {
-    const elapsed = Date.now() - receivedAt
-    const now = Date.parse(overview?.sampled_at || '') + (elapsed < 0 ? Infinity : elapsed)
-    return inspectionViews(receivedAt ? overview : null, now, LOCAL_HOST_ID)
-  }, [overview, receivedAt, expiry])
+    const now = Date.parse(overview?.sampled_at || '') + (reading ? elapsedReading(reading) : Infinity)
+    return inspectionViews(reading ? overview : null, now, LOCAL_HOST_ID)
+  }, [overview, reading, expiry])
   useEffect(() => {
     if (!Number.isFinite(inspection.wait)) return
     /** 无参数，无返回值或错误。只使本机展示失效，不发起任何远端操作。 */

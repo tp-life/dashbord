@@ -60,7 +60,9 @@ type PathDetector func(path string) (LocalDetectInfo, error)
 type Module struct {
 	// 仅在注册阶段写入，之后只读。项目待办异常不应阻塞整个工作台启动。
 	// DraftOwner 由宿主从已鉴权请求中解析稳定的库内用户标识。未提供时只允许普通在线表单。
-	DraftOwner     func(*http.Request) string
+	DraftOwner func(*http.Request) string
+	// 从宿主读取当前模块开关及本机能力。只登记查询函数，不能把一次请求的许可同步到另一台设备。
+	hostAllows     func(string) bool
 	syncPaused     bool
 	st             *Store
 	Events         *events.Bus
@@ -243,6 +245,7 @@ func (m *Module) Start() {
 	stop, done := make(chan struct{}), make(chan struct{})
 	runCtx, runCancel := context.WithCancel(context.Background())
 	m.stop, m.done = stop, done
+	m.setExecutionEnabled(true)
 	m.stopMu.Unlock()
 	// 无参监听协程在模块关闭时撤销所有后台订阅，无返回值或错误。
 	go func() {
@@ -291,12 +294,13 @@ func (m *Module) SetRepoRefreshMinutes(minutes int) {
 	}
 }
 
-// Stop 无参数或返回值，取消在途模型调用并等待轮询退出。重复调用安全，重新启动不复用旧请求。
+// Stop 无参数、返回值或错误，取消模型调用和工作流调度并等待轮询退出。重复调用安全，重新启动不复用旧批准。
 func (m *Module) Stop() {
 	if m.st != nil {
 		m.st.aiRuns.cancel("")
 	}
 	m.stopMu.Lock()
+	m.setExecutionEnabled(false)
 	stop, done := m.stop, m.done
 	m.stop, m.done = nil, nil
 	m.stopMu.Unlock()
@@ -386,20 +390,25 @@ func retainBaseline(prev, snap *GitSnapshot) string {
 	return head
 }
 
-// store 接收 ctx（操作上下文）、p（项目）、snap（快照）、dir（本机目录）。无返回值，取消不写错误快照，缓存失败不阻断详情。
+// store 接收 ctx（操作上下文）、p（项目）、snap（快照）、dir（本机目录）。无返回值，取消或改绑不覆盖当前缓存。
 func (m *Module) store(ctx context.Context, p *Project, snap *GitSnapshot, dir string) {
-	if ctx.Err() != nil {
+	// 详情可能使用展开后的路径或已解析的符号链接。先核对采样位置，再用数据库中的原始路径裁决并发改绑。
+	bound := expandHome(p.LocalDir)
+	if ctx.Err() != nil || (dir != bound && !sameDir(dir, bound)) {
 		return
 	}
 	prevHead := retainBaseline(p.Git, snap)
+	var commits []Commit
 	if snap.Error == "" {
-		m.linkCommits(ctx, p, prevHead, snap.HeadSHA, dir)
+		commits = readCommitLinks(ctx, prevHead, snap.HeadSHA, dir)
 	}
-	if ctx.Err() != nil {
+	// 历史读取可能耗时。条件写入未接受原工作区时，一并丢弃旧提交，避免把旧仓库的任务编号带到新目录。
+	if ctx.Err() != nil || m.st.saveProjectGit(p.ID, snap, &p.LocalDir) != nil {
 		return
 	}
-	_ = m.st.SetProjectGit(p.ID, snap)
+	snap.bindRisk(p.ID, p.LocalDir)
 	p.Git = snap
+	m.recordCommitLinks(p, commits)
 }
 
 // remoteChanges 接收 p（原资料）和 info（已清理凭据的仓库信息），返回有变化的元数据，无错误。
@@ -426,7 +435,8 @@ func (m *Module) syncRemote(ctx context.Context, p *Project, dir string) *RepoIn
 	}
 	meta := remoteChanges(p, info)
 	if meta.RepoRemote != nil || meta.GithubRepo != nil || meta.DefaultBranch != nil {
-		if np, err := m.st.UpdateProjectMeta(p.ID, meta); err == nil {
+		// 探测期间工作区可被另一窗口改绑。写入与回读之间若再次换目录，也不能拼接旧快照。
+		if np, err := m.st.updateProjectMeta(p.ID, meta, &p.LocalDir); err == nil && np.LocalDir == p.LocalDir {
 			np.Git = p.Git
 			*p = *np
 		}

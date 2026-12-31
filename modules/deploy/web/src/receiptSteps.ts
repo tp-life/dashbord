@@ -23,13 +23,16 @@ const predecessors = new Map<string, string[]>([
 /** 每一项只含固定文案和完成标志，未确认的步骤无法据此区分执行中、失败或连接中断。 */
 export type ReceiptView = { status: string; steps: { label: string; completed: boolean }[] }
 
-/** 接收 raw（未知网络响应）、id 与 deployment（原任务号和实例标识字符串），返回安全展示数据。
+/** 接收 raw（未知网络响应）、id 与 deployment（原任务号和实例标识字符串）及可选的目标版本与路径，返回安全展示数据。
  * 旧服务没有步骤时保留状态。错号、缺项、重复、逆序或成功与恢复冲突均抛出统一错误，避免局部展示引发误判。 */
-export function receiptView(raw: unknown, id: string, deployment: string): ReceiptView {
+export function receiptView(raw: unknown, id: string, deployment: string, target?: { updated_at: string; route_key?: string; host_id: string; project_id: string }): ReceiptView {
   const invalid = new Error('目标回执无法核实')
   if (!raw || typeof raw !== 'object') throw invalid
   const value = raw as Record<string, unknown>
   if (value.request_id !== id || value.deployment_id !== deployment || typeof value.status !== 'string') throw invalid
+  // 历史步骤可以为空，当前查询响应仍必须属于所选连接。迟到的另一台主机回执不能当作当前结论。
+  if (target && (!target.route_key || value.route_key !== target.route_key || value.updated_at !== target.updated_at ||
+    value.host_id !== target.host_id || value.project_id !== target.project_id)) throw invalid
   const status = statuses.get(value.status)
   const rows = value.steps === undefined ? [] : value.steps
   if (!status || !Array.isArray(rows) || rows.length > stages.size) throw invalid

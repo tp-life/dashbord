@@ -1,6 +1,7 @@
 /** 项目交接模板只接受用户填写的静态文字。编辑状态仅留在窗口中，不读取任务、附件或本机工作区。 */
 import { useEffect, useRef, useState } from 'react'
 import { api, Dialog, Notice, useLiveEvent } from './runtime'
+import { useResourceWindow } from './useResourceVisibility'
 
 const kinds = { feature: '功能开发', fix: '缺陷修复', review: '只读审阅' }
 type Draft = { kind: keyof typeof kinds; name: string; text: string }
@@ -27,7 +28,11 @@ export async function readTemplates(root: string, signal: AbortSignal) {
 
 /** 接收 root（项目接口前缀）与 close（关闭回调），返回项目模板管理窗口。读取失败保留手稿，提交失败须手动核对。 */
 export function BriefTemplates({ root, close }: { root: string; close: () => void }) {
-  const scope = useRef('')
+  // 空串表示首次加载，null 表示本窗口已永久失效。切回原身份也不能让迟到的旧保存回执重新生效。
+  const scope = useRef<string | null>('')
+  const { visibility, isCurrent } = useResourceWindow()
+  const [verified, setVerified] = useState(0)
+  const [expired, setExpired] = useState(false)
   const [library, setLibrary] = useState<Library>()
   const [revision, setRevision] = useState(0)
   const [source, setSource] = useState<Item>()
@@ -45,6 +50,7 @@ export function BriefTemplates({ root, close }: { root: string; close: () => voi
 
   /** 无参数刷新列表，无返回或异常。编辑对象按不可变标识匹配，刷新不以同名模板覆盖本次输入。 */
   function refresh() {
+    if (scope.current === null) return
     setLoading(true)
     setRevision(value => value + 1)
   }
@@ -57,33 +63,37 @@ export function BriefTemplates({ root, close }: { root: string; close: () => voi
 
   /** 无参数读取当前项目并返回取消函数。刷新重叠时丢弃旧响应，读取失败后禁止沿用旧版本写入。 */
   useEffect(() => {
+    if (!visibility || scope.current === null) return
     const ctrl = new AbortController()
     /** 无参数加载项目版本与列表，返回 Promise<void>，错误在窗口内提示。 */
     async function load() {
       try {
         const result = await readTemplates(root, ctrl.signal)
-        if (ctrl.signal.aborted) return
+        if (ctrl.signal.aborted || !isCurrent()) return
         // 只有原身份可以在项目同步后继续编辑。换账号或服务重启时清空旧窗口，不能将旧手稿另存到新会话。
         if (scope.current && scope.current !== result.scope) {
+          scope.current = null
+          setExpired(true)
           setLibrary(undefined)
           setDraft(empty)
           setSource(undefined)
           setMessage('')
           setError('')
-          throw new Error('编辑身份已变化，请关闭后重新打开模板')
+          return
         }
         scope.current = result.scope
         setLibrary(result)
+        setVerified(visibility)
         setReadError('')
       } catch (e) {
-        if (!ctrl.signal.aborted) setReadError(e instanceof Error ? e.message : '读取模板失败')
+        if (!ctrl.signal.aborted && isCurrent()) setReadError(e instanceof Error ? e.message : '读取模板失败')
       } finally {
         if (!ctrl.signal.aborted) setLoading(false)
       }
     }
     void load()
     return () => ctrl.abort()
-  }, [root, revision])
+  }, [root, revision, visibility])
 
   /** 接收 item（模板或空白），无返回值。仅复制允许编辑的字段，避免把旧内容标识随新正文写回。 */
   function edit(item?: Item) {
@@ -94,14 +104,15 @@ export function BriefTemplates({ root, close }: { root: string; close: () => voi
     setError('')
   }
 
-  /** 无参数关闭窗口，无返回值。保存进行中先等待回执，避免用户误以为关闭可撤销已提交的写入。 */
+  /** 无参数关闭窗口，无返回值。失效窗口不再接收旧回执，其他情况先等待写入完成。 */
   function dismiss() {
-    if (!busy && (!dirty || window.confirm('放弃未保存的模板修改并关闭？'))) close()
+    if (expired || (!busy && (!dirty || window.confirm('放弃未保存的模板修改并关闭？')))) close()
   }
 
   /** 接收 action（保存、另存或删除），返回 Promise<void>。失败只重读项目，不能重放写操作或静默丢弃正在编辑的内容。 */
   async function apply(action: 'save' | 'copy' | 'remove') {
-    if (!library || busy || loading || readError || (missing && action !== 'copy')) return
+    if (!library || scope.current !== library.scope || !isCurrent() || verified !== visibility ||
+        busy || loading || readError || (missing && action !== 'copy')) return
     const remove = action === 'remove'
     if (remove && (!source || !window.confirm('移除项目模板「' + templateLabel(source) + '」并放弃当前修改？此操作会随项目同步。'))) return
     setBusy(true)
@@ -113,23 +124,32 @@ export function BriefTemplates({ root, close }: { root: string; close: () => voi
         body: JSON.stringify({ scope: library.scope, action: remove ? 'remove' : 'save', expected: library.updated_at,
           id: action === 'copy' ? undefined : source?.id, template: remove ? undefined : draft }),
       })
+      if (scope.current !== library.scope || !isCurrent()) return
       if (result.saved !== true || result.scope !== library.scope) throw new Error('未收到保存回执，请核对模板列表')
       setMessage(remove ? '模板已移除' : '模板已保存，可在手工交接中选择')
       setSource(undefined)
       setDraft(empty)
     } catch (e) {
-      setError(e instanceof Error ? e.message : '无法保存，请核对模板列表')
+      if (scope.current === library.scope && isCurrent()) setError(e instanceof Error ? e.message : '无法保存，请核对模板列表')
     } finally {
       setBusy(false)
-      refresh()
+      // 写入可能已经提交。恢复前台后只能重读列表，不得自动重交或用上一周期的回执清空手稿。
+      if (scope.current === library.scope) {
+        if (!isCurrent()) setError('保存期间窗口状态已变化，请先核对模板列表，再决定是否继续编辑。')
+        refresh()
+      }
     }
   }
 
+  // 保留同一身份的手稿，但在重新确认之前不把旧窗口中的表单和模板正文挂回页面。
+  const ready = !expired && visibility !== 0 && verified === visibility
   return <Dialog title="项目交接模板" onClose={dismiss}
     description="模板随项目同步和备份。只填写可共享的说明，避免凭据、本机路径和私有资料。"
-    footer={<button type="button" className="ui-btn" disabled={busy} onClick={dismiss}>关闭</button>}>
-    <fieldset disabled={busy} className="space-y-3 text-[13px]">
-      {readError && <Notice tone="error">{readError} <button type="button" className="ui-btn" onClick={refresh}>重试</button></Notice>}
+    footer={<button type="button" className="ui-btn" disabled={busy && !expired} onClick={dismiss}>关闭</button>}>
+    {expired && <Notice tone="error">编辑身份或项目数据已变化，请关闭后重新打开模板。</Notice>}
+    {!expired && !ready && (!readError || loading) && <p role="status">正在核对模板编辑身份…</p>}
+    {!expired && readError && !loading && <Notice tone="error">{readError} <button type="button" className="ui-btn" onClick={refresh}>重试</button></Notice>}
+    {ready && <fieldset disabled={busy} className="space-y-3 text-[13px]">
       {error && <Notice tone="error">{error}</Notice>}
       {message && <p role="status">{message}</p>}
       <label className="block">项目模板
@@ -162,6 +182,6 @@ export function BriefTemplates({ root, close }: { root: string; close: () => voi
           <button type="button" className="ui-btn" disabled={!!missing} onClick={() => void apply('remove')}>移除原模板</button>
         </>}
       </fieldset>
-    </fieldset>
+    </fieldset>}
   </Dialog>
 }

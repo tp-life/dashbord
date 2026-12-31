@@ -1,10 +1,10 @@
 /** 源码阅读通过宿主能力提供阅读器入口，定位时只接收项目标识及提交中的位置。 */
 import { useState } from 'react'
-import { shellApi } from '@workbench/shell'
 import type { CleanupFn, WorkbenchModuleContext } from '@workbench/sdk'
 import { lazyComponent } from '@workbench/ui'
 import type { CodelabFrontendCapabilities as Caps } from './contract'
 import { codelabManifest } from './manifest'
+import { registerProjectReader } from './projectReader'
 
 /*
  * 源码's frontend registration: the capabilities other modules call (Star 管理 adds a repo, 学习 lists
@@ -51,20 +51,9 @@ export function setupCodelab(ctx: WorkbenchModuleContext): CleanupFn {
       when: (p) => p.view === v,
       render: ({ payload }) => render(payload),
     })
-  /** 接收 req（项目源码位置）和 meta（宿主认证的调用者），返回是否打开。权限或版本失效时拒绝，不回传仓库和路径。 */
-  async function openProjectFile(req: Caps['codelab.open_project_file.v1']['req'], meta: { callerId: string }) {
-    if (meta.callerId !== 'projects') throw new Error('无权打开项目源码')
-    const target = { project_id: req.project_id, file: req.file, head: req.head, line: req.line }
-    const reply = await shellApi<{ repo_id: string }>('/api/codelab/project-reader', { method: 'POST', body: JSON.stringify(target) })
-    if (!reply.repo_id || codelabCtx !== ctx) return { opened: false }
-    ctx.ui.openModal({
-      title: '源码阅读',
-      render: ({ close }) => <ProjectReader repo={reply.repo_id} target={target} close={close} />,
-    })
-    return { opened: true }
-  }
   const cleanups: CleanupFn[] = [
-    ctx.capabilities.provide('codelab.open_project_file.v1', openProjectFile),
+    // 仅将经过服务端核验的仓库和目标交给阅读器，关闭操作由宿主控制。
+    registerProjectReader(ctx, (repo, target) => ({ close }) => <ProjectReader repo={repo} target={target} close={close} />),
     ...(codelabManifest.slots || []).map((s) => ctx.slots.declareSlot(s)),
     provide('codelab.add_repo.v1', async ({ remote_url, auto_clone, note }) => {
       const { codelabApi } = await import('./api')

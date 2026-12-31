@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/tp-life/workbench/broker"
 )
 
@@ -325,10 +326,22 @@ func (m *Module) handleProjectActivity(w http.ResponseWriter, r *http.Request) {
 func (m *Module) serveActivity(w http.ResponseWriter, r *http.Request, scripts bool) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	owner := m.windowReader(r)
-	var req activityRequest
-	if !decodeProjectRequest(w, r, &req) {
+	// 每一页使用独立请求号，只用于核对本次回执。它不能进入查询指纹，否则翻页时无法复用上一页游标。
+	var input struct {
+		activityRequest
+		RequestID string `json:"request_id"`
+	}
+	if !decodeProjectRequest(w, r, &input) {
 		return
 	}
+	if input.RequestID != "" {
+		token, err := uuid.Parse(input.RequestID)
+		if err != nil || token == uuid.Nil || token.String() != input.RequestID {
+			writeErr(w, 400, errors.New("检索请求标识无效"))
+			return
+		}
+	}
+	req := input.activityRequest
 	// 终端按当地自然日计算左右边界，数据库以 UTC 绑定，避免按字符串比较不同时区偏移。
 	if req.From != nil {
 		start := req.From.UTC()
@@ -377,5 +390,19 @@ func (m *Module) serveActivity(w http.ResponseWriter, r *http.Request, scripts b
 		writeErr(w, 500, err)
 		return
 	}
-	writeJSON(w, 200, page)
+	// 空页同样要证明查询归属，不能把缺失的数据误报成零条。旧客户端没有请求号，沿用原响应格式。
+	if page.Items == nil {
+		page.Items = []activityItem{}
+	}
+	if input.RequestID == "" {
+		writeJSON(w, 200, page)
+		return
+	}
+	writeJSON(w, 200, struct {
+		activityPage
+		RequestID string `json:"request_id"`
+		Project   string `json:"project_id"`
+		Source    string `json:"source"`
+		Scope     string `json:"scope"`
+	}{page, input.RequestID, id, req.Source, req.Scope})
 }

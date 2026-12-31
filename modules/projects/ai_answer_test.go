@@ -9,10 +9,72 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tp-life/workbench/ai"
 )
+
+// sharedConnectionAI 模拟宿主通过项目共用的连接池读取配置。只申请数据库连接，不接触宿主配置表。
+type sharedConnectionAI struct {
+	captureAI
+	store *Store
+	reads int
+	err   error
+}
+
+// Configured 无参数，返回能否取得连接。单连接被项目事务占用时最多等待一秒，记录错误供断言使用。
+// 同一处理器串行调用本探针，连接在返回前释放，不需另起事务或并发写入测试数据。
+func (c *sharedConnectionAI) Configured() bool {
+	c.reads++
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	c.err = c.store.db.PingContext(ctx)
+	return c.err == nil
+}
+
+// TestAssistantSharedConnection 接收 t（*testing.T），无返回值。校验项目和任务入口在单连接宿主上都能读取候选。
+// 若配置查询嵌套在读事务中、禁用后仍读取配置或发起模型请求，测试失败。
+func TestAssistantSharedConnection(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	st.db.SetMaxOpenConns(1)
+	project, err := st.CreateProject(Project{Name: "单连接候选"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{ProjectID: project.ID, Title: "任务候选", Status: TaskTodo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &sharedConnectionAI{store: st}
+	m := NewWithStore(st)
+	m.AI = client
+	// 接收请求指针，返回当前临时工作台身份，不读取外部账号或配置。
+	m.DraftOwner = func(*http.Request) string { return "local" }
+	router := chi.NewRouter()
+	m.Mount(router)
+	path := project.ID + "/ai/"
+	// 接收 id（可空任务编号字符串）和 enabled（预期配置可用性），无返回值。回执不匹配时立即终止。
+	read := func(id string, enabled bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/projects-hub/"+path+"context?task_id="+id, nil))
+		var view assistantContext
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.Session.Task != id ||
+			view.Configured != enabled || client.err != nil {
+			t.Fatalf("候选配置读取失败，状态 %d，连接错误 %v", w.Code, client.err)
+		}
+	}
+	read("", true)
+	read(task.ID, true)
+	if w := aiPost(t, m, path+"policy", aiPolicySnapshot{Policy: "disabled", Updated: project.UpdatedAt}); w.Code != http.StatusOK {
+		t.Fatal("未能禁用项目", w.Code)
+	}
+	read(task.ID, false)
+	if client.reads != 2 || client.calls != 0 {
+		t.Fatalf("配置查询 %d 次，模型调用 %d 次", client.reads, client.calls)
+	}
+}
 
 // answerFixture 复用项目的模拟配置和请求记录。after 回调在最后一段文字生成后、处理器取回结果前执行。
 type answerFixture struct {
@@ -339,7 +401,7 @@ func TestAssistantWindowBinding(t *testing.T) {
 			t.Fatal(e)
 		}
 		policy.Policy = "disabled"
-		if _, e = st.setAIPolicy(t.Context(), id, policy); e != nil {
+		if _, e = st.setAIPolicy(t.Context(), id, policy, "", nil); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -347,5 +409,70 @@ func TestAssistantWindowBinding(t *testing.T) {
 	disabled := read(p.ID, 200)
 	if disabled.Policy != "disabled" || disabled.TaskTitle != "" || disabled.Configured || len(disabled.Recent) != 0 {
 		t.Fatal("禁用项目返回了任务或调用详情")
+	}
+}
+
+// TestPolicyWindow 接收 t（测试上下文），无返回值。放宽限制必须来自原账号、当前任务及未被停止的窗口。
+// 模拟两次本机切换，所有请求通过项目公开路由，不读取私有资料或调用模型。
+func TestPolicyWindow(t *testing.T) {
+	_, st := openTestProjectsStore(t)
+	p, err := st.CreateProject(Project{Name: "项目规则核对"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := st.CreateTask(Task{ProjectID: p.ID, Title: "规则确认", Status: TaskTodo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	owner := "first"
+	// 接收当前 HTTP 请求，返回串行切换的测试身份，无网络访问或并发读写。
+	m.DraftOwner = func(*http.Request) string { return owner }
+	path := p.ID + "/ai/"
+	if w := aiPost(t, m, path+"policy", aiPolicySnapshot{Policy: "disabled", Updated: p.UpdatedAt}); w.Code != 200 {
+		t.Fatal("旧窗口无法禁止使用", w.Code)
+	}
+	router := chi.NewRouter()
+	m.Mount(router)
+	// 无参数，返回当前任务下的规则修改请求。缺少窗口版本或禁用期间泄漏任务标题时立即失败。
+	read := func() map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/projects-hub/"+path+"context?task_id="+task.ID, nil))
+		var view assistantContext
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.Session.Revision == "" || strings.Contains(w.Body.String(), task.Title) {
+			t.Fatal("无法核对已禁用项目的窗口", w.Code)
+		}
+		return map[string]any{"session": view.Session, "updated_at": view.Updated, "policy": "review"}
+	}
+	// 接收 body（规则变更对象），无返回值。只要错误请求改变权限，即使状态码正确也必须失败。
+	reject := func(body map[string]any) {
+		t.Helper()
+		if w := aiPost(t, m, path+"policy", body); w.Code != 409 || st.allowsAI(t.Context(), p.ID) {
+			t.Fatal("过期窗口恢复了项目权限", w.Code)
+		}
+	}
+	body := read()
+	reject(map[string]any{"updated_at": body["updated_at"], "policy": "review"})
+	owner = "second"
+	reject(body)
+	owner = "first"
+	stop := aiPost(t, m, path+"stop", struct{}{})
+	var receipt struct {
+		Project string `json:"project_id"`
+		Revoked bool   `json:"revoked"`
+	}
+	if stop.Code != 200 || json.Unmarshal(stop.Body.Bytes(), &receipt) != nil || receipt.Project != p.ID || !receipt.Revoked {
+		t.Fatal("停止回执缺少项目或状态")
+	}
+	reject(body)
+	body = read()
+	task.Description = "范围已调整"
+	if _, err := st.UpdateTask(task.ID, *task); err != nil {
+		t.Fatal(err)
+	}
+	reject(body)
+	if w := aiPost(t, m, path+"policy", read()); w.Code != 200 || !st.allowsAI(t.Context(), p.ID) {
+		t.Fatal("重新核对后无法恢复逐次确认", w.Code)
 	}
 }

@@ -2,7 +2,7 @@
 import { environmentLabel, needsEnvironmentReview } from '../environments'
 import { ArchiveRunField } from './ArchiveRunField'
 import { useDeploySubmission } from '../deploySubmission'
-import { checkedArtifacts } from '../deliveryImpact'
+import { checkedArtifacts, checkedRollbackVersions } from '../deliveryImpact'
 import { updateProjectConfig } from '../projectConfig'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -61,8 +61,6 @@ export function DeployModal({
   const [archiveError, setArchiveError] = useState('')
   const [ciRun, setCIRun] = useState('')
   const [selectedArtifactId, setSelectedArtifactId] = useState('')
-  const [remoteVersions, setRemoteVersions] = useState<string[]>([])
-  const [loadingRemote, setLoadingRemote] = useState(false)
   const [notes, setNotes] = useState('')
   const [skipBuild, setSkipBuild] = useState(false)
   const [incremental, setIncremental] = useState(true)
@@ -173,15 +171,6 @@ export function DeployModal({
   }, [deployment?.id, autoStart])
 
   useEffect(() => {
-    if (!deployment || tab !== 'rollback') return
-    setLoadingRemote(true)
-    api<{ versions: string[] }>(`/api/deployments/${deployment.id}/remote-releases`)
-      .then((res) => setRemoteVersions(res.versions || []))
-      .catch(() => setRemoteVersions([]))
-      .finally(() => setLoadingRemote(false))
-  }, [deployment, tab])
-
-  useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [logs])
 
@@ -218,7 +207,12 @@ export function DeployModal({
       project_id: deployment.project_id,
       deployment_id: deployment.id,
       expected_versions: { [deployment.id]: draftVersion },
-    })
+    }, [deployment], payload.artifact_id ? artifacts.find(item => item.id === payload.artifact_id) : undefined)
+  }
+
+  /** 接收 ver（string，未修剪的目标版本），返回预览完成的 Promise，预览失败由统一提交区提示。 */
+  function previewRollback(ver: string) {
+    return startTask({ mode: 'rollback', target_version: ver })
   }
 
   /** 无参数，返回 Promise<void>。只中止已知正在运行的任务，请求失败时仍以后台状态为准。 */
@@ -649,43 +643,15 @@ export function DeployModal({
             </div>
           )}
 
-          {tab === 'rollback' && (
-            <div className="space-y-2">
-              {loadingRemote ? (
-                <div className="py-4 text-center text-xs text-muted">正在读取目标目录 releases 历史版本...</div>
-              ) : remoteVersions.length === 0 ? (
-                <div className="py-4 text-center text-xs text-muted">目标部署目录暂无可回滚的历史版本</div>
-              ) : (
-                <div className="max-h-36 space-y-1.5 overflow-y-auto">
-                  {remoteVersions.map((ver) => {
-                    const isCurrent = ver === deployment.current_release
-                    return (
-                      <div
-                        key={ver}
-                        className="flex items-center justify-between rounded-lg border border-hairline-soft bg-surface px-3 py-2 text-xs"
-                      >
-                        <div className="flex items-center gap-2 font-mono">
-                          <span className="text-ink">{ver}</span>
-                          {isCurrent && (
-                            <span className="rounded bg-tone-ok-soft px-1.5 py-0.5 text-[11px] text-tone-ok">
-                              当前版本
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          disabled={blocked || isCurrent}
-                          onClick={() => startTask({ mode: 'rollback', target_version: ver })}
-                          className="flex items-center gap-1 rounded-md border border-hairline bg-tone-warn-soft px-2.5 py-1 text-xs text-tone-warn hover:opacity-90/25 disabled:opacity-40"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                          预览回滚到此版
-                        </button>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
+          {tab === 'rollback' && deployment.process_mode !== 'legacy' && (
+            <RollbackVersions
+              key={JSON.stringify([deployment.id, draftVersion])}
+              id={deployment.id}
+              version={draftVersion}
+              current={deployment.current_release}
+              blocked={blocked}
+              preview={previewRollback}
+            />
           )}
         </div>
 
@@ -784,4 +750,79 @@ function ConfigPreview({ id }: { id: string }) {
       {lines.map(line => <div key={line} className="break-all font-mono">{line}</div>)}
     </div>}
   </div>
+}
+
+/** 接收实例编号、配置版本、当前目录、提交禁用状态及预览回调，返回当前实例的候选目录。
+ * 父级按实例和配置版本重新挂载，切换标签时卸载。旧请求即使迟到，也无法给下一次回滚提供选项。
+ * 失败只允许重读清单，不自动预览或重新执行任务。列表是目标机运行现场，不同步、不备份。
+ */
+function RollbackVersions({ id, version, current, blocked, preview }: {
+  id: string
+  version: string
+  current?: string
+  blocked: boolean
+  preview: (version: string) => Promise<void>
+}) {
+  const [versions, setVersions] = useState<string[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+
+  /** 无参数，返回终止本次读取的清理函数。网络失败和实例版本变化都需要人工重新核对。 */
+  useEffect(() => {
+    const request = new AbortController()
+    api<unknown>(`/api/deployments/${encodeURIComponent(id)}/remote-releases?expected_version=${encodeURIComponent(version)}`, { signal: request.signal })
+      .then(data => {
+        if (!request.signal.aborted) setVersions(checkedRollbackVersions(id, version, data))
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setFailed(true)
+      })
+    return () => request.abort()
+  }, [id, version, attempt])
+
+  /** 无参数、无返回值。仅从失败页面显式重读，读取期间不保留可点击的旧版本。 */
+  function retry() {
+    setFailed(false)
+    setAttempt(attempt + 1)
+  }
+
+  if (failed) return (
+    <div role="alert" className="space-y-2 py-4 text-center text-xs text-tone-warn">
+      <p>无法核对目标版本，请检查连接和权限。实例配置有变时请重新打开发版窗口。</p>
+      <button type="button" onClick={retry} className="underline">重新读取版本</button>
+    </div>
+  )
+  if (!versions) return <div role="status" className="py-4 text-center text-xs text-muted">正在读取目标历史版本…</div>
+  if (!versions.length) return <div className="py-4 text-center text-xs text-muted">目标部署目录暂无可回滚的历史版本</div>
+  return (
+    <div className="max-h-36 space-y-1.5 overflow-y-auto">
+      {/* 每项按原目录名构造预览按钮，当前版本不允许重复切换。 */}
+      {versions.map((ver) => {
+        const isCurrent = ver === current
+        return (
+          <div
+            key={ver}
+            className="flex items-center justify-between rounded-lg border border-hairline-soft bg-surface px-3 py-2 text-xs"
+          >
+            <div className="flex items-center gap-2 font-mono">
+              <span className="text-ink">{ver}</span>
+              {isCurrent && (
+                <span className="rounded bg-tone-ok-soft px-1.5 py-0.5 text-[11px] text-tone-ok">
+                  当前版本
+                </span>
+              )}
+            </div>
+            <button
+              disabled={blocked || isCurrent}
+              onClick={() => preview(ver)}
+              className="flex items-center gap-1 rounded-md border border-hairline bg-tone-warn-soft px-2.5 py-1 text-xs text-tone-warn hover:opacity-90/25 disabled:opacity-40"
+            >
+              <RotateCcw className="h-3 w-3" />
+              预览回滚到此版
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
 }

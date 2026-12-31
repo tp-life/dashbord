@@ -15,6 +15,14 @@ export async function request(api, method, path, body) {
   return json
 }
 
+/** 接收 hour（数值，临时宿主目标小时，默认早上八点），返回当前处于该小时的整点时区，无异常。
+ * 只影响临时宿主，避免深夜运行时没有空档，也允许多端演练避开早晨自动生成日计划的时段。
+ * IANA 的 Etc/GMT 跟随 POSIX，正号表示西区。保持真实时钟，浏览器仍使用本机时区。 */
+export function morning(hour = 8) {
+  const west = (new Date().getUTCHours() - hour + 36) % 24 - 12
+  return west === 0 ? 'UTC' : 'Etc/GMT' + (west > 0 ? '+' : '') + west
+}
+
 /** 接收 api（临时工作台请求函数），确保项目功能可用并返回公开路径前缀。检测到已有项目即中止，避免混入真实数据。 */
 export async function emptyWorkspace(api) {
   const features = await request(api, 'GET', '/api/features')

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises'
 import { devNull } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -40,8 +40,8 @@ async function git(sample, ...args) {
   }
 }
 
-/** 接收 root（本轮独立临时目录字符串）和可选的 workflow（布尔值，是否附带只读 CI 样本），返回无远端的仓库、初始提交及隔离环境。目录已存在或提交失败时中止。 */
-export async function createDeliveryRepository(root, { workflow = false } = {}) {
+/** 接收 root（本轮独立临时目录字符串）和可选的 workflow、treeService（布尔值，是否附带只读工作流、回环服务），返回无远端的仓库、初始提交及隔离环境。目录已存在或提交失败时中止。 */
+export async function createDeliveryRepository(root, { workflow = false, treeService = false } = {}) {
   const repo = join(await realpath(root), 'sample-repo')
   await mkdir(repo)
   const sample = { repo, env: isolatedEnvironment() }
@@ -52,6 +52,25 @@ export async function createDeliveryRepository(root, { workflow = false } = {}) 
   await writeFile(join(repo, 'Makefile'), 'verify:\n\t@grep -qx approved delivery.txt\n')
   await writeFile(join(repo, filename), 'pending\n')
   await git(sample, 'add', '--', filename, 'Makefile')
+  if (treeService) {
+    // 两棵工作树从同一个提交检出同一命令，用实际工作目录名区分响应。节点程序来自当前演练，避免依赖登录环境的搜索路径。
+    sample.env.PROJECTS_TEST_NODE = process.execPath
+    await writeFile(join(repo, 'Makefile'), 'serve:\n\t@exec "$$PROJECTS_TEST_NODE" probe.mjs\n')
+    await writeFile(join(repo, 'probe.mjs'), `/** 临时工作树回环服务，不读取用户文件。超过两分钟自行退出，防止演练中断后遗留进程。 */
+import { createServer } from 'node:http'
+import { basename } from 'node:path'
+const port = Number(process.env.PORT)
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('缺少样本端口')
+/** 接收本机请求和响应对象，返回当前工作目录名及监听端口，无返回值，网络失败由调用端判定。 */
+function answer(request, response) {
+  response.end(basename(process.cwd()) + ':' + port)
+}
+const server = createServer(answer)
+server.listen(port, '127.0.0.1')
+setTimeout(() => server.close(), 120000).unref()
+`, { flag: 'wx' })
+    await git(sample, 'add', '--', 'Makefile', 'probe.mjs')
+  }
   // 仅权限联验附带工作流。随初始提交保存，使后续快照能发现误写，也不改变其他交付样本的文件数。
   if (workflow) {
     const path = '.github/workflows/access.yml'
@@ -69,6 +88,44 @@ jobs:
   await git(sample, 'commit', '-m', 'initial')
   sample.before = await git(sample, 'rev-parse', 'HEAD')
   return sample
+}
+
+/** 接收 sample（临时仓库和初始提交），返回交接起点、模拟人工交付和更换克隆的函数。遇到非样本仓库或外部改动即停止。
+ * 起点包含两级说明，终点同时改变目录内外文件。只使用固定文件名和预先编写的样本文本，不执行回报中的命令。 */
+export async function prepareHandoff(sample) {
+  assert.ok(!(await git(sample, 'remote')) && !(await git(sample, 'status', '--porcelain')) &&
+    await git(sample, 'rev-parse', 'HEAD') === sample.before && await git(sample, 'branch', '--show-current') === 'main')
+  await mkdir(join(sample.repo, 'src'))
+  await writeFile(join(sample.repo, 'AGENTS.md'), '样本根规则\n', { flag: 'wx' })
+  await writeFile(join(sample.repo, 'src/AGENTS.md'), '样本子目录规则\n', { flag: 'wx' })
+  await git(sample, 'add', '--', 'AGENTS.md', 'src/AGENTS.md')
+  await git(sample, 'commit', '-m', '准备交接规则')
+  const base = await git(sample, 'rev-parse', 'HEAD')
+  /** 无参数，返回本机新增提交标识。目录变化、重复执行或已有文件时拒绝，防止覆盖已有内容。 */
+  async function deliver() {
+    assert.ok(await git(sample, 'rev-parse', 'HEAD') === base && !(await git(sample, 'status', '--porcelain')) &&
+      await git(sample, 'branch', '--show-current') === 'main' && !(await git(sample, 'remote')))
+    await writeFile(join(sample.repo, 'src/result.txt'), '交接内容已核对\n', { flag: 'wx' })
+    await writeFile(join(sample.repo, 'outside.txt'), '未声明的范围外改动\n', { flag: 'wx' })
+    await git(sample, 'add', '--', 'src/result.txt', 'outside.txt')
+    await git(sample, 'commit', '-m', '交付样本')
+    return git(sample, 'rev-parse', 'HEAD')
+  }
+  /** 接收 head（已交付的完整提交），用同分支同提交的新克隆替换样本，返回完成信号。
+   * 保留原目录，防止系统复用目录编号。只在样本旁的新目录中操作，克隆失败后由本轮临时目录统一回收。 */
+  async function replaceClone(head) {
+    assert.ok(await git(sample, 'rev-parse', 'HEAD') === head && await git(sample, 'rev-parse', 'HEAD^') === base &&
+      !(await git(sample, 'status', '--porcelain')) && !(await git(sample, 'remote')))
+    const backup = sample.repo + '-previous'
+    await mkdir(backup)
+    const original = { ...sample, repo: join(backup, 'original') }
+    await rename(sample.repo, original.repo)
+    await git(original, 'clone', '--local', '--template=', '--branch', 'main', original.repo, sample.repo)
+    await git(sample, 'remote', 'remove', 'origin')
+    assert.ok(await git(sample, 'rev-parse', 'HEAD') === head && await git(sample, 'branch', '--show-current') === 'main' &&
+      !(await git(sample, 'status', '--porcelain')) && !(await git(sample, 'remote')))
+  }
+  return { base, deliver, replaceClone }
 }
 
 /** 接收 sample（本轮隔离仓库对象）与 expected（string，预期分支头），返回新提交标识。
@@ -91,6 +148,26 @@ export async function createDeliveryWorktree(sample) {
   assert.ok(meta === join(sample.repo, '.git', 'worktrees', 'workflow-tree') && await realpath(meta) === meta,
     '附属工作树的登记目录不属于本轮样本')
   return { root, meta }
+}
+
+/** 接收 root（本轮专用临时目录字符串），返回共享仓库的两棵工作树、另一个可快进仓库及隔离环境。
+ * 两棵树的测试首次都失败，独立仓库的测试成功。仅使用本地分支作上游，准备失败时直接终止，不访问外部平台。 */
+export async function createBatchRepositories(root) {
+  const common = await createDeliveryRepository(root)
+  const separate = join(root, 'independent')
+  await mkdir(separate)
+  const other = await createDeliveryRepository(separate)
+  for (const sample of [common, other]) {
+    await writeFile(join(sample.repo, 'Makefile'), 'test:\n\t@grep -qx approved delivery.txt\n')
+    if (sample === other) await writeFile(join(sample.repo, filename), 'approved\n')
+    await git(sample, 'commit', '-am', 'prepare tests')
+    sample.before = await git(sample, 'rev-parse', 'HEAD')
+  }
+  const tree = await createDeliveryWorktree(common)
+  await git(other, 'commit', '--allow-empty', '-m', 'local upstream')
+  await git(other, 'switch', '-c', 'behind', other.before)
+  await git(other, 'branch', '--set-upstream-to=main')
+  return { dirs: [common.repo, tree.root, other.repo], env: common.env }
 }
 
 /** 接收 sample（createDeliveryRepository 创建的独立样本），准备分支、储藏和同一文件的两层改动。

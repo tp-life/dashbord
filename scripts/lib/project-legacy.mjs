@@ -1,4 +1,4 @@
-/** Q71–Q73 真实跨版本联验。两个版本先在各自的临时库运行，旧版退出后新版接管原设备。
+/** Q16、Q71–Q73 真实跨版本联验。两个版本先在各自的临时库运行，旧版退出后新版接管原设备。
  * 只经公开接口操作合成项目和回环对象服务。临时口令、设备身份和正文不得进入报告、用户同步或备份。 */
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -7,6 +7,7 @@ import { request } from './project-sampling.mjs'
 const title = '新版计划'
 const other = '旧端离线改名'
 const work = { estimate: 5, acceptance: '核对升级后的计划' }
+const taskTypes = ['general', 'feature', 'bug', 'improvement', 'refactor', 'research', 'docs', 'ops']
 
 /** 接收 api（工作台请求函数）、sample（导入的项目与计划身份），返回唯一任务。
  * 核对项目、里程碑、编号与稳定标识，避免把另一条同名任务或重复导入误判为合并成功。 */
@@ -24,7 +25,7 @@ async function readTask(api, sample) {
  * 缺少新版字段、旧版静默关闭任务或错误套用标题均中止，错误消息不带任务正文。 */
 async function verify(api, sample, expected) {
   const task = await readTask(api, sample)
-  assert.ok(task.title === expected && task.status === 'todo' && !task.done_at &&
+  assert.ok(task.title === expected && task.status === 'todo' && !task.done_at && task.task_type === 'bug' &&
     task.work?.estimate === work.estimate && task.work?.acceptance === work.acceptance, '新版任务内容被旧记录覆盖')
 }
 
@@ -73,6 +74,82 @@ async function acknowledgeHistory(api, sample, kind) {
   return list.conflicts.length
 }
 
+/** 接收 api（工作台请求函数）、sample（原项目和里程碑）及 expected（按标识索引的预期任务表）。
+ * 返回实际任务表。按分类独立查询并核对归属和工作明细，避免只核对总数而漏掉同名任务串类或重复。 */
+async function readTypes(api, sample, expected) {
+  const actual = new Map()
+  const path = '/api/projects-hub/tasks?status=all&project_id=' + encodeURIComponent(sample.project)
+  const all = await request(api, 'GET', path)
+  assert.equal(all.tasks.length, expected.size, '项目任务总数异常')
+  for (const kind of taskTypes) {
+    const { tasks } = await request(api, 'GET', path + '&task_type=' + kind)
+    for (const task of tasks) {
+      const want = expected.get(task.id)
+      assert.ok(want && !actual.has(task.id) && task.project_id === sample.project && task.milestone_id === sample.milestone &&
+        task.task_type === kind && kind === want.task_type && task.number === want.number && task.title === want.title &&
+        task.status === want.status && !!task.done_at === (want.status === 'done') &&
+        task.work?.estimate === want.work.estimate && task.work?.acceptance === want.work.acceptance,
+        '分类筛选、旧表单编辑或同步后任务信息不符')
+      actual.set(task.id, task)
+    }
+  }
+  assert.equal(actual.size, expected.size, '分类筛选遗漏任务')
+  return actual
+}
+
+/** 接收三个已收敛的工作台请求函数 upgraded、current、cold，sample（旧项目）、run（单轮同步）和 edit（任务保存）。
+ * 返回核对的分类数量。任一旧表单写入丢失分类、显式改回通用未传播或空轮仍在上传时抛错。 */
+async function exerciseTaskTypes(upgraded, current, cold, sample, run, edit) {
+  const original = await readTask(upgraded, sample)
+  const expected = new Map([[original.id, original]])
+  // 在升级后的库补齐其余七类。标题相同、明细不同，防止仅按标题或分类数目误认原任务。
+  for (const kind of taskTypes) {
+    if (kind === original.task_type) continue
+    const input = { title: other, task_type: kind, status: 'todo', milestone_id: sample.milestone, remind_minutes: -1,
+      operation_id: randomUUID(), work: { estimate: expected.size + 1, acceptance: '验收 ' + kind } }
+    const task = await request(upgraded, 'POST', sample.path + 'tasks', input)
+    assert.ok(task.id && !expected.has(task.id) && task.number === expected.size + 1, '升级后编号或标识冲突')
+    expected.set(task.id, { ...input, number: task.number })
+  }
+  assert.equal((await run(upgraded, 'types-create')).pushed, 7)
+  for (const [api, stage] of [[current, 'types-current'], [cold, 'types-cold']]) {
+    const row = await run(api, stage)
+    assert.ok(row.pulled === 7 && !row.pushed, '新增分类没有完整到达')
+  }
+  // 编辑函数只传旧版表单认识的字段和版本令牌，不能把任务对象原样展开掩盖缺字段的行为。
+  const tasks = await readTypes(cold, sample, expected)
+  for (const [id, task] of tasks) {
+    const patch = { title: '旧表单编辑 ' + task.number, status: 'done' }
+    const result = await edit(cold, task, patch)
+    const before = expected.get(id)
+    assert.ok(result.task_type === before.task_type && result.work?.acceptance === before.work.acceptance && result.done_at,
+      '旧表单完成任务时丢失分类或明细')
+    expected.set(id, { ...before, ...patch })
+  }
+  assert.equal((await run(cold, 'types-omit')).pushed, expected.size)
+  await run(upgraded, 'types-receive')
+  await run(current, 'types-verify')
+  const left = await readTypes(upgraded, sample, expected)
+  const right = await readTypes(current, sample, expected)
+  // 两端从同一版离线修改原任务。新版主动设置通用，旧表单只改标题。通用在便携正文中
+  // 会被省略，必须靠字段版本与“未编辑分类”区分，不能回退为缺陷或覆盖另一端标题。
+  const renamed = '旧表单再次改名'
+  const reset = await edit(upgraded, left.get(original.id), { task_type: 'general' })
+  const kept = await edit(current, right.get(original.id), { title: renamed })
+  assert.ok(reset.task_type === 'general' && kept.task_type === 'bug', '省略分类与显式改回通用未区分')
+  expected.set(original.id, { ...expected.get(original.id), title: renamed, task_type: 'general' })
+  assert.equal((await run(upgraded, 'types-reset')).pushed, 1)
+  assert.equal((await run(current, 'types-merge')).pushed, 1)
+  await run(upgraded, 'types-confirm')
+  await run(cold, 'types-replay')
+  for (const [api, stage] of [[upgraded, 'types-idle-upgraded'], [current, 'types-idle-current'], [cold, 'types-idle-cold']]) {
+    await readTypes(api, sample, expected)
+    const idle = await run(api, stage)
+    assert.ok(!idle.pulled && !idle.pushed && !idle.puts && !idle.bytes, stage + ' 分类同步未收敛')
+  }
+  return expected.size
+}
+
 /** 接收 old、current（旧版和新版请求函数）、sample（导入样本）、store（临时对象服务）及 tools（同步和重启操作）。
  * 返回各轮脱敏计数及版本结论。旧端可见新版写入、升级更换设备身份、冷启动丢字段或收敛后重发均中止。 */
 export async function exerciseLegacy(old, current, sample, store, tools) {
@@ -88,17 +165,19 @@ export async function exerciseLegacy(old, current, sample, store, tools) {
   assert.equal((await run(old, 'legacy-seed')).pushed, 3)
   assert.equal((await run(current, 'current-import')).pulled, 3)
   const original = await readTask(current, sample)
-  assert.ok(original.title === oldTask.title && original.status === 'todo', '旧版基线未被新版完整读取')
+  assert.ok(original.title === oldTask.title && original.status === 'todo' && original.task_type === 'general' &&
+    !Object.hasOwn(oldTask, 'task_type'), '旧版无分类的任务未读为通用项')
 
   // 先发布新版独有的估算和验收文字。旧端仍只看得到原始记录，它的下一次写入没有这些字段。
-  await edit(current, original, { title, work })
+  await edit(current, original, { title, work, task_type: 'bug' })
   await verify(current, sample, title)
   assert.equal((await run(current, 'current-work')).pushed, 1)
   await edit(old, oldTask, { title: other, status: 'done' })
   const changed = await run(old, 'legacy-edit')
   assert.ok(changed.pushed === 1 && changed.pulled === 0, '旧端意外收到了新版命名空间的记录')
   const offline = await readTask(old, sample)
-  assert.ok(offline.title === other && offline.status === 'done' && !offline.work, '旧版离线编辑未生效')
+  assert.ok(offline.title === other && offline.status === 'done' && !offline.work && !Object.hasOwn(offline, 'task_type'),
+    '旧版离线编辑未生效或旧端意外拥有新版字段')
   await run(current, 'current-review', 1)
   await verify(current, sample, title)
   const disputed = await reviewLegacy(current, conflicts)
@@ -125,6 +204,7 @@ export async function exerciseLegacy(old, current, sample, store, tools) {
     const idle = await run(api, stage)
     assert.ok(!idle.pulled && !idle.pushed && !idle.puts && !idle.bytes, stage + ' 收敛后仍有收发')
   }
-  return { log, legacy: { previousBuild: sample.previous, disputed, reviewed: upgradedHistory + coldHistory,
+  const count = await exerciseTaskTypes(upgraded, current, cold, sample, run, edit)
+  return { log, legacy: { previousBuild: sample.previous, taskTypes: count, disputed, reviewed: upgradedHistory + coldHistory,
     devices: 3, idleUploadBytes: 0 } }
 }

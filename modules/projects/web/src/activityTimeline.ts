@@ -6,17 +6,20 @@ export const labels = {
 export type Source = keyof typeof labels
 type Entry = { id: string; project?: string; name?: string; task?: string; milestone?: string; title: string; at?: string }
 export type Selection = { source: Source; item: Entry }
-export type Page = { items: Entry[]; next?: string; after?: string[] }
+export type Page = { request_id?: string; project_id?: string; source?: Source; scope?: string; items: Entry[]; next?: string; after?: string[] }
 export type Pages = Partial<Record<Source, Page | null>>
 /** 空字符串从来源首页读取。未登记的来源已经读完或由用户明确跳过，不保留它的任何旧结果。 */
 export type Positions = Partial<Record<Source, string>>
 
-/** 接收 page（单来源回执）、source（来源）、project 与 scope（项目及范围）、cursor（本页起点）及 range（可选的起止时间字符串）。
+/** 接收 page（单来源回执）、source（来源）、project 与 scope（项目及范围）、cursor（本页起点）及 range（可选的起止时间字符串）与 request（本次请求号，离线投影可省略）。
  * 返回可展示的页或空值。拒绝跨项目行、损坏的时间及不前进的游标，不能用部分有效行推断被拒绝范围的数量。
  * 旧服务没有逐项游标时允许阅读，由统一翻页逻辑判断能否继续，项目组成员与笔记后代仍由服务端核权。
  */
 export function checkedActivityPage<T extends Page>(page: T, source: Source, project: string, scope: string, cursor: string,
-  range?: { from?: string; to?: string }): T | null {
+  range?: { from?: string; to?: string }, request?: string): T | null {
+  // 空页和只含笔记的页没有逐行项目编号，必须在读取行之前核对查询归属。
+  if (request !== undefined && (!request || page?.request_id !== request || page.project_id !== project ||
+      page.source !== source || page.scope !== scope)) return null
   if (!Array.isArray(page?.items) || page.items.length > 20) return null
   // 归并翻页只推进已经展示的连续前缀。来源逆序或重复会使页尾游标越过未展示的事实，整页交给用户重读。
   const seen = new Set<string>()

@@ -10,6 +10,7 @@ import { collabApi, type RemotePR, type ReviewAction, type ReviewAnchor, type Re
 const labels: Record<ReviewAction, string> = { comment: '发表评论', inline: '行内评论', approve: '批准', merge: '合并', close: '关闭请求' }
 type Props = {
   project: string
+  binding: string
   target: RemotePR
   latest?: RemotePR
   actions: ReviewAction[]
@@ -20,10 +21,10 @@ type Props = {
 }
 type Confirmation = { preview: ReviewPreview; intent: ReviewIntent }
 
-/** 按项目 project、已选请求 target、列表快照 latest 和平台能力 actions 渲染操作窗口，返回 React 元素。
+/** 按项目 project、账号绑定轮次 binding（字符串）、已选请求 target、列表快照 latest 和平台能力 actions 渲染操作窗口，返回 React 元素。
  * showPolicy 指示是否展示平台规则，dismiss、refresh、done 分别用于关闭、刷新和完成通知。读取失败保留原文，确认断线后禁止自动重发。
  */
-export function ReviewActions({ project, target, latest, actions, showPolicy, dismiss, refresh, done }: Props) {
+export function ReviewActions({ project, binding, target, latest, actions, showPolicy, dismiss, refresh, done }: Props) {
   const [subject, setSubject] = useState(target)
   const [anchor, setAnchor] = useState<ReviewAnchor>()
   // 选行和已加载页面的核对结果分开保存。退出预览后，只有重读的页面仍含原坐标才允许再次预览。
@@ -51,7 +52,8 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
   const { visibility, isCurrent } = useResourceWindow()
   const supported = !!latest && actions.includes(action) && subject.state === 'open' && !!subject.head_sha && !!subject.source_key && !!subject.object_id
   const readable = !!visibility && supported && !changed
-  const active = useExecutionScope(JSON.stringify([project, subject.source_key, subject.object_id, visibility]), readable)
+  const bound = useExecutionScope(binding, true)
+  const active = useExecutionScope(JSON.stringify([binding, subject.source_key, subject.object_id, visibility]), readable)
   // 刷新、撤权或切网立即清除未发送的票据及坐标。已发出的写入仍要保留原票据，只能查询，防止未知结果被误重发。
   useLayoutEffect(() => {
     setAcknowledged(undefined)
@@ -59,7 +61,7 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
     setPlan(undefined)
     setAnchor(undefined)
     setVerified(undefined)
-  }, [readable, visibility, pending])
+  }, [binding, readable, visibility, pending])
 
   /** 按 next（用户点选的坐标，空值表示过期）变更定位，无返回值。旧行只用于高亮，不能复用其批准。 */
   function locate(next?: ReviewAnchor) {
@@ -133,8 +135,8 @@ export function ReviewActions({ project, target, latest, actions, showPolicy, di
       const result = step === 'receipt'
         ? await collabApi.reviewReceipt(project, subject.number, plan.preview.ticket)
         : await collabApi.confirmReview(project, subject.number, plan.intent, plan.preview.ticket)
-      // 切网时请求可能已经成功。只保留原票据供主动查询，迟到或错配的回执不得关闭窗口、删除草稿或重发。
-      if (!isCurrent() || !matchesReviewReceipt(plan.preview.ticket, result)) throw new Error('回执与当前窗口不符，请查询原操作')
+      // 切换账号后旧响应不能关闭窗口。用户主动查询时使用当时的授权轮次与原票据，不会再次提交评审。
+      if (!bound() || !isCurrent() || !matchesReviewReceipt(plan.preview.ticket, result)) throw new Error('回执与当前窗口不符，请查询原操作')
       if (result.outcome === 'done') {
         done(labels[plan.intent.action] + '成功 · #' + subject.number)
       } else if (result.outcome === 'rejected') {

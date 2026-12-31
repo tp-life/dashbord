@@ -119,6 +119,38 @@ func TestTreeCreateAndRemove(t *testing.T) {
 	}
 }
 
+// TestTreePortParallelReaders 接收 t（测试上下文），无返回值。模拟多个清单同时检查同一空闲端口，探针互相占用即失败。
+func TestTreePortParallelReaders(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !treePortFree(port) {
+		t.Skip("临时端口在并行检查前已不可用")
+	}
+	// 统一放行以覆盖窗口同时刷新的情况。等待所有探针退出后再结束，避免干扰后续测试。
+	const readers = 8
+	start := make(chan struct{})
+	results := make(chan bool, readers)
+	for range readers {
+		// 无参数及返回值。只观察一次本机端口，失败结果由测试线程汇总。
+		go func() {
+			<-start
+			results <- treePortFree(port)
+		}()
+	}
+	close(start)
+	for range readers {
+		if !<-results {
+			t.Error("空闲端口被并发试绑误判为占用")
+		}
+	}
+}
+
 // TestTreeCheckoutAndPort 接收 t（测试上下文），无返回值。已有分支重复检出、监听端口冲突、跨目录覆盖或命令清单漂移未阻断时失败。
 func TestTreeCheckoutAndPort(t *testing.T) {
 	p, st, ws := treeFixture(t)

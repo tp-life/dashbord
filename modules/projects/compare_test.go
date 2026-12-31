@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"dashbord/modules/projects/domain/repository"
 )
@@ -33,6 +37,12 @@ func TestCompareSnapshots(t *testing.T) {
 	write("staged")
 	fixtureGit(t, dir, "add", "--", name)
 	write("working")
+	// 先固定整秒，避免恢复时间时由文件系统截断纳秒，误把修改时间变化当成状态变更检查有效。
+	path := filepath.Join(dir, name)
+	stamp := time.Unix(1700000000, 0)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
 	// request 接收 in（方向、版本与路径）和 code（期望状态），返回解码后的清单或详情，响应错误及缓存策略不符时失败。
 	request := func(in compareRequest, code int) compareView {
 		t.Helper()
@@ -78,12 +88,33 @@ func TestCompareSnapshots(t *testing.T) {
 	in.Path = ".gitignore"
 	request(in, 409)
 	in.Path = name
-	// 文件大小、修改时间和可见差异可以保持相同。以另一文件原子替换后，旧清单不得交付新正文。
-	path := filepath.Join(dir, name)
+	// 先覆盖同一文件并恢复修改时间。除了清单请求，还需核对读取函数本身拒绝已经取得的旧版本。
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	before := compareState(info)
+	write("updated")
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(path)
+	if err != nil {
+		t.Fatal("无法核对原地改写样本", err)
+	}
+	after := compareState(info)
+	if before.ID != after.ID || before.Size != after.Size || before.Modified != after.Modified || before.Changed == after.Changed {
+		t.Fatal("文件系统未提供可区分的原地改写样本")
+	}
+	if _, err := readComparedFile(dir, name, before); err != errCompareChanged {
+		t.Fatal("读取接受了过期的文件状态", err)
+	}
+	request(in, 409)
+	in.Version = request(compareRequest{Base: index, Target: work}, 200).Version
+	if d := request(in, 200).Detail; d == nil || !strings.Contains(d.Patch, "+updated") {
+		t.Fatal("重新比较没有得到保存后的内容")
+	}
+	// 文件大小、修改时间和可见差异可以保持相同。以另一文件原子替换后，旧清单不得交付新正文。
 	replacement := filepath.Join(dir, "replacement")
 	if err := os.WriteFile(replacement, []byte("changed\n"), info.Mode().Perm()); err != nil {
 		t.Fatal(err)
@@ -127,7 +158,8 @@ func TestCompareMediaAndLimits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		item := compareItem{Path: path, Status: "A", Left: compareObject{Mode: "000000"}, Right: compareObject{Mode: "100644", Size: info.Size(), Modified: info.ModTime().UnixNano()}}
+		item := compareItem{Path: path, Status: "A", Left: compareObject{Mode: "000000"},
+			Right: compareObject{Mode: "100644", Size: info.Size(), Modified: info.ModTime().UnixNano(), local: compareState(info)}}
 		d, err := readCompareDetail(t.Context(), root, item, large)
 		if err != nil {
 			t.Fatal(err)
@@ -163,8 +195,94 @@ func TestCompareEditorDrift(t *testing.T) {
 	if _, err := compareStat(dir, "link"); err == nil {
 		t.Fatal("不应读取符号链接")
 	}
-	_, err := NewWithStore(st).compareEditor("unavailable", dir, filepath.Join(dir, ".gitignore"), ".gitignore", compareDigest([]byte("different\n")), 1)
+	info, err := compareStat(dir, ".gitignore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewWithStore(st).compareEditor("unavailable", dir, filepath.Join(dir, ".gitignore"), ".gitignore", compareDigest([]byte("different\n")), 1, compareState(info))
 	if err == nil || !strings.Contains(err.Error(), "不一致") {
 		t.Fatal(err)
+	}
+}
+
+// TestEditorSaveDuringLookup 接收 t（*testing.T，临时仓库上下文），无返回值。
+// 在命令查找时分别模拟等长保存和撤权。若任一入口未先核对正文，或仍接受旧文件或旧权限，则测试失败。
+func TestEditorSaveDuringLookup(t *testing.T) {
+	p, st, ws := treeFixture(t)
+	dir := ws.Base.Root
+	path := filepath.Join(dir, ".gitignore")
+	_, workspace, err := sourceWorkspace(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := fixtureGit(t, dir, "rev-parse", "HEAD")
+	t.Setenv("DISPLAY", ":0")
+	// 此用例不并行执行，临时替换包内查找入口并在退出时恢复。返回不存在的绝对路径，
+	// 即使回归导致通过最后的检查，也不会启动开发机上真实安装的编辑器。
+	original := lookPath
+	t.Cleanup(func() { lookPath = original })
+	stamp := time.Unix(1700000000, 0)
+	// save 接收 content（string，等长文本），无返回值。保存失败立即中止，避免将不存在的目标当作版本漂移。
+	save := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookups := 0
+	var revoke, denied string
+	// 此路由只装配项目自己的打开入口。每次读取当前许可，模拟查找程序期间宿主撤回其中一项能力。
+	m := NewWithStore(st)
+	m.hostAllows = func(capability string) bool { return denied != capability }
+	router := chi.NewRouter()
+	m.mountOpeners(router)
+	// 查找函数接收 name（string，程序名），返回模拟路径或系统查找错误。只在待打开的目标已通过正文核对后保存。
+	lookPath = func(name string) (string, error) {
+		if name != "code" {
+			return original(name)
+		}
+		lookups++
+		if revoke != "" {
+			denied = revoke
+		} else {
+			save("other.tmp\n")
+		}
+		return filepath.Join(dir, "missing-editor"), nil
+	}
+	for _, source := range []bool{true, false} {
+		save("local.tmp\n")
+		body := map[string]any{"opener": "code", "path": ".gitignore", "expected_local_dir": p.LocalDir, "workspace": workspace, "line": 1}
+		if source {
+			body["head"] = head
+		} else {
+			body["digest"] = compareDigest([]byte("local.tmp\n"))
+		}
+		lookups = 0
+		if res := taskRequest(t, st, "POST", p.ID+"/open", body); res.Code != 409 || lookups != 1 {
+			t.Fatal("定位期间保存后应阻止启动", source, res.Code, lookups)
+		}
+		// 保持改写后的文件再次请求。此时应在正文核对阶段失败，不能到达程序查找。
+		if res := taskRequest(t, st, "POST", p.ID+"/open", body); res.Code != 400 || lookups != 1 {
+			t.Fatal("文件不符仍进入编辑器查找", source, res.Code, lookups)
+		}
+		// 恢复正确正文后，只改变权限。两个入口分别覆盖文件读取和程序启动权限，不能靠版本错误掩盖漏检。
+		save("local.tmp\n")
+		revoke = "projects.scripts"
+		if source {
+			revoke = "deploy.fs"
+		}
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("POST", "/projects-hub/"+p.ID+"/open", bytes.NewReader(data)))
+		if rec.Code != 403 || lookups != 2 || denied != revoke {
+			t.Fatal("编辑器查找期间撤权后未拒绝启动", source, rec.Code, lookups)
+		}
+		revoke, denied = "", ""
 	}
 }

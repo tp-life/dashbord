@@ -1,8 +1,10 @@
+// 通过独立工作台验证日程同步。外部引用只使用样本标识，不装配或读取被引用模块。
 package adapters_test
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -12,6 +14,83 @@ import (
 	modschedule "dashbord/modules/schedule"
 	"dashbord/modules/schedule/domain"
 )
+
+// TestScheduleReferenceVersionSync 接收 t（*testing.T），无返回值。两端离线编辑同一时间块后核对
+// 来源版本、原批次数量、快照、删除及收敛后的空轮。引用失效、时间截断、批次信息丢失或反复上传时失败。
+func TestScheduleReferenceVersionSync(t *testing.T) {
+	ctx := t.Context()
+	be := syncer.NewMemoryBackend()
+	mods := map[string]bool{store.SyncModSchedule: true}
+	a := newTestDevice(t, be, "甲", mods)
+	b := newTestDevice(t, be, "乙", mods)
+	// 刻意使用非整秒、非 UTC 的版本。执行时段精确到分钟，但来源可能在同一秒内完成并重开。
+	version := time.Date(2026, 12, 8, 8, 10, 11, 987654321, time.FixedZone("东八区", 8*3600))
+	start := version.Truncate(time.Hour).Add(time.Hour)
+	block, err := a.st.ScheduleStore().CreateTimeBlock(modschedule.TimeBlock{
+		ExternalSource: "fixture", ExternalRef: "dangling", ExternalVersion: &version, ExternalBatchSize: 3,
+		Title: "独立安排", PlanDate: "2026-12-08", StartAt: start, EndAt: start.Add(time.Hour), Busy: true, Locked: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// read 接收 d（*testDevice），返回当前时间块。只读本机适配器公开的仓储，缺失或来源变化立即停止。
+	read := func(d *testDevice) modschedule.TimeBlock {
+		t.Helper()
+		got, err := d.st.ScheduleStore().GetTimeBlock(block.ID)
+		if err != nil || got.ExternalSource != "fixture" || got.ExternalRef != "dangling" ||
+			got.ExternalVersion == nil || !got.ExternalVersion.Equal(version) || got.ExternalBatchSize != 3 {
+			t.Fatal("来源版本、原批次数量或弱引用没有完整往返", err)
+		}
+		return *got
+	}
+	runSync(t, a, b)
+	left, right := read(a), read(b)
+	// 两端基于同一版本离线调整，两个竞争值均合法。只要求最终一致，不依赖设备名或写入调度顺序。
+	left.StartAt = start.Add(5 * time.Minute)
+	right.StartAt = start.Add(10 * time.Minute)
+	if _, err := a.st.ScheduleStore().UpdateTimeBlock(block.ID, left); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.st.ScheduleStore().UpdateTimeBlock(block.ID, right); err != nil {
+		t.Fatal(err)
+	}
+	runSync(t, b, a, b, a)
+	got := read(a)
+	if !got.StartAt.Equal(read(b).StartAt) || (!got.StartAt.Equal(left.StartAt) && !got.StartAt.Equal(right.StartAt)) {
+		t.Fatal("离线修改未收敛")
+	}
+	ad := modschedule.NewSyncAdapter(a.st.ScheduleStore())
+	one, err := ad.ExportEntity(ctx, "time_block", block.ID, syncer.ExportOpts{})
+	if err != nil || one == nil {
+		t.Fatal("单项导出缺失", err)
+	}
+	all, err := ad.ExportAll(ctx, syncer.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newTestDevice(t, syncer.NewMemoryBackend(), "恢复", mods)
+	copyAdapter := modschedule.NewSyncAdapter(c.st.ScheduleStore())
+	if _, err := copyAdapter.RestoreSnapshot(ctx, all, syncer.ApplyOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	read(c)
+	restored, err := copyAdapter.ExportEntity(ctx, "time_block", block.ID, syncer.ExportOpts{})
+	if err != nil || restored == nil || restored.Hash != one.Hash {
+		t.Fatal("恢复后的单项摘要与原快照不符", err)
+	}
+	be.ResetStats()
+	runSync(t, a, b, a)
+	if be.UploadedBytes != 0 {
+		t.Fatal("收敛后仍上传时间块", be.UploadedBytes)
+	}
+	if err := b.st.ScheduleStore().DeleteTimeBlock(block.ID); err != nil {
+		t.Fatal(err)
+	}
+	runSync(t, b, a)
+	if _, err := a.st.ScheduleStore().GetTimeBlock(block.ID); !errors.Is(err, modschedule.ErrNotFound) {
+		t.Fatal("删除没有回传", err)
+	}
+}
 
 // TestScheduleV2DualDeviceSyncAllEntitiesAndZeroBytes 全面验证 Schedule V2 全部新增同步实体与字段：
 // 1. 独立执行时间块（time_block）双向增改删与锁定；

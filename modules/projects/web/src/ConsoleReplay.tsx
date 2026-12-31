@@ -70,7 +70,8 @@ export function ConsoleReplay({ run, close, select }: Props) {
         const catalog = await listTrees(project, signal)
         const current = catalog.rows.find((row) => row.path === run.worktree)
         if (!current) throw new Error('原工作树已不可用')
-        const result = await previewTree(project, { base: catalog.base, action: 'run', script_id: run.script_id,
+        // 用同一份清单定位工作树并核对预览回执，防止旧日志里的路径已被另一分支复用时误批命令。
+        const result = await previewTree(project, catalog, { action: 'run', script_id: run.script_id,
           tree: { path: current.path, branch: current.branch, head: current.head } }, signal)
         if (!signal.aborted) setTree(result)
       } else {

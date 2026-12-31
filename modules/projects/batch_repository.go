@@ -19,6 +19,7 @@ type repoBatchChoice struct {
 	Version time.Time              `json:"updated_at"`
 	Target  string                 `json:"target"`
 	Ticket  string                 `json:"ticket,omitempty"`
+	access  string                 // 仅服务端签发的本机授权周期。与入口请求一起传到最后一次执行检查，不接受客户端赋值。
 }
 
 // repoBatchOption 是单仓可用的分支、命令或本机应用选项。标识只用于下一次预览。

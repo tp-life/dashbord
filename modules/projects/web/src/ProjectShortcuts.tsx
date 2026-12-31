@@ -124,7 +124,7 @@ export function useProjectShortcuts({ scope, hidden, current, projects, open, al
   /** 工作区改变时连同临时搜索和待聚焦请求一起销毁，禁止上次授权的动作落到新用户页面。 */
   useEffect(() => {
     setPanel(undefined)
-    return () => cancelFocus.current?.()
+    return () => { cancelFocus.current?.(); pendingCommand.current?.() }
   }, [scope])
 
   /** 无参数，无返回值。优先沿用当前任务框和已选里程碑，其他页面只导航到任务表单，等待异步页面挂载。 */
@@ -133,7 +133,7 @@ export function useProjectShortcuts({ scope, hidden, current, projects, open, al
     if (!container) return
     cancelFocus.current?.()
     const existing = container.querySelector<HTMLInputElement>('[data-project-quick]')
-    if (existing && existing.dataset.projectQuick === (current ?? 'all') && existing.getClientRects().length) {
+    if (existing && !existing.disabled && existing.dataset.projectQuick === (current ?? 'all') && existing.getClientRects().length) {
       existing.focus()
       return
     }
@@ -160,7 +160,8 @@ export function useProjectShortcuts({ scope, hidden, current, projects, open, al
       if (route.module !== 'projects' || route.tab !== (current ?? 'tasks')) stop()
     }
     cancelFocus.current = stop
-    observer.observe(container, { childList: true, subtree: true })
+    // 窄屏抽屉可能先挂载禁用输入框，随后只改变属性。监听可用性变化，不轮询整个看板。
+    observer.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'data-project-quick'] })
     window.addEventListener('pointerdown', stop, true)
     window.addEventListener('keydown', stop, true)
     window.addEventListener('hashchange', onRoute)

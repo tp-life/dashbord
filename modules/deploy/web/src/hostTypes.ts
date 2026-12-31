@@ -177,6 +177,8 @@ export interface DeployTask {
 }
 
 export interface Deployment {
+  /** 概览中当前主机及跳板的只读路径摘要，缺失时不能从页面发起远端取证。 */
+  route_key?: string
   /** 只读的本机登记进度，未返回该字段的旧服务端沿用原有成功提示。 */
   sync_pending?: boolean
   id: string

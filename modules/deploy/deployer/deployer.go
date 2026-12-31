@@ -825,7 +825,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			return verifyCurrent(client, depDir, dep.CurrentRelease)
 		}
 		if artifact != nil {
-			if _, err := runDirScript(client, depDir, "[ ! -L "+sshkit.ShellQuote(path.Join(depDir, "current"))+" ]"); err != nil {
+			if _, err := runDirScript(client, depDir, "[ ! -L "+sshkit.ShellQuote(path.Join(depDir, "releases"))+" ] && [ ! -L "+sshkit.ShellQuote(path.Join(depDir, "current"))+" ]"); err != nil {
 				return delivery.ErrTargetChanged
 			}
 		}
@@ -1007,7 +1007,7 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 			source = fmt.Sprintf("[ -d %s ]\n[ ! -L %s ]\nprev=$(readlink %s)\n[ \"$prev\" = %s ]\n", old, old, link, old)
 			backup = ""
 		}
-		guard := fmt.Sprintf("[ -d %s ]\n[ ! -L %s ]\n", next, next) + source
+		guard := fmt.Sprintf("[ ! -L %s ]\n[ -d %s ]\n[ ! -L %s ]\n", sshkit.ShellQuote(path.Dir(releaseDir)), next, next) + source
 		script := guard + backup +
 			fmt.Sprintf("ln -sfn %s %s\nprintf '__DASHBORD_PREV__=%%s\\n' \"$prev\"\n", next, link)
 		var out string
@@ -1141,14 +1141,16 @@ func (e *Engine) Deploy(ctx context.Context, deploymentID string, opts DeployOpt
 	// 仅在确认提交成功后按保留数清理，排除本次生效目录。
 	if artifact != nil && proj.KeepReleases > 0 {
 		// 保留数为一或上次发生回滚时，最近修改的目录未必是可恢复目录，必须单独保留切换前的实际指向。
-		pruneScript := fmt.Sprintf(`cd %s/releases 2>/dev/null || exit 0
-ls -1dt */ 2>/dev/null | tail -n +%d | while IFS= read -r old_dir; do
-  old_name=$(printf '%%s' "$old_dir" | sed 's:/$::')
-  if [ -n "$old_name" ] && [ "$old_name" != %s ] && [ "$old_name" != %s ]; then
-    rm -rf -- "$old_name"
+		// 清单使用相对路径，清理前重新核对根目录和当前版本。人工切换后不能继续按旧计划删除。
+		pruneScript := releaseDirectoryScript(depDir) + fmt.Sprintf(` | tail -n +%d | while IFS= read -r old_dir; do
+  old_name=${old_dir#./}
+  case "$old_name" in ""|.|..|*/*) continue ;; esac
+  [ ! -L "$root" ] && [ "$(readlink %s)" = %s ] || exit 1
+  if [ "$old_name" != %s ] && [ "$old_name" != %s ] && [ ! -L "$root/$old_name" ]; then
+    rm -rf -- "$root/$old_name"
   fi
 done
-`, sshkit.ShellQuote(depDir), proj.KeepReleases+1, sshkit.ShellQuote(relVersion), sshkit.ShellQuote(prevRelease))
+`, proj.KeepReleases+1, sshkit.ShellQuote(path.Join(depDir, "current")), sshkit.ShellQuote(path.Join(depDir, "releases", relVersion)), sshkit.ShellQuote(relVersion), sshkit.ShellQuote(prevRelease))
 		_, _ = runDirScript(client, depDir, pruneScript)
 	}
 
@@ -1209,7 +1211,7 @@ func (e *Engine) autoRollback(ctx context.Context, client sshkit.Target, proj *r
 	}
 
 	// 准备共享路径期间可能已有人切换版本，执行切换的脚本再次校验来源，缩短竞态窗口。
-	script := fmt.Sprintf("set -e\n[ -d %s ]\n[ ! -L %s ]\n[ \"$(readlink %s)\" = %s ]\nln -sfn %s %s\n", sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink), sshkit.ShellQuote(path.Join(depDir, "releases", attempted)), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
+	script := fmt.Sprintf("set -e\n[ ! -L %s ]\n[ -d %s ]\n[ ! -L %s ]\n[ \"$(readlink %s)\" = %s ]\nln -sfn %s %s\n", sshkit.ShellQuote(path.Dir(targetDir)), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink), sshkit.ShellQuote(path.Join(depDir, "releases", attempted)), sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink))
 	if out, err := runDirScript(client, depDir, script); err != nil {
 		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(out))
 	}
@@ -1263,9 +1265,9 @@ func (e *Engine) confirmDeployment(ctx context.Context, dep *deploymodel.Deploym
 // RollbackChecked 接收 ctx（上下文）、deploymentID、targetVersion（string，目标与历史版本）、expected（time.Time，授权版本）及 onLog（阶段回调）。
 // 返回回滚流水及目标冲突、连接或执行错误。在实例锁内校验目标，未带版本的内部调用以锁内读取为准。
 func (e *Engine) RollbackChecked(ctx context.Context, deploymentID, targetVersion string, expected time.Time, onLog func(stage, msg string)) (result *deploymodel.Release, resultErr error) {
-	targetVersion = strings.TrimSpace(targetVersion)
-	if targetVersion == "" || targetVersion == "." || targetVersion == ".." || strings.ContainsAny(targetVersion, "/\\") {
-		return nil, fmt.Errorf("无效的回滚目标版本: %q", targetVersion)
+	// 历史版本将参与目标目录拼接。先拒绝越界路径，沿用旧回滚入口的错误提示，避免把用户输入带入日志。
+	if !delivery.ValidReleaseVersion(targetVersion) {
+		return nil, errors.New("无效的回滚目标版本")
 	}
 	unlock, err := e.lockDeployment(deploymentID)
 	if err != nil {
@@ -1369,7 +1371,8 @@ func (e *Engine) RollbackChecked(ctx context.Context, deploymentID, targetVersio
 	// 待核实的实例可能已不指向本机上次确认的版本。先捕获实际指向，随后只允许覆盖同一现场。
 	// 目标名只作单个路径参数，不能把目录检查的错误输出拼进脚本或发布日志。
 	target, link := sshkit.ShellQuote(targetDir), sshkit.ShellQuote(currentLink)
-	checkTarget := fmt.Sprintf("set -e\n[ -d %s ]\n[ ! -L %s ]\n", target, target)
+	// 目录本身可能仍是普通目录，但上层 releases 已被换成链接。准备和实际切换时都必须拒绝。
+	checkTarget := fmt.Sprintf("set -e\n[ ! -L %s ]\n[ -d %s ]\n[ ! -L %s ]\n", sshkit.ShellQuote(path.Dir(targetDir)), target, target)
 	out, err := runDirScript(client, depDir, checkTarget+fmt.Sprintf("if [ -L %s ]; then readlink %s; else [ ! -e %s ]; fi", link, link, link))
 	if err != nil {
 		return fail(errors.New("历史版本目录或当前指向不可用"))
@@ -1460,11 +1463,41 @@ func (e *Engine) RollbackChecked(ctx context.Context, deploymentID, targetVersio
 	return saved, nil
 }
 
-// ListRemoteReleases returns the versions still present in target <remote_dir>/releases/.
+// releaseDirectoryScript 接收 depDir（string，部署根目录），返回清单与清理共用的只读脚本，无外部错误。
+// 缺少目录代表尚未发布，读取失败、链接或非目录会令脚本失败。清理也只能消费同一批普通目录。
+func releaseDirectoryScript(depDir string) string {
+	// 先按真实目录项过滤再排序。逐行通道不能表示换行文件名，提前排除，避免将其拆成多个候选版本。
+	// 使用 ./ 前缀区分版本与连接提示，且不会将以短横线开头的文件名交给 ls 当作参数。
+	return fmt.Sprintf(`set -e
+export LC_ALL=C
+root=%s
+[ ! -L "$root" ]
+[ ! -e "$root" ] || [ -d "$root" ] || exit 1
+if [ -e "$root" ]; then
+  cd "$root" || exit 1
+  [ -r . ] && [ -x . ] || exit 1
+  set --
+  for item in ./*; do
+    [ -d "$item" ] && [ ! -L "$item" ] || continue
+    case "$item" in *[[:cntrl:]]*) continue ;; esac
+    set -- "$@" "$item"
+  done
+  if [ "$#" -gt 0 ]; then ls -1td "$@"; fi
+fi`, sshkit.ShellQuote(path.Join(depDir, "releases")))
+}
+
+// ListRemoteReleases 接收 ctx（上下文）与 deploymentID（实例标识），返回目标现存目录或读取错误。
+// 内部调用不携带页面版本，读取期间仍核对实例，避免并发改绑后沿用旧清单。
 func (e *Engine) ListRemoteReleases(ctx context.Context, deploymentID string) ([]string, error) {
+	return e.ListRemoteReleasesChecked(ctx, deploymentID, time.Time{})
+}
+
+// ListRemoteReleasesChecked 接收 ctx（上下文）、deploymentID（实例标识）及 expected（授权时的实例版本）。
+// 返回按修改时间倒序的可选目录或授权、连接、目录读取错误。网络等待前后分别只读查询，不持有数据库锁。
+func (e *Engine) ListRemoteReleasesChecked(ctx context.Context, deploymentID string, expected time.Time) ([]string, error) {
 	dep, err := e.Store.GetDeployment(deploymentID)
-	if err != nil {
-		return nil, err
+	if err != nil || dep == nil || dep.ID != deploymentID || dep.HostMissing || (!expected.IsZero() && !expected.Equal(dep.UpdatedAt)) {
+		return nil, delivery.ErrTargetChanged
 	}
 	if model.IsLocalHostID(dep.HostID) && e.LocalGuard != nil {
 		if err := e.LocalGuard(); err != nil {
@@ -1482,13 +1515,17 @@ func (e *Engine) ListRemoteReleases(ctx context.Context, deploymentID string) ([
 	defer client.Close()
 
 	depDir := dep.EffectiveRemoteDir()
-	out, err := runDirScript(client, depDir, fmt.Sprintf("ls -1t %s/releases 2>/dev/null || true", sshkit.ShellQuote(depDir)))
+	script := releaseDirectoryScript(depDir)
+	out, err := runDirStream(ctx, client, depDir, script, nil)
 	if err != nil {
+		return nil, errors.New("无法读取目标版本目录，请核对连接和权限")
+	}
+	if err := e.confirmDeployment(ctx, dep); err != nil {
 		return nil, err
 	}
 	versions := make([]string, 0)
 	for _, line := range strings.Split(out, "\n") {
-		if v := strings.TrimSpace(line); v != "" {
+		if v, ok := strings.CutPrefix(line, "./"); ok && delivery.ValidReleaseVersion(v) {
 			versions = append(versions, v)
 		}
 	}
@@ -1587,10 +1624,17 @@ func (e *Engine) transferAndExtract(
 	// 当前用户可写的本机目录直接解压，避免重复复制整包。
 	if client.IsLocal() && sshkit.IsLocalPathUserWritable(depDir) {
 		emit("extract", "直接解压到本地版本目录 %s（免 SFTP / 免 sudo）...", releaseDir)
-		for _, d := range []string{filepath.Join(depDir, "shared"), filepath.Join(depDir, "releases"), filepath.FromSlash(releaseDir)} {
+		for _, d := range []string{filepath.Join(depDir, "shared"), filepath.Join(depDir, "releases")} {
 			if err := os.MkdirAll(d, 0o755); err != nil {
 				return fmt.Errorf("创建本地部署目录失败: %w", err)
 			}
+		}
+		// 新版本目录必须独占创建。即便短随机后缀碰撞，也不能覆盖历史目录或跟随已有链接。
+		if info, err := os.Lstat(filepath.Dir(releaseDir)); err != nil || !info.IsDir() {
+			return delivery.ErrTargetChanged
+		}
+		if err := os.Mkdir(filepath.FromSlash(releaseDir), 0o755); err != nil {
+			return fmt.Errorf("无法独占创建本地版本目录: %w", err)
 		}
 		for _, relPath := range reused {
 			clean := filepath.Clean(filepath.FromSlash(relPath))
@@ -1672,11 +1716,13 @@ fi
 
 	emit("extract", "使用 sudo 提权解压到 %s...", releaseDir)
 	extractScript := fmt.Sprintf(`set -e
-mkdir -p %s/shared %s/releases %s
+mkdir -p %s/shared %s/releases
+[ ! -L %s/releases ]
+mkdir %s
 %s
 tar -xzf %s -C %s
 rm -rf %s
-`, sshkit.ShellQuote(depDir), sshkit.ShellQuote(depDir), sshkit.ShellQuote(releaseDir),
+`, sshkit.ShellQuote(depDir), sshkit.ShellQuote(depDir), sshkit.ShellQuote(depDir), sshkit.ShellQuote(releaseDir),
 		reuseScript, sshkit.ShellQuote(remotePkg), sshkit.ShellQuote(releaseDir), sshkit.ShellQuote(stageDir))
 
 	if out, err := client.RunSudo(extractScript); err != nil {

@@ -1,3 +1,4 @@
+// 日程同步适配器负责便携投影、远端合入及快照恢复，时间块的弱引用随块本身往返。
 package schedule
 
 import (
@@ -43,21 +44,21 @@ func NewSyncAdapterFromStore(wb *wbstore.Store) *SyncAdapter {
 func (a *SyncAdapter) Module() string { return SyncModSchedule }
 
 type scheduleEventPayload struct {
-	Title          string     `json:"title"`
-	Description    string     `json:"description"`
-	StartAt        time.Time  `json:"start_at"`
-	EndAt          time.Time  `json:"end_at"`
-	AllDay         bool       `json:"all_day"`
-	Location       string     `json:"location"`
-	RemindMinutes  int        `json:"remind_minutes"`
-	Repeat         string     `json:"repeat"`
-	RepeatUntil    *time.Time `json:"repeat_until,omitempty"`
-	NoteID         string     `json:"note_id,omitempty"`
-	ProjectID      string     `json:"project_id,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	RepeatInterval int        `json:"repeat_interval,omitempty"`
-	RepeatDays     []int      `json:"repeat_days,omitempty"`
-	ExDates        []string   `json:"exdates,omitempty"`
+	Title          string         `json:"title"`
+	Description    string         `json:"description"`
+	StartAt        time.Time      `json:"start_at"`
+	EndAt          time.Time      `json:"end_at"`
+	AllDay         bool           `json:"all_day"`
+	Location       string         `json:"location"`
+	RemindMinutes  int            `json:"remind_minutes"`
+	Repeat         string         `json:"repeat"`
+	RepeatUntil    *time.Time     `json:"repeat_until,omitempty"`
+	NoteID         string         `json:"note_id,omitempty"`
+	ProjectID      string         `json:"project_id,omitempty"`
+	CreatedAt      time.Time      `json:"created_at"`
+	RepeatInterval int            `json:"repeat_interval,omitempty"`
+	RepeatDays     []int          `json:"repeat_days,omitempty"`
+	ExDates        []string       `json:"exdates,omitempty"`
 	SeriesID       string         `json:"series_id,omitempty"`
 	OccurrenceDate string         `json:"occurrence_date,omitempty"`
 	Busy           *bool          `json:"busy,omitempty"`
@@ -169,6 +170,7 @@ type dailyPlanPayload struct {
 	CreatedAt       time.Time                    `json:"created_at"`
 }
 
+// timeBlockPayload 仅保存可跨设备恢复的时间块字段。旧块省略来源版本与批次数量，保持原摘要。
 type timeBlockPayload struct {
 	TodoID         string     `json:"todo_id,omitempty"`
 	SubtaskID      string     `json:"subtask_id,omitempty"`
@@ -185,6 +187,9 @@ type timeBlockPayload struct {
 	DeletedAt      *time.Time `json:"deleted_at,omitempty"`
 	DeleteBatchID  string     `json:"delete_batch_id,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
+
+	ExternalVersion   *time.Time `json:"external_version,omitempty"`
+	ExternalBatchSize int        `json:"external_batch_size,omitempty"`
 }
 
 type globalSnoozePayload struct {
@@ -534,6 +539,8 @@ func fromDailyPlanPayload(id string, p dailyPlanPayload, updatedAt time.Time) Da
 	}
 }
 
+// toTimeBlockPayload 接收 b（TimeBlock），返回便携投影，无数据库访问或错误。
+// 来源版本由仓储按 UTC 读取，保留亚秒精度以区分短时间内的结束和重开。旧块省略该字段，保持原摘要。
 func toTimeBlockPayload(b TimeBlock) timeBlockPayload {
 	mode := b.ManagedMode
 	if mode == "manual" {
@@ -559,9 +566,14 @@ func toTimeBlockPayload(b TimeBlock) timeBlockPayload {
 		DeletedAt:      truncTimePtr(b.DeletedAt),
 		DeleteBatchID:  b.DeleteBatchID,
 		CreatedAt:      b.CreatedAt.UTC().Truncate(time.Second),
+
+		ExternalVersion:   b.ExternalVersion,
+		ExternalBatchSize: b.ExternalBatchSize,
 	}
 }
 
+// fromTimeBlockPayload 接收 id（字符串块标识）、p（timeBlockPayload）及 updatedAt（time.Time，合入版本），
+// 返回无副作用的本地时间块，无错误。来源版本独立于块版本，不能以同步或恢复时刻覆盖。
 func fromTimeBlockPayload(id string, p timeBlockPayload, updatedAt time.Time) TimeBlock {
 	mode := p.ManagedMode
 	if mode == "" {
@@ -589,6 +601,9 @@ func fromTimeBlockPayload(id string, p timeBlockPayload, updatedAt time.Time) Ti
 		DeleteBatchID:  p.DeleteBatchID,
 		CreatedAt:      p.CreatedAt,
 		UpdatedAt:      updatedAt,
+
+		ExternalVersion:   p.ExternalVersion,
+		ExternalBatchSize: p.ExternalBatchSize,
 	}
 }
 
@@ -973,7 +988,10 @@ func applyLWW(sp lwwEntitySpec) (syncer.ApplyResult, error) {
 	return syncer.ApplyResult{Applied: false}, nil
 }
 
-func (a *SyncAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, base *wbstore.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
+// ApplyRemote 接收 ctx（context.Context，同步轮次）、rec（syncer.ChangeRecord，远端记录）、
+// base（*wbstore.SyncState，可空本机基线）和 opts（syncer.ApplyOpts，设备选项）。
+// 返回合入结果或解码、读写错误。远端合入不登记用户出站，由同步引擎处理合并结果。
+func (a *SyncAdapter) ApplyRemote(ctx context.Context, rec syncer.ChangeRecord, base *wbstore.SyncState, opts syncer.ApplyOpts) (syncer.ApplyResult, error) {
 	switch rec.EntityType {
 	case "", "event":
 		var p scheduleEventPayload
@@ -1307,36 +1325,7 @@ func (a *SyncAdapter) ApplyRemote(_ context.Context, rec syncer.ChangeRecord, ba
 		return syncer.ApplyResult{Applied: false}, nil
 
 	case "time_block":
-		var p timeBlockPayload
-		if !rec.Deleted {
-			if err := json.Unmarshal(rec.Payload, &p); err != nil {
-				return syncer.ApplyResult{}, err
-			}
-		}
-		return applyLWW(lwwEntitySpec{
-			EntityType: "time_block",
-			Rec:        rec,
-			Base:       base,
-			Opts:       opts,
-			LoadLocal: func() (bool, string, json.RawMessage, string, error) {
-				cur, err := a.st.GetTimeBlock(rec.EntityID)
-				if errors.Is(err, ErrNotFound) {
-					return false, "", nil, "", nil
-				}
-				if err != nil {
-					return false, "", nil, "", err
-				}
-				lp := toTimeBlockPayload(*cur)
-				raw, h := marshalAndHash(lp)
-				return true, h, raw, lp.Title, nil
-			},
-			RemoteLabel: func() string { return p.Title },
-			ApplyRemote: func() (bool, error) {
-				err := a.st.SyncUpsertTimeBlock(fromTimeBlockPayload(rec.EntityID, p, syncer.RecordTime(rec)))
-				return err == nil, err
-			},
-			DeleteLocal: func() error { return a.st.SyncDeleteTimeBlock(rec.EntityID) },
-		})
+		return a.applyTimeBlock(ctx, rec, base, opts, false)
 
 	case "global_snooze":
 		var p globalSnoozePayload
@@ -1433,8 +1422,10 @@ func (a *SyncAdapter) mergeEvent(rec syncer.ChangeRecord, p scheduleEventPayload
 	}, true, nil
 }
 
-// ApplyConflictPayload applies a chosen snapshot from the Conflict Center and emits sync change.
-func (a *SyncAdapter) ApplyConflictPayload(_ context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, _ syncer.ApplyOpts) error {
+// ApplyConflictPayload 接收 ctx（context.Context，请求范围）、entityType、entityID（string，实体键）、
+// payload（json.RawMessage，用户选中的内容）、deleted（bool，选择删除）及 opts（syncer.ApplyOpts，设备选项）。
+// 成功后按实体登记用户出站，解码或写入失败返回错误，不生成出站。
+func (a *SyncAdapter) ApplyConflictPayload(ctx context.Context, entityType, entityID string, payload json.RawMessage, deleted bool, opts syncer.ApplyOpts) error {
 	switch entityType {
 	case "", "event":
 		if deleted {
@@ -1530,21 +1521,11 @@ func (a *SyncAdapter) ApplyConflictPayload(_ context.Context, entityType, entity
 		return nil
 
 	case "time_block":
-		if deleted {
-			if err := a.st.SyncDeleteTimeBlock(entityID); err != nil {
-				return err
-			}
-			a.st.recordSync(SyncModSchedule, "time_block", entityID, true)
-			return nil
-		}
-		var p timeBlockPayload
-		if err := json.Unmarshal(payload, &p); err != nil {
+		rec := syncer.ChangeRecord{EntityType: entityType, EntityID: entityID, Payload: payload, Deleted: deleted}
+		if _, err := a.applyTimeBlock(ctx, rec, nil, opts, true); err != nil {
 			return err
 		}
-		if err := a.st.SyncUpsertTimeBlock(fromTimeBlockPayload(entityID, p, time.Now().UTC())); err != nil {
-			return err
-		}
-		a.st.recordSync(SyncModSchedule, "time_block", entityID, false)
+		a.st.recordSync(SyncModSchedule, "time_block", entityID, deleted)
 		return nil
 
 	case "global_snooze":
@@ -1652,20 +1633,20 @@ type RestorePreview struct {
 }
 
 type stagedRestore struct {
-	events       []ScheduleEvent
-	lists        []TodoList
-	todos        []ScheduleTodo
-	goals        []Goal
-	plans        []DailyPlan
-	blocks       []TimeBlock
-	snoozes      []GlobalSnooze
-	keepEvents   map[string]bool
-	keepLists    map[string]bool
-	keepTodos    map[string]bool
-	keepGoals    map[string]bool
-	keepPlans    map[string]bool
-	keepBlocks   map[string]bool
-	keepSnoozes  map[string]bool
+	events      []ScheduleEvent
+	lists       []TodoList
+	todos       []ScheduleTodo
+	goals       []Goal
+	plans       []DailyPlan
+	blocks      []TimeBlock
+	snoozes     []GlobalSnooze
+	keepEvents  map[string]bool
+	keepLists   map[string]bool
+	keepTodos   map[string]bool
+	keepGoals   map[string]bool
+	keepPlans   map[string]bool
+	keepBlocks  map[string]bool
+	keepSnoozes map[string]bool
 }
 
 // stageRestoreRecords 在写入任何表之前完成全量载荷反序列化、唯一性与结构预检（A1 强保护）。
@@ -1753,7 +1734,13 @@ func stageRestoreRecords(records []syncer.ChangeRecord, now time.Time) (*stagedR
 				errs = append(errs, fmt.Sprintf("time_block/%s 解析失败: %v", rec.EntityID, err))
 				continue
 			}
-			st.blocks = append(st.blocks, fromTimeBlockPayload(rec.EntityID, p, now))
+			// 预检与实际写入共用同一校验，不能等清理本地旧块后才发现快照中的批次来源不完整。
+			block := fromTimeBlockPayload(rec.EntityID, p, now)
+			if err := block.validateReference(); err != nil {
+				errs = append(errs, fmt.Sprintf("time_block/%s 校验失败: %v", rec.EntityID, err))
+				continue
+			}
+			st.blocks = append(st.blocks, block)
 			st.keepBlocks[rec.EntityID] = true
 		case "global_snooze":
 			var p globalSnoozePayload

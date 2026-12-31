@@ -20,8 +20,18 @@ function TemplateForm({ project, path, root, treeScope, isCurrent }: { project: 
   const [busy, setBusy] = useState(false)
   const operation = useRef('')
   const activeRoot = useRef<string | undefined>(undefined)
+  const previousScope = useRef('')
   // 请求提交后可能已切换项目、账号或收回目录授权。成功写入仍归原目录，不能用迟到回执打开旧页面。
   useLayoutEffect(() => {
+    // 暂时隐藏时保留原意图。重新核权后若目录或访问身份已经变化，不能复用旧任务标题和创建请求号。
+    if (root && treeScope) {
+      if (previousScope.current && previousScope.current !== treeScope) {
+        operation.current = ''
+        setTitle('')
+        setTasks([])
+      }
+      previousScope.current = treeScope
+    }
     activeRoot.current = root ? treeScope : undefined
     return () => { activeRoot.current = undefined }
   }, [root, treeScope])
@@ -40,7 +50,7 @@ function TemplateForm({ project, path, root, treeScope, isCurrent }: { project: 
         }),
       })
       // 不完整回执不能证明创建落在原目录。保留操作标识供人工核对，禁止凭父页标识打开错误页面。
-      if (receipt.scope !== treeScope || receipt.operation !== operation.current || !receipt.id?.trim() || receipt.id === root.id || receipt.parent_id !== root.id) {
+      if (receipt.scope !== treeScope || receipt.operation !== operation.current || typeof receipt.id !== 'string' || !receipt.id.trim() || receipt.id === root.id || receipt.parent_id !== root.id) {
         throw new Error('创建回执与原目录不一致')
       }
       operation.current = ''

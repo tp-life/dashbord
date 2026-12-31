@@ -13,10 +13,18 @@ import (
 // runRepoBatch 接收 ctx（独立于浏览器的上下文）、p（项目）、choice（批准动作）、plan（核实后的计划）与 key（票据）。
 // 返回单仓结果，运行失败不泄露底层命令输出。启动成功不等于测试成功，必须等待进程退出才允许同仓下一个步骤。
 func (m *Module) runRepoBatch(ctx context.Context, p *Project, choice repoBatchChoice, plan repoBatchPlan, key string) repoBatchResult {
+	// 取仓库锁、读取工作树和检测程序期间都可能停用项目。未开始的操作只登记跳过，不自动恢复。
+	if !m.batchAuthorized(choice.access) {
+		return repoBatchResult{ID: p.ID, Outcome: "skipped", Message: errBatchRevoked.Error()}
+	}
 	res := repoBatchResult{ID: p.ID, Outcome: "success"}
 	switch choice.Action {
 	case repository.BatchTest, repository.BatchBuild:
+		plan.script.batchAccess = choice.access
 		run, err := m.startScript(p, plan.Root, plan.script)
+		if errors.Is(err, errBatchRevoked) {
+			return repoBatchResult{ID: p.ID, Outcome: "skipped", Message: err.Error()}
+		}
 		if err != nil {
 			return repoBatchResult{ID: p.ID, Outcome: "failed", Message: "命令未启动，请检查目录、端口或已有进程"}
 		}
@@ -36,6 +44,9 @@ func (m *Module) runRepoBatch(ctx context.Context, p *Project, choice repoBatchC
 	case repository.BatchSwitch:
 		// 固定到已有本地分支，不覆盖忽略文件。外部工具可能在最后一刻移动引用，结束后仍须检查目标提交。
 		_, err := runGit(ctx, plan.Root, plan.gitArgs...)
+		if !m.batchAuthorized(choice.access) {
+			return repoBatchResult{ID: p.ID, Outcome: "unconfirmed", Message: "切换命令已发出，权限变化后请核对实际分支"}
+		}
 		checked, readErr := gitStatus(ctx, plan.Root)
 		switch {
 		case readErr != nil || checked.Dirty():
@@ -51,6 +62,13 @@ func (m *Module) runRepoBatch(ctx context.Context, p *Project, choice repoBatchC
 		res = m.runBatchRemote(ctx, p, choice, plan, "")
 	default:
 		return repoBatchResult{ID: p.ID, Outcome: "skipped", Message: "不支持的操作"}
+	}
+	// 已有进程退出状态或远端回执可以保留，但失去权限后不能再启动 Git 刷新或提供失败重试。
+	if !m.batchAuthorized(choice.access) {
+		if res.Outcome == "failed" {
+			res.Outcome, res.Message = "unconfirmed", "执行期间权限已变化，请核对实际结果"
+		}
+		return res
 	}
 	// 仓库或账号在命令期间换绑后，旧操作可能已经生效。此时只保留运行号供核对，不允许按失败重试。
 	refresh, cancel := context.WithTimeout(ctx, readTimeout)
@@ -90,6 +108,10 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
 	res := repoBatchResult{ID: p.ID, Outcome: "failed"}
+	revoked := repoBatchResult{ID: p.ID, Outcome: "skipped", Message: errBatchRevoked.Error()}
+	if !m.batchAuthorized(choice.access) {
+		return revoked
+	}
 	viaProxy := false
 	if p.GitAccountID != "" && p.GitAccountID != BuiltinGitHubAccountID {
 		account, err := m.st.GetGitAccount(p.GitAccountID)
@@ -105,6 +127,9 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 		return res
 	}
 	defer cfg.cleanup()
+	if !m.batchAuthorized(choice.access) {
+		return revoked
+	}
 	// 代理或凭据准备可能等待。真正连接远端前重新读取账号版本与实际地址，防止按旧授权访问新目标。
 	address, addressErr := runGit(ctx, plan.Root, "remote", "get-url", "--all", "--", plan.remote)
 	if addressErr != nil || strings.TrimSuffix(string(address), "\n") != plan.address || m.batchCurrent(ctx, p.ID, plan.identity, true) == nil {
@@ -113,6 +138,9 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 		}
 		res.Outcome, res.Message = "skipped", "仓库或账号已变化，请重新预览"
 		return res
+	}
+	if !m.batchAuthorized(choice.access) {
+		return revoked
 	}
 	if choice.Action == repository.BatchFetch {
 		_, err = runRemoteArgs(ctx, plan.Root, "fetch", cfg, plan.gitArgs)
@@ -126,6 +154,9 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 		return res
 	}
 	head, err := batchRemoteHead(ctx, plan, cfg)
+	if !m.batchAuthorized(choice.access) {
+		return revoked
+	}
 	if err != nil {
 		res.Message = "无法读取远端分支，尚未推送"
 		return res
@@ -163,7 +194,15 @@ func (m *Module) runBatchRemote(ctx context.Context, p *Project, choice repoBatc
 			return res
 		}
 	}
+	// 查询远端、重新取证和验证本机检查均可能跨过停用。最后一次核对覆盖这段等待，
+	// 已送出的推送无法撤回，失去权限后不得再连接远端查询，也不能把它标记为未执行。
+	if !m.batchAuthorized(choice.access) {
+		return revoked
+	}
 	_, pushErr := runRemoteArgs(ctx, plan.Root, "push", cfg, plan.gitArgs)
+	if !m.batchAuthorized(choice.access) {
+		return repoBatchResult{ID: p.ID, Outcome: "unconfirmed", Message: "推送已发出，权限变化后请核对远端实际提交"}
+	}
 	actual, readErr := batchRemoteHead(ctx, plan, cfg)
 	switch {
 	case readErr == nil && actual == plan.Head:

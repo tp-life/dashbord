@@ -93,3 +93,14 @@ test('从原确认页恢复每台实例的历史状态', () => {
     assert.throws(() => restoreBatchStates(changed, task), /批次与原确认不符/)
   }
 })
+
+/** 无参数，无返回值。同任务号同实例切换项目、主机、版本或跳板后，旧回执被展示即失败。 */
+test('目标机回执必须回显查询时的完整归属', () => {
+  const target = { host_id: 'host', project_id: 'project', route_key: 'path', updated_at: 'version' }
+  const response = { ...receipt, ...target }
+  assert.equal(receiptView(response, 'request', 'instance', target).status, '本次操作失败')
+  for (const field of Object.keys(target)) {
+    assert.throws(() => receiptView({ ...response, [field]: 'other' }, 'request', 'instance', target))
+  }
+  assert.throws(() => receiptView(receipt, 'request', 'instance', target))
+})

@@ -16,6 +16,7 @@ type pullPreview struct {
 	To       string `json:"to"`
 	Group    string `json:"group"`
 	Proof    string `json:"proof"`
+	access   string // 仅用于当前请求内复核，客户端只能看到包含该周期的摘要。
 	identity string
 	address  string
 	remote   string
@@ -25,6 +26,10 @@ type pullPreview struct {
 // inspectPull 接收 ctx（取消上下文）、p（项目快照）和 t（列表基线），返回真实工作树计划或状态变化错误。
 // 只读本地 Git，不连接远端。相同的落后数量仍可能对应不同提交，因此必须解析完整上游及其传输配置。
 func (m *Module) inspectPull(ctx context.Context, p *Project, t batchTarget) (*pullPreview, error) {
+	access := m.batchAccess()
+	if access == "" {
+		return nil, errBatchRevoked
+	}
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	root, common, err := gitWriteScope(ctx, expandHome(p.LocalDir))
@@ -95,11 +100,16 @@ func (m *Module) inspectPull(ctx context.Context, p *Project, t batchTarget) (*p
 	} else if len(round) < 16 || len(round) > 64 {
 		return nil, errBatchChanged
 	}
-	proof, err := partialDigest(round, identity, t.Branch, t.Upstream, t.Head, t.Behind, to, remote, ref, address)
+	// 随机轮次由客户端回传，不能单独证明签发时的授权仍有效。再绑定本机周期，
+	// 即使所有分支和项目版本未变，模块停用或进程重启前的预览也必须重新确认。
+	if !m.batchAuthorized(access) {
+		return nil, errBatchRevoked
+	}
+	proof, err := partialDigest(access, round, identity, t.Branch, t.Upstream, t.Head, t.Behind, to, remote, ref, address)
 	if err != nil {
 		return nil, err
 	}
-	return &pullPreview{Root: root, To: to, Group: group, Proof: round + "." + proof, identity: identity, address: address, remote: remote, ref: ref}, nil
+	return &pullPreview{Root: root, To: to, Group: group, Proof: round + "." + proof, access: access, identity: identity, address: address, remote: remote, ref: ref}, nil
 }
 
 // fastForwardPull 接收 ctx（执行上下文）、p（已锁项目）、t（批准目标）、plan（预览）与 cfg（可选认证），返回抓取、状态漂移或快进错误。
@@ -107,13 +117,23 @@ func (m *Module) inspectPull(ctx context.Context, p *Project, t batchTarget) (*p
 func (m *Module) fastForwardPull(ctx context.Context, p *Project, t batchTarget, plan *pullPreview, cfg *gitExecConfig) error {
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
+	if !m.batchAuthorized(plan.access) {
+		return errBatchRevoked
+	}
 	if plan.remote != "." {
 		// 代理和凭据准备期间可能切换仓库或改绑账号，重新核对后再让 Git 连接实际远端。
 		address, err := runGit(ctx, plan.Root, "remote", "get-url", "--all", "--", plan.remote)
 		if err != nil || strings.TrimSuffix(string(address), "\n") != plan.address || m.batchCurrent(ctx, p.ID, plan.identity, true) == nil {
 			return errBatchChanged
 		}
+		if !m.batchAuthorized(plan.access) {
+			return errBatchRevoked
+		}
 		_, err = runRemoteArgs(ctx, plan.Root, "fetch", cfg, []string{"fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--", plan.remote, plan.ref})
+		// 已发出的抓取可能更新跟踪引用。撤权后禁止继续合入，交由用户检查原仓库。
+		if !m.batchAuthorized(plan.access) {
+			return errBatchRevoked
+		}
 		if err != nil {
 			return err
 		}
@@ -128,6 +148,9 @@ func (m *Module) fastForwardPull(ctx context.Context, p *Project, t batchTarget,
 		return errBatchChanged
 	}
 	current, err := m.inspectPull(ctx, fresh, t)
+	if !m.batchAuthorized(plan.access) {
+		return errBatchRevoked
+	}
 	if err != nil || current.Proof != plan.Proof {
 		return errBatchChanged
 	}

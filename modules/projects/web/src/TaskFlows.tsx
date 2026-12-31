@@ -26,7 +26,7 @@ interface Choice { kind: 'task' | 'service'; port: number; project: string; proj
 interface Result { key: string; project: string; state: string; attempts: number; message?: string; run?: string; cleanup?: string }
 interface Run {
   id: string; flow: string; version: string; name: string; at: string
-  state: string; active: boolean; finishing?: boolean; steps: Record<string, Result>
+  state: string; active: boolean; finishing?: boolean; resume_blocked?: boolean; steps: Record<string, Result>
 }
 interface Catalog { items: Item[]; choices: Choice[]; runs: Run[] }
 /** 每步临时输入只跟随当前预检与批准。续办从空输入开始，避免历史记录变成凭据存储。 */
@@ -287,6 +287,11 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
   /** 接收 scope（用户选择的流程版本及续办来源），冻结步骤清单并打开本机设置，无返回值。旧版本只能查看。 */
   function configure(scope: Scope) {
     if (!isCurrent() || !page.isCurrent() || !data) return
+    // 丢失启动回执的命令可能仍在执行。禁止从该记录收集新输入，服务端还会独立复核，旧版宿主也不会自动重跑。
+    if (scope.previous && data.runs.some(run => run.id === scope.previous && run.resume_blocked)) {
+      setError('缺少启动回执，不能从此记录续办。请先核对本机进程和产物。')
+      return
+    }
     const item = data?.items.find((candidate) => candidate.id === scope.id)
     const flow = item?.versions.find((row) => row.id === scope.version)?.flow
     if (!flow || item?.heads.length !== 1 || item.heads[0] !== scope.version) {
@@ -382,11 +387,14 @@ export function FlowDialog({ project, enabled, select, close }: Props & { close:
             <span className="mr-auto text-xs text-muted">{new Date(run.at).toLocaleString()}</span>
             {run.finishing ? <span>正在收尾，等待服务回执</span> : run.active ? <button type="button" disabled={busy || !enabled} className="ui-btn"
               onClick={() => void perform(async () => { await api(path + '/' + encodeURIComponent(run.id) + '/cancel', { method: 'POST' }) })}>取消本次运行</button>
+              : run.resume_blocked ? <span className="text-tone-warn">缺少启动回执，不能从此记录续办</span>
               : <button type="button" className="ui-btn" disabled={busy || !enabled}
                 onClick={() => configure({ id: run.flow, version: run.version, previous: run.id })}>核对后续办</button>}
           </div>
           {Object.values(run.steps).map(s => <div key={s.key} className="flex flex-wrap items-center gap-2 text-xs">
-            <span>{s.key} · {labels[s.state] ?? s.state} · 尝试 {s.attempts} 次</span><span>{s.message}</span>{s.cleanup && <span>{s.cleanup}</span>}
+            {/* 中断后可能只登记了上一次尝试。不能用零次或上一次计数断言命令未执行。 */}
+            <span>{s.key} · {labels[s.state] ?? s.state}{s.state !== 'unknown' && <> · 尝试 {s.attempts} 次</>}</span>
+            <span>{s.message}</span>{s.cleanup && <span>{s.cleanup}</span>}
             {s.run && (s.project === project ? <button type="button" disabled={!enabled} className="ui-btn" onClick={() => { select(s.run!); close() }}>查看命令</button>
               : <span>请到对应项目查看命令</span>)}
           </div>)}

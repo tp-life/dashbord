@@ -1,33 +1,9 @@
 /** 两个回收站共用预检，解散组、整批项目和独立计划项分别确认。用户主动展开后才核对设备，恢复不依赖网络核对结果。 */
-import { useEffect, useId, useState, type ReactNode } from 'react'
-import { ReferenceImpact, type ReferenceImpactData } from './ReferenceImpact'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { checkedCleanup, type CleanupReport } from './recycleReceipt'
+import { useResourceSuspension } from './useResourceVisibility'
+import { ReferenceImpact } from './ReferenceImpact'
 import { api, Notice, useLiveEvent } from './runtime'
-
-/** 确认摘要仅用于绑定本次预检结果。设备标识和同步基线不进入页面。 */
-interface CleanupReport {
-  confirmation?: string
-  expired: boolean
-  affected: number
-  detach: number
-  tasks: number
-  iterations?: number
-  requirements: number
-  milestones: number
-  workflows?: number
-  profiles?: number
-  plans: number
-  scripts: number
-  pending: number
-  conflicts: number
-  unconfirmed: number
-  active: number
-  references?: ReferenceImpactData
-  changed: number
-  independent: number
-  deployment?: { instances: number; jobs: number }
-  peers: { verified: boolean; known: number; missing: number; behind: number; incompatible: number; different: number; unsafe: number }
-  blockers: string[]
-}
 
 /** 接收 r（CleanupReport 预检结果），返回阻塞原因到核对步骤的映射。无异常，未知原因由页面兜底。 */
 function reasons(r: CleanupReport): Record<string, string> {
@@ -62,14 +38,24 @@ function CleanupPanel({ url, wholeProject, group, title, disabled, onCleanup }: 
   const [report, setReport] = useState<CleanupReport>()
   const [error, setError] = useState('')
   const [seq, setSeq] = useState(0)
-  useEffect(() => {
+  const reading = useRef<AbortController | null>(null)
+  // 仅展开的面板监听窗口失效，避免长列表按行订阅。回到前台后由用户决定是否重新访问设备。
+  useResourceSuspension(() => {
+    reading.current?.abort()
+    setConfirming(false)
+    setReport(undefined)
+    setError('页面已离开，请重新检查同步和清理范围')
+  })
+  useLayoutEffect(() => {
+    if (document.hidden) return
     const controller = new AbortController()
+    reading.current = controller
     setConfirming(false)
     setSubmitted(false)
     setReport(undefined)
     setError('')
-    void api<CleanupReport>(url, { signal: controller.signal }).then(data => {
-      if (!controller.signal.aborted) setReport(data)
+    void api<CleanupReport>(url, { signal: controller.signal, cache: 'no-store' }).then(data => {
+      if (!controller.signal.aborted) setReport(checkedCleanup(data))
     }).catch(e => {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : '清理检查失败')
     })
@@ -77,16 +63,20 @@ function CleanupPanel({ url, wholeProject, group, title, disabled, onCleanup }: 
   }, [url, seq])
   // 远端更新后旧结论应失效，避免沿用已经被恢复或改绑前的清单。只在明确点击复查时重新访问对象服务。
   useLiveEvent(event => {
-    if (event.type !== 'projects.changed' && event.type !== 'reset') return
+    if (!['projects.changed', 'features.changed', 'reset'].includes(event.type)) return
+    reading.current?.abort()
+    setConfirming(false)
+    setReport(undefined)
     setError('项目状态有变化，请重新检查')
   })
   const copy = report && reasons(report)
   const confirmation = report?.confirmation
   /** 无参数或返回值。立即让本次确认作废，防止提交期间连续点击或沿用失败请求的旧摘要。 */
   function cleanup() {
-    if (!confirmation || !onCleanup || disabled || !confirming || error) return
+    if (document.hidden || reading.current?.signal.aborted || !confirmation || !onCleanup || disabled || !confirming || error) return
     setConfirming(false)
     setReport(undefined)
+    reading.current?.abort()
     setSubmitted(true)
     onCleanup(confirmation)
   }
@@ -94,7 +84,7 @@ function CleanupPanel({ url, wholeProject, group, title, disabled, onCleanup }: 
     {submitted ? <p role="status">{disabled ? '正在复核清理条件…' : '本次确认已使用，请刷新或重新检查。'}</p> : error ? <Notice tone="error">{error}</Notice> : !report ? <p role="status">正在核对项目范围和同步设备…</p> : <>
       <p className="font-medium">{report.expired ? '保留期已到' : '仍在保留期内'} · 涉及 {report.affected} 条记录
         {report.peers.verified && ' · 已知 ' + report.peers.known + ' 台设备'}</p>
-      {wholeProject && <p>项目包含 {report.requirements ?? 0} 个需求、{report.iterations ?? 0} 个迭代、{report.tasks} 个任务、{report.milestones} 个里程碑、{report.workflows ?? 0} 个工作流版本、{report.profiles ?? 0} 个运行配置版本、{report.plans} 个版本计划和 {report.scripts} 个自定义脚本。清理不会删除仓库文件、笔记或部署产物。</p>}
+      {wholeProject && <p>项目包含 {report.requirements ?? 0} 个需求、{report.iterations} 个迭代、{report.tasks} 个任务、{report.milestones} 个里程碑、{report.workflows} 个工作流版本、{report.profiles} 个运行配置版本、{report.plans} 个版本计划和 {report.scripts} 个自定义脚本。清理不会删除仓库文件、笔记或部署产物。</p>}
       {wholeProject && <ReferenceImpact value={report.references} permanent disabled={disabled} />}
       {group && <p>只删除项目组，解除 {report.detach} 个项目的原组关联（含归档和回收中的项目）。项目、计划和仓库文件全部保留。</p>}
       {!group && report.detach > 0 && <p>清理里程碑会解除 {report.detach} 条任务关联，任务本身保留。</p>}
@@ -132,7 +122,7 @@ export function RecycleRow({ project, kind, id, batch, title, at, expires, disab
         <div className="truncate text-sm" title={title}>{title}</div>
         <p className="mt-1 text-xs text-muted">{new Date(at).toLocaleDateString()} 回收 · {Date.parse(expires) <= Date.now() ? '已到期，仍可恢复' : new Date(expires).toLocaleDateString() + ' 到期'}</p>
       </div>
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
         <button type="button" className="ui-btn" disabled={disabled} aria-expanded={expanded} aria-controls={panel}
           onClick={() => setExpanded(value => !value)}>{expanded ? '收起检查' : '清理预检'}</button>
         {children}

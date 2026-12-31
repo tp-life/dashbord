@@ -631,7 +631,7 @@ export function ProjectDetail({
         <button type="button" className="ui-btn" onClick={() => { void loadStatus(); setSeq(n => n + 1) }}>刷新仓库</button>
         <button type="button" className="ui-btn ui-btn-ghost" onClick={() => setInterrupted(undefined)}>已核对</button>
       </>}>
-        <strong>Git 写入结果待核对，请勿重复执行。</strong>
+        <strong>{interrupted.kinds.includes('tree') ? '工作树操作' : 'Git 写入'}结果待核对，请勿重复执行。</strong>
         {interrupted.kinds.map(kind => <p key={kind}>{gitRecoveryHints[kind]}</p>)}
       </Notice>}
       {opOutput && (

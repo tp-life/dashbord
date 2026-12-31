@@ -35,6 +35,9 @@ type batchRequest struct {
 	Auto      bool              `json:"auto"`
 	Operation string            `json:"operation"`
 	Selected  []domain.Interval `json:"selected"`
+
+	// 可选的来源版本只记录在新块上。旧调用方未提供时不猜测，重复确认也不能刷新原块的版本。
+	SourceVersion *time.Time `json:"source_version,omitempty"`
 }
 
 // refSlot 是对来源可见的已占用时间，不含日历中其他事件标题或正文。
@@ -89,6 +92,9 @@ func (m *Module) arrangeBatch(ctx context.Context, caller broker.Caller, raw jso
 	}
 	if write && (strings.TrimSpace(req.Title) == "" || len(req.Title) > 4096 || len(req.Operation) != 36 || len(req.Selected) == 0) {
 		return out, errors.New("缺少本次预览或确认时段")
+	}
+	if req.SourceVersion != nil && req.SourceVersion.IsZero() {
+		return out, errors.New("来源版本无效")
 	}
 	loc := m.effectivePlanningLocation()
 	out.Ref, out.Date, out.Zone = req.Ref, m.now().In(loc).Format(time.DateOnly), loc.String()
@@ -160,8 +166,17 @@ func (m *Module) arrangeBatch(ctx context.Context, caller broker.Caller, raw jso
 			if !ok || !b.StartAt.Equal(slot.Start) || !b.EndAt.Equal(slot.End) {
 				return out, errors.New("当日安排已变化，请重新预览")
 			}
+			// 删除末块后，其标识可能已从本机和同步快照中消失。剩余原块上的数量仍能识别不完整的重试。
+			if b.ExternalBatchSize != 0 && b.ExternalBatchSize != len(req.Selected) {
+				return out, errors.New("原安排的时间块数量已变化")
+			}
+			// 同一任务重开后可能选择相同时段。即使操作号和时段相同，旧块也不能替新版本确认。
+			// 缺少任一版本时沿用旧协议的标识与时段核对，避免升级中途丢失原批次的回执。
+			if req.SourceVersion != nil && b.ExternalVersion != nil && !sameTime(req.SourceVersion, b.ExternalVersion) {
+				return out, errors.New("安排对应的任务版本已变化，请重新预览")
+			}
 		}
-		// 历史标识按主键升序读取，包含已释放、软删除或移到其他日期的尾块。
+		// 兼容未记录原数量的历史批次。标识按主键升序读取，包含已释放、软删除或移到其他日期的尾块。
 		// 原批次按连续序号生成，若下一序号仍有记录，当前请求就只重发了前缀，不能补发整批成功回执。
 		if _, more := slices.BinarySearch(generation, blockID(len(req.Selected))); more {
 			return out, errors.New("原安排的时间块数量已变化")
@@ -200,7 +215,12 @@ func (m *Module) arrangeBatch(ctx context.Context, caller broker.Caller, raw jso
 	}
 	var ids []string
 	for i, slot := range selected {
-		b := TimeBlock{ID: blockID(i), PlanDate: out.Date, Title: req.Title, ExternalSource: caller.ID, ExternalRef: req.Ref, StartAt: slot.Start, EndAt: slot.End, Status: "planned", ManagedMode: mode, Locked: true, Busy: true, CreatedAt: now.UTC(), UpdatedAt: now.UTC()}
+		b := TimeBlock{
+			ID: blockID(i), PlanDate: out.Date, Title: req.Title,
+			ExternalSource: caller.ID, ExternalRef: req.Ref, ExternalVersion: req.SourceVersion, ExternalBatchSize: len(selected),
+			StartAt: slot.Start, EndAt: slot.End, Status: "planned", ManagedMode: mode,
+			Locked: true, Busy: true, CreatedAt: now.UTC(), UpdatedAt: now.UTC(),
+		}
 		if err = validateTimeBlock(&b); err != nil {
 			return out, err
 		}
@@ -261,23 +281,8 @@ func (m *Module) updateReferenceBlock(ctx context.Context, old, in TimeBlock) (T
 		return old, errors.New("已开始的执行时间块不能移动或释放")
 	}
 	if moved {
-		events, err := listLiveEvents(tx)
-		if err != nil {
-			return old, err
-		}
-		blocks, err := liveBlocksBetween(tx, start, end)
-		if err != nil {
-			return old, err
-		}
-		var others []domain.ExistingBlock
-		for _, b := range blocks {
-			if b.ID != old.ID {
-				others = append(others, domain.ExistingBlock{ID: b.ID, Start: b.StartAt, End: b.EndAt})
-			}
-		}
 		slot := domain.Interval{Start: in.StartAt, End: in.EndAt}
-		day := domain.PlanReference(start, end, now, time.Time{}, time.Time{}, windows, eventBusyIntervals(events, start, end), others, policy, slot.Minutes(), false)
-		if _, err = day.Confirm([]domain.Interval{slot}); err != nil {
+		if err = confirmReferenceEdit(tx, start, end, now, windows, policy, old.ID, []domain.Interval{slot}); err != nil {
 			return old, err
 		}
 		old.PlanDate, old.StartAt, old.EndAt = date, in.StartAt.UTC(), in.EndAt.UTC()

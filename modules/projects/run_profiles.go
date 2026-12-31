@@ -96,6 +96,7 @@ type profilePreview struct {
 
 // profilePermit 只在当前宿主进程内有效，文件身份额外防止同路径替换。
 type profilePermit struct {
+	generation            uint64
 	digest                string
 	key                   string
 	review                profileReview
@@ -124,9 +125,19 @@ func (p profilePermit) current(dir, program string) bool {
 
 // profilePermits 控制设备内的短期授权。并发检查可共存，重复确认至多成功一次。
 type profilePermits struct {
-	mu      sync.Mutex
-	entries map[string]profilePermit
-	last    map[string]profileReview
+	generation uint64
+	paused     bool
+	mu         sync.Mutex
+	entries    map[string]profilePermit
+	last       map[string]profileReview
+}
+
+// allowsStart 接收 permit（*profilePermit，已经消费批准的设备快照），返回能否继续启动，无错误。
+// 调用方已取得项目操作锁，停用与进程登记顺序确定。文件核对不持有批准锁。
+func (a *profilePermits) allowsStart(permit *profilePermit) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return permit != nil && !a.paused && permit.generation == a.generation
 }
 
 // authorize 接收 token（空值申请、非空消费）与 next（重算的本机范围），返回票据或过期错误。
@@ -134,6 +145,9 @@ type profilePermits struct {
 func (a *profilePermits) authorize(token string, next profilePermit) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.paused || next.generation != a.generation {
+		return "", errScriptChanged
+	}
 	now := time.Now()
 	if a.entries == nil {
 		a.entries = map[string]profilePermit{}
@@ -171,6 +185,14 @@ func (m *Module) resolveProfile(ctx context.Context, p *Project, id, version str
 	var view profilePreview
 	var permit profilePermit
 	var command Script
+	// 快照只在内存中持有。目录解析、摘要计算可能跨越停用和恢复，签发与消费时必须再次核对。
+	m.profilePermits.mu.Lock()
+	permit.generation = m.profilePermits.generation
+	paused := m.profilePermits.paused
+	m.profilePermits.mu.Unlock()
+	if paused {
+		return view, permit, command, errScriptChanged
+	}
 	def, err := profileAtVersion(m.st.db, p.ID, id, version)
 	if err != nil {
 		return view, permit, command, err

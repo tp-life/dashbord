@@ -487,8 +487,8 @@ function Runs({ project, expectedSource, expectedProvider, focusRun, selection, 
     if (selectedRun.current && (!supported || error || !sameAttempt(runs, selectedRun.current.run))) selectedRun.current = null
   }, [runs, supported, error])
   // 宿主确认框可在列表卸载后继续存在。分页、来源、权限或失败状态变化都必须让旧确认失效。
-  const isCurrent = useExecutionScope(JSON.stringify([project.id, source, scope, branch, page, visibility]),
-    permission.available && !project.archived && supported && !error && !unavailable && !!visibility)
+  const isCurrent = useExecutionScope(JSON.stringify([project.id, source, webURL, scope, branch, page, visibility]),
+    permission.available && !project.archived && supported && !!webURL && !error && !unavailable && !!visibility)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   /** 无参数，返回 Promise<void>。分页、轮询与同步刷新仅允许最后一次响应写入界面，失败时旧运行不能继续操作。 */
@@ -554,7 +554,7 @@ function Runs({ project, expectedSource, expectedProvider, focusRun, selection, 
     try {
       const plan = await ciApi.preview(project.id, run, source, action)
       if (!windowScope.isCurrent() || !isCurrent() || selectedRun.current !== choice) return
-      if (!matchesApproval(plan, source, run, action)) throw new Error('运行目标或操作不匹配，请刷新并核对宿主版本')
+      if (!matchesApproval(plan, source, run, action, webURL)) throw new Error('仓库、运行目标或操作不匹配，请刷新并核对宿主版本')
       confirm({
         title: label + ' · ' + run.name + ' #' + run.run_number,
         description: [plan.repository, plan.account, plan.branch, plan.sha, plan.attempt ? '第 ' + plan.attempt + ' 次' : '',
@@ -645,7 +645,7 @@ function Runs({ project, expectedSource, expectedProvider, focusRun, selection, 
           const safeID = exactRun(r)
           const rowID = r.task_object_id || (safeID ? String(r.id) : '')
           const expanded = !!rowID && open === rowID
-          const commands = safeID && !error && !busy && permission.available && !project.archived && supported ? runCommands(provider, r) : []
+          const commands = safeID && !!webURL && !error && !busy && permission.available && !project.archived && supported ? runCommands(provider, r) : []
           return (
             <div key={source + '|' + (rowID || r.revision || r.html_url)} className="border-b border-hairline-soft last:border-b-0">
               <div className={`flex items-center gap-2 px-3.5 py-2.5 sm:gap-3 sm:px-5 ${expanded ? 'bg-surface' : 'hover:bg-surface'}`}>

@@ -2,6 +2,8 @@
 /** Phase 9 多工作台联验。--delivery=旧版程序路径 验证升级交付，--legacy=旧版程序路径 验证新旧客户端交错写入。
  * 默认验证双端恢复，追加 --lifecycle 验证四端清理，--objection=类型 验证回执后的离线异议，--workflows 验证执行定义与设备隔离。
  * --groups 在两个工作台之间验证离线改组、解散恢复及浏览器归属核对。
+ * --columns 验证三端看板的改列、拖动、移除预览失效、工作流冲突与重开。
+ * --activity 核对双端时间线、任务去重、延期提醒、风险解除及第三端整机恢复。
  * --windows 在两个独立工作台之间传递版本，核对浏览器中的运行输入和批准。
  * 使用公开协议，独立进程各自维护数据库、设备身份和同步账本。
  * 便携内容沿用 projects 通道。临时凭据和模拟对象存储随用例销毁，脱敏计数只作本机证据，不加入同步和备份。 */
@@ -14,8 +16,10 @@ import { startDashbord } from './lib/e2e-harness.mjs'
 import { importDelivery, exerciseDelivery } from './lib/project-delivery.mjs'
 import { exerciseLegacy } from './lib/project-legacy.mjs'
 import { exerciseLifecycle, exerciseObjection } from './lib/project-lifecycle.mjs'
-import { recoverDevice, recoverPlans } from './lib/project-recovery.mjs'
+import { connect, editSampleTask as edit, recoverDevice, recoverPlans } from './lib/project-recovery.mjs'
 import { exerciseGroupSync } from './lib/project-group-sync.mjs'
+import { exerciseBoardSync } from './lib/project-board-sync.mjs'
+import { exerciseActivitySync } from './lib/project-activity-sync.mjs'
 import { exerciseRunWindows } from './lib/project-run-windows.mjs'
 import { exerciseWorkflowSync } from './lib/project-workflow-sync.mjs'
 import { openObjectStore } from './lib/e2e-object-store.mjs'
@@ -35,23 +39,6 @@ async function configure(api, endpoint, passphrase, imported) {
     await emptyWorkspace(api)
   }
   return connect(api, endpoint, passphrase)
-}
-
-/** 接收 api（已核对范围的临时工作台请求函数）、endpoint（回环对象服务地址）和 passphrase（临时口令）。
- * 新旧两代复用项目专用的手动同步设置。返回设备标识，设置失败、设备身份缺失或已有后台同步时中止。 */
-async function connect(api, endpoint, passphrase) {
-  const settings = await request(api, 'GET', sync + 'settings')
-  assert.ok(settings.modules && Object.hasOwn(settings.modules, 'projects'), '宿主未登记项目通道')
-  for (const id of Object.keys(settings.modules)) settings.modules[id] = id === 'projects'
-  await request(api, 'PUT', sync + 'settings', {
-    ...settings, enabled: false, auto_backup_enabled: false, sync_credentials: false, interval_minutes: 0,
-    provider: 'custom', endpoint, bucket: 'sample', prefix: 'project-test', path_style: true,
-    access_key: 'sample', secret_key: randomUUID(),
-  })
-  await request(api, 'POST', sync + 'init-passphrase', { passphrase })
-  const status = await request(api, 'GET', sync + 'status')
-  assert.ok(status.device_id && !status.enabled && !status.running, '设备身份或手动同步模式异常')
-  return status.device_id
 }
 
 /** 接收 api（设备请求函数）、store（对象服务）、stage（阶段字符串）、log（本轮计数数组）和 expected（预期冲突数）。
@@ -85,15 +72,6 @@ async function verify(api, path, sample) {
   assert.equal(first.title, title)
   assert.equal(first.priority, priority)
   return first
-}
-
-/** 接收 api（设备请求函数）、task（本端当前任务对象）和 patch（任务字段变更对象）。
- * 返回保存后的任务，版本过期立即失败。只回传允许编辑的业务字段，避免把派生状态写回任务。 */
-async function edit(api, task, patch) {
-  const { title, priority, status, milestone_id, remind_minutes, updated_at } = task
-  return request(api, 'PUT', hub + 'tasks/' + encodeURIComponent(task.id), {
-    project_id: task.project_id, title, priority, status, milestone_id, remind_minutes, expected_updated_at: updated_at, ...patch,
-  })
 }
 
 /** 接收 api（初始设备请求函数），返回两端核对所需的合成标识和原始字段。创建失败中止，不读取用户数据。 */
@@ -159,7 +137,7 @@ async function recycled(api, project) {
 }
 
 /** 接收 a、b（两个独立宿主的请求函数）、store（临时对象服务）、可选 startCold（新设备启动函数）、
- * objection（可选异议类型）、delivery（可选旧版导入样本对象）和 scenario（可选分组或工作流的临时目录与浏览器上下文）。
+ * objection（可选异议类型）、delivery（可选旧版导入样本对象）和 scenario（分组、看板、活动或工作流演练的可选上下文）。
  * 返回分轮统计。任何不满足预期的合并都中止。 */
 async function exercise(a, b, store, startCold, objection, delivery, scenario) {
   const passphrase = randomUUID()
@@ -181,6 +159,11 @@ async function exercise(a, b, store, startCold, objection, delivery, scenario) {
     assert.ok(!identities.has(id), '冷启动设备复用了已有身份')
     identities.add(id)
     return api
+  }
+  if (scenario?.columns) return { log, columns: await exerciseBoardSync(a, b, { run, cold, edit, conflicts, scenario }) }
+  if (scenario?.activity) {
+    const activity = await exerciseActivitySync(a, b, run, { ...scenario, cold, stats: store.stats })
+    return { log, activity }
   }
   if (scenario?.groups) return { log, groups: await exerciseGroupSync(a, b, run, scenario) }
   if (scenario?.base) return { log, windows: await exerciseRunWindows(a, b, run, scenario) }
@@ -245,12 +228,14 @@ async function exercise(a, b, store, startCold, objection, delivery, scenario) {
 const binary = resolve(process.argv[2] || 'bin/dashbord')
 const lifecycle = process.argv[3] === '--lifecycle'
 const groups = process.argv[3] === '--groups'
+const columns = process.argv[3] === '--columns'
+const activity = process.argv[3] === '--activity'
 const windows = process.argv[3] === '--windows'
 const workflows = windows || process.argv[3] === '--workflows'
 const objection = /^--objection=(task|milestone|project)$/.exec(process.argv[3] ?? '')?.[1]
 const legacy = /^--delivery=(.+)$/.exec(process.argv[3] ?? '')?.[1]
 const mixed = /^--legacy=(.+)$/.exec(process.argv[3] ?? '')?.[1]
-assert.ok(process.argv.length <= 4 && (!process.argv[3] || lifecycle || objection || legacy || mixed || workflows || groups), '未知联验选项')
+assert.ok(process.argv.length <= 4 && (!process.argv[3] || lifecycle || objection || legacy || mixed || workflows || groups || activity || columns), '未知联验选项')
 const build = await fingerprint(binary)
 const root = await mkdtemp(join(tmpdir(), 'projects-sync-'))
 const children = []
@@ -274,10 +259,12 @@ try {
     await stop(children[first])
     return (await startDashbord(binary, left, children, delivery.env)).api
   }
-  const scenario = windows || groups ? { root, base: a.base, children, groups } : workflows ? { root } : undefined
+  const scenario = windows || groups || activity || columns
+    ? { root, base: a.base, peer: b.base, children, groups, activity, columns }
+    : workflows ? { root } : undefined
   const result = mixed
     ? await exerciseLegacy(a.api, b.api, delivery, store, { upgrade, startCold, connect, configure, exchange, edit, conflicts })
-    : await exercise(a.api, b.api, store, lifecycle || workflows ? startCold : undefined, objection, delivery, scenario)
+    : await exercise(a.api, b.api, store, lifecycle || workflows || activity || columns ? startCold : undefined, objection, delivery, scenario)
   console.log(JSON.stringify({ version: 1, build, ...result }))
 } finally {
   await Promise.all(children.map(stop))

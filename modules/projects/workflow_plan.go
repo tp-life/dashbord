@@ -241,7 +241,8 @@ type workflowPreview struct {
 
 // workflowPlan 保存已冻结的输入。执行前重新解析命令，临时值只随本次调度保留，不进入检查点或浏览器预览。
 type workflowPlan struct {
-	runtime map[string]profileRuntime
+	generation uint64
+	runtime    map[string]profileRuntime
 	workflowPreview
 	owner, id, version string
 	inputs             map[string]string
@@ -280,6 +281,14 @@ func (m *Module) workflowTask(ctx context.Context, choice workflowChoice, option
 // 按拓扑顺序逐项确认上次成功结果；前驱需重跑时，依赖该前驱的成功项不得单独复用。
 func (m *Module) prepareWorkflow(ctx context.Context, owner string, req workflowRequest) (workflowPlan, error) {
 	plan := workflowPlan{owner: owner, id: req.ID, version: req.Version, inputs: map[string]string{}, outputs: map[string]string{}, services: map[string]workflowServiceRequest{}}
+	// 在读取配置、文件和服务之前冻结本机启用周期，锁不跨越任何外部调用或数据库读取。
+	m.workflows.mu.Lock()
+	plan.generation = m.workflows.generation
+	disabled := m.workflows.paused || m.workflows.closed
+	m.workflows.mu.Unlock()
+	if disabled {
+		return plan, errors.New("工作流调度已停用")
+	}
 	flow, err := m.st.workflowVersion(owner, req.ID, req.Version)
 	if err != nil {
 		return plan, err
@@ -339,8 +348,12 @@ func (m *Module) prepareWorkflow(ctx context.Context, owner string, req workflow
 			if step.ReadySeconds > 0 {
 				continue
 			}
-			// 宿主退出时可能来不及登记进程号。不能以缺少回执推断未执行，更不能停止可能已复用的进程号。
-			if (old.State == "unknown" || old.State == "running") && old.PID <= 0 || old.PID > 0 && workflowProcessPresent(old.PID) {
+			// 丢失启动回执时没有可供事后核对的身份。即使用户稍后重试，也不能把缺失信息解释为任务已退出。
+			if old.missingProcessReceipt() {
+				return plan, fmt.Errorf("步骤 %s 的进程状态无法确认，未保存启动回执，不能从此记录续办。请先核对本机进程和产物", key)
+			}
+			// 有进程号时只核对存活状态。进程组退出后可再次预检，任何历史记录都不能恢复停止权。
+			if old.PID > 0 && workflowProcessPresent(old.PID) {
 				return plan, fmt.Errorf("步骤 %s 的进程状态无法确认，请先核对", key)
 			}
 			eligible := (old.State == "success" || old.State == "reused") && old.Input == plan.inputs[key] && old.Output != "" && len(plan.Tasks[key].Definition.Files) > 0

@@ -57,3 +57,49 @@ export function checkedProjectImpact(value: ProjectImpact, id: string, batch?: s
   }
   return value
 }
+
+/** 确认摘要仅用于绑定本次预检结果。设备标识和同步基线不进入页面。 */
+export interface CleanupReport {
+  confirmation?: string
+  expired: boolean
+  affected: number
+  detach: number
+  tasks: number
+  iterations: number
+  requirements: number
+  milestones: number
+  workflows: number
+  profiles: number
+  plans: number
+  scripts: number
+  pending: number
+  conflicts: number
+  unconfirmed: number
+  active: number
+  references?: ReferenceImpactData
+  changed: number
+  independent: number
+  deployment?: { instances: number; jobs: number }
+  peers: { verified: boolean; known: number; missing: number; behind: number; incompatible: number; different: number; unsafe: number }
+  blockers: string[]
+}
+
+/** 接收 report（本次清理预检），返回完整计数和阻断原因。字段异常或确认与证据矛盾时抛错。
+ * 所有入口必须先证明设备回执齐备。具体清理条件由服务端在写入前独立重算，界面不会修补缺失计数。
+ */
+export function checkedCleanup(report: CleanupReport): CleanupReport {
+  const peers = report?.peers
+  if (typeof report?.expired !== 'boolean' || typeof peers?.verified !== 'boolean' ||
+      !Array.isArray(report.blockers) || report.blockers.some(code => typeof code !== 'string' || !code.trim())) {
+    throw new Error('清理检查信息不完整，请重新核对')
+  }
+  const counts = [report.affected, report.detach, report.tasks, report.iterations, report.requirements, report.milestones,
+    report.workflows, report.profiles, report.plans, report.scripts, report.pending, report.conflicts, report.unconfirmed,
+    report.active, report.changed, report.independent, peers.known, peers.missing, peers.behind, peers.incompatible, peers.different, peers.unsafe]
+  if (report.deployment) counts.push(report.deployment.instances, report.deployment.jobs)
+  if (counts.some(value => !Number.isSafeInteger(value) || value < 0)) throw new Error('清理范围未确认，请更新服务后重新检查')
+  if (report.confirmation !== undefined && (typeof report.confirmation !== 'string' || !/^[a-f0-9]{64}$/.test(report.confirmation) ||
+      report.blockers.length || !peers.verified || !peers.known || peers.missing || peers.behind || peers.incompatible || peers.different ||
+      report.pending || report.conflicts || report.unconfirmed || report.active)) throw new Error('清理确认与设备或同步状态不一致')
+  return report
+}

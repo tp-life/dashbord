@@ -1,3 +1,4 @@
+// 日程时间块编辑入口。普通表单不能授予外部来源身份或变更已经核实的来源版本。
 package schedule
 
 import (
@@ -129,17 +130,34 @@ func (m *Module) handleUpdateTimeBlock(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, saved)
 }
 
+// handleDeleteTimeBlock 接收 w（http.ResponseWriter，响应流）与 r（*http.Request，块标识与所见版本）。
+// 无返回值。版本格式错误返回 400，关联块版本缺失或过期返回 409，只有真正删除才通知其他窗口刷新。
 func (m *Module) handleDeleteTimeBlock(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	if err := m.st.DeleteTimeBlock(id); err != nil {
+	var expected *time.Time
+	if values, ok := r.URL.Query()["expected_updated_at"]; ok {
+		at, err := parseTime(values[0])
+		if len(values) != 1 || err != nil || at.IsZero() {
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("请核对时间块版本"))
+			return
+		}
+		expected = &at
+	}
+	removed, err := m.st.deleteDisplayedTimeBlock(id, expected)
+	if err != nil {
 		writeTodoStoreErr(w, err)
+		return
+	}
+	if !removed {
+		httpx.WriteErr(w, http.StatusConflict, errors.New("时间块已变化，请刷新后重新移除"))
 		return
 	}
 	m.changed("移除执行时间块")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
-// handleSplitTimeBlock 将一个未锁定时间块拆分为两段独立块（Q11）。
+// handleSplitTimeBlock 接收 w（响应流）与 r（拆分点和间隔请求），无返回值。锁定、时长不足或写入失败时返回错误。
+// 两段仍属于同一次安排，第二段沿用原来源版本，不能用拆分时刻替代确认依据。
 func (m *Module) handleSplitTimeBlock(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	blk, err := m.st.GetTimeBlock(id)
@@ -154,14 +172,45 @@ func (m *Module) handleSplitTimeBlock(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SplitAt    *time.Time `json:"split_at,omitempty"`
 		GapMinutes int        `json:"gap_minutes,omitempty"`
+		Expected   *time.Time `json:"expected_updated_at,omitempty"`
 	}
-	_ = decodeBody(w, r, &in)
+	if r.ContentLength != 0 {
+		if err := decodeBody(w, r, &in); err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
 	dur := blk.EndAt.Sub(blk.StartAt)
 	if dur < 30*time.Minute {
 		httpx.WriteErr(w, http.StatusBadRequest, errors.New("时间块短于 30 分钟，无法拆分"))
 		return
 	}
 	splitAt := blk.StartAt.Add(dur / 2)
+	if blk.ExternalSource != "" {
+		// 新页面携带展示版本，避免对已移动的块执行旧窗口中的拆分。旧端仍须经过事务内的原块核对。
+		if in.Expected != nil && !in.Expected.Equal(blk.UpdatedAt) {
+			httpx.WriteErr(w, http.StatusConflict, errors.New("时间块已变化，请刷新后重新拆分"))
+			return
+		}
+		// 奇数分钟的默认中点向下对齐，避免半分钟的时刻无法通过预约校验。显式输入不能偷偷退回默认值。
+		splitAt = splitAt.Truncate(time.Minute)
+		if in.SplitAt != nil {
+			splitAt = in.SplitAt.UTC()
+		}
+		if !splitAt.After(blk.StartAt) || !splitAt.Before(blk.EndAt) || in.GapMinutes < 0 || in.GapMinutes > 1440 {
+			httpx.WriteErr(w, http.StatusBadRequest, errors.New("请核对拆分时刻与间隔"))
+			return
+		}
+		slot := domain.Interval{Start: splitAt.Add(time.Duration(in.GapMinutes) * time.Minute), End: blk.EndAt}
+		first, second, err := m.deriveReferenceBlock(r.Context(), *blk, splitAt, slot)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusConflict, err)
+			return
+		}
+		m.changed("已拆分关联执行时间块")
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"first": first, "second": second})
+		return
+	}
 	if in.SplitAt != nil && in.SplitAt.After(blk.StartAt) && in.SplitAt.Before(blk.EndAt) {
 		splitAt = in.SplitAt.UTC()
 	}
@@ -179,18 +228,16 @@ func (m *Module) handleSplitTimeBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	second, err := m.st.CreateTimeBlock(TimeBlock{
-		TodoID:         blk.TodoID,
-		SubtaskID:      blk.SubtaskID,
-		ExternalSource: blk.ExternalSource,
-		ExternalRef:    blk.ExternalRef,
-		PlanDate:       blk.PlanDate,
-		Title:          blk.Title,
-		StartAt:        secondStart,
-		EndAt:          origEnd,
-		Locked:         false,
-		ManagedMode:    "manual",
-		Busy:           blk.Busy,
-		Status:         "planned",
+		TodoID:      blk.TodoID,
+		SubtaskID:   blk.SubtaskID,
+		PlanDate:    blk.PlanDate,
+		Title:       blk.Title,
+		StartAt:     secondStart,
+		EndAt:       origEnd,
+		Locked:      false,
+		ManagedMode: "manual",
+		Busy:        blk.Busy,
+		Status:      "planned",
 	})
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, err)
@@ -200,7 +247,8 @@ func (m *Module) handleSplitTimeBlock(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"first": first, "second": second})
 }
 
-// handleDuplicateTimeBlock 复制时间块到新时段，生成独立新 ID（Q11）。
+// handleDuplicateTimeBlock 接收 w（响应流）与 r（新起点请求），无返回值。读取或保存失败时返回错误。
+// 副本使用新块标识，但没有重新读取来源任务，仍沿用原安排的弱引用与来源版本。
 func (m *Module) handleDuplicateTimeBlock(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	blk, err := m.st.GetTimeBlock(id)
@@ -209,32 +257,55 @@ func (m *Module) handleDuplicateTimeBlock(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var in struct {
-		StartAt *time.Time `json:"start_at,omitempty"`
-		EndAt   *time.Time `json:"end_at,omitempty"`
+		StartAt  *time.Time `json:"start_at,omitempty"`
+		EndAt    *time.Time `json:"end_at,omitempty"`
+		Expected *time.Time `json:"expected_updated_at,omitempty"`
 	}
-	_ = decodeBody(w, r, &in)
+	if r.ContentLength != 0 {
+		if err := decodeBody(w, r, &in); err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
 	dur := blk.EndAt.Sub(blk.StartAt)
 	start := blk.EndAt.Add(10 * time.Minute)
 	if in.StartAt != nil && !in.StartAt.IsZero() {
 		start = in.StartAt.UTC()
 	}
 	end := start.Add(dur)
+	if blk.ExternalSource != "" {
+		// 默认复制位置取决于原块的结束时间，用户看到的版本过期后应先刷新，不能静默改用新位置。
+		if in.Expected != nil && !in.Expected.Equal(blk.UpdatedAt) {
+			httpx.WriteErr(w, http.StatusConflict, errors.New("时间块已变化，请刷新后重新复制"))
+			return
+		}
+		// 副本也占用当天预算。保留原块参与冲突校验，过期窗口不能从已释放的块重新产生占用。
+		if in.EndAt != nil {
+			end = in.EndAt.UTC()
+		}
+		_, copied, err := m.deriveReferenceBlock(r.Context(), *blk, time.Time{}, domain.Interval{Start: start, End: end})
+		if err != nil {
+			httpx.WriteErr(w, http.StatusConflict, err)
+			return
+		}
+		m.changed("已复制关联执行时间块")
+		httpx.WriteJSON(w, http.StatusOK, copied)
+		return
+	}
 	if in.EndAt != nil && in.EndAt.After(start) {
 		end = in.EndAt.UTC()
 	}
 	copied, err := m.st.CreateTimeBlock(TimeBlock{
-		TodoID:         blk.TodoID,
-		SubtaskID:      blk.SubtaskID,
-		ExternalSource: blk.ExternalSource,
-		ExternalRef:    blk.ExternalRef,
-		PlanDate:       start.In(m.effectivePlanningLocation()).Format("2006-01-02"),
-		Title:          blk.Title,
-		StartAt:        start,
-		EndAt:          end,
-		Locked:         false,
-		ManagedMode:    "manual",
-		Busy:           blk.Busy,
-		Status:         "planned",
+		TodoID:      blk.TodoID,
+		SubtaskID:   blk.SubtaskID,
+		PlanDate:    start.In(m.effectivePlanningLocation()).Format("2006-01-02"),
+		Title:       blk.Title,
+		StartAt:     start,
+		EndAt:       end,
+		Locked:      false,
+		ManagedMode: "manual",
+		Busy:        blk.Busy,
+		Status:      "planned",
 	})
 	if err != nil {
 		httpx.WriteErr(w, http.StatusBadRequest, err)
@@ -604,6 +675,8 @@ func (m *Module) handleSchedulingConflictDiff(w http.ResponseWriter, r *http.Req
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"date": in.Date, "diffs": diffs})
 }
 
+// handleSchedulingConflictApply 接收 w（http.ResponseWriter，响应流）与 r（*http.Request，选定的移动清单），无返回值。
+// 请求格式错误返回 400。逐块独立核对和提交，冲突或读取失败随原标识列入跳过清单，不自动覆盖新安排。
 func (m *Module) handleSchedulingConflictApply(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Moves []struct {
@@ -626,6 +699,18 @@ func (m *Module) handleSchedulingConflictApply(w http.ResponseWriter, r *http.Re
 		}
 		if blk.Locked {
 			skipped = append(skipped, map[string]any{"block_id": mv.BlockID, "reason": "已锁定块受保护，不可自动移动"})
+			continue
+		}
+		// 冲突预览可能已过期。关联块与手动移动共用事务复查，拒绝改变时长、覆盖固定日程或恢复已释放块。
+		if blk.ExternalSource != "" {
+			next := *blk
+			next.StartAt, next.EndAt = mv.NewStart.UTC(), mv.NewEnd.UTC()
+			saved, err := m.updateReferenceBlock(r.Context(), *blk, next)
+			if err != nil {
+				skipped = append(skipped, map[string]any{"block_id": mv.BlockID, "reason": err.Error()})
+				continue
+			}
+			moved = append(moved, saved)
 			continue
 		}
 		blk.StartAt = mv.NewStart.UTC()

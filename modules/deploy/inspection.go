@@ -14,6 +14,7 @@ import (
 	"dashbord/modules/deploy/deployer"
 	"dashbord/modules/deploy/domain/delivery"
 	"dashbord/modules/deploy/monitor"
+	deploystore "dashbord/modules/deploy/store"
 )
 
 // notifyInspection 无参数及返回值。刷新信号不携带主机、配置和错误；独立宿主未装配事件总线时直接返回。
@@ -27,6 +28,8 @@ func (s *Server) notifyInspection() {
 // 绑定目标后复用已有巡检与健康检查，不修改运行意图。占用恢复窗口期间不持有数据库事务，取消后不补发请求。
 func (s *Server) handleInspectHealth(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		Route   string    `json:"route_key"`
+		Host    string    `json:"host_id"`
 		Project string    `json:"project_id"`
 		Updated time.Time `json:"updated_at"`
 	}
@@ -40,7 +43,8 @@ func (s *Server) handleInspectHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	defer done()
 	d, err := s.Store.GetDeployment(chi.URLParam(r, "id"))
-	if err != nil || d == nil || d.ProjectID != in.Project || !d.UpdatedAt.Equal(in.Updated) || d.HostMissing {
+	if err != nil || d == nil || d.ID != chi.URLParam(r, "id") || d.ProjectID != in.Project || !d.UpdatedAt.Equal(in.Updated) || d.HostMissing ||
+		d.HostID != in.Host || !deploystore.IsLocalHostID(d.HostID) && in.Route == "" {
 		writeErr(w, 409, delivery.ErrTargetChanged)
 		return
 	}
@@ -49,7 +53,7 @@ func (s *Server) handleInspectHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	if _, err = monitor.InspectInstance(ctx, s.Store, s.processCtrl(), d, deployer.InspectHealth); err != nil {
+	if _, err = monitor.InspectInstanceChecked(ctx, s.Store, s.processCtrl(), d, deployer.InspectHealth, in.Route); err != nil {
 		writeErr(w, 409, errors.New("巡检未完成，请核对实例版本和主机连接后重试"))
 		return
 	}

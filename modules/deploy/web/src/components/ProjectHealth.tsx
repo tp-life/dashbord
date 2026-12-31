@@ -1,5 +1,6 @@
 /** 项目运行概览使用已有插槽和同一组实例。查看与定位只改变页面状态，主动检查必须由用户点选。 */
 import { useEffect, useRef, useState } from 'react'
+import { sameTarget } from '../operationEvidence'
 import { RecoveryDialog } from './RecoveryDialog'
 import type { InspectionView } from '../inspection'
 import { environmentLabel } from '../environments'
@@ -31,8 +32,7 @@ export function ProjectHealth({ deployments, views, localAllowed, locate, refres
   const inFlight = useRef(false)
   // 实例被改绑、删除或同步更新后，关闭依赖旧快照的授权面板。重新打开时必须使用当前版本重新核对。
   useEffect(() => {
-    if (recovery && !deployments.some(d => d.id === recovery.id && d.project_id === recovery.project_id
-      && d.host_id === recovery.host_id && d.updated_at === recovery.updated_at)) setRecovery(undefined)
+    if (recovery && !deployments.some(d => sameTarget(recovery, d))) setRecovery(undefined)
   }, [deployments, recovery])
   if (!deployments.length) return null
 
@@ -54,13 +54,13 @@ export function ProjectHealth({ deployments, views, localAllowed, locate, refres
 
   /** 接收 dep（当前实例），返回 Promise<void>。重复点击不重放检查，版本不明或请求失败时只刷新本机摘要。 */
   async function inspect(dep: Deployment) {
-    if (inFlight.current) return
+    if (inFlight.current || !navigator.onLine || (!isLocalHost(dep.host_id) && !dep.route_key)) return
     inFlight.current = true
     setBusy(dep.id)
     setError('')
     try {
       await api('/api/deployments/' + encodeURIComponent(dep.id) + '/inspect-health', {
-        method: 'POST', body: JSON.stringify({ project_id: dep.project_id, updated_at: dep.updated_at }),
+        method: 'POST', body: JSON.stringify({ project_id: dep.project_id, host_id: dep.host_id, route_key: dep.route_key, updated_at: dep.updated_at }),
       })
     } catch {
       setError('巡检未完成，请核对实例版本、目标连接及本机权限。')
@@ -96,7 +96,7 @@ export function ProjectHealth({ deployments, views, localAllowed, locate, refres
         <div className="max-h-96 divide-y divide-border overflow-auto">
           {visible.map(({ dep, view }) => {
             const host = view?.resources
-            const disabled = !!busy || dep.host_missing || (isLocalHost(dep.host_id) && !localAllowed)
+            const disabled = !!busy || !view || dep.host_missing || (isLocalHost(dep.host_id) ? !localAllowed : !dep.route_key)
             return (
               <div key={dep.id} className="flex flex-wrap items-center gap-x-5 gap-y-2 py-3">
                 <div className="min-w-36 flex-1 break-all">

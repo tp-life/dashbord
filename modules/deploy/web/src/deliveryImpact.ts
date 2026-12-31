@@ -1,6 +1,28 @@
 /** 交付确认的影响范围只来自本次冻结的请求和服务端预览。相同名称不代表同一台主机。 */
 import type { ReviewPlan } from './components/DeliveryReview'
-import type { Artifact } from './hostTypes'
+import type { Artifact, Deployment } from './hostTypes'
+
+/** 接收 plan（服务端预览）、instances（点击时选中的实例）和 archive（可选的原归档）。
+ * 返回预览与页面选择是否相符，无异常。实例版本不覆盖独立同步的环境更名，包体摘要也不能证明构建来源一致。
+ * 核对仅在本机进行，不把实例的配置、归档路径或清单写入预览请求、同步或备份。
+ */
+export function matchesSelection(plan: ReviewPlan, instances: readonly Deployment[], archive?: Artifact): boolean {
+  const remaining = new Map(instances.map(item => [item.id, item]))
+  if (!remaining.size || remaining.size !== instances.length || remaining.size !== plan.targets.length) return false
+  for (const target of plan.targets) {
+    const item = remaining.get(target.id)
+    if (!item || item.host_missing || item.project_id !== plan.project_id || !item.host_id || target.host_id !== item.host_id ||
+        (target.environment_id ?? '') !== (item.environment_id ?? '') || target.risk !== (item.environment_risk ?? '')) return false
+    // 未分配和悬空引用均只允许人工核对。预览不得把缺失定义补成一个已知风险。
+    const name = item.environment_id ? item.environment_name || '环境待核对' : '未分配'
+    if (target.environment !== name || ((!item.environment_id || !item.environment_name) && target.risk)) return false
+    remaining.delete(target.id)
+  }
+  if (!archive) return !plan.artifact_id && !plan.artifact_version && !plan.artifact_arch && !plan.artifact_commit
+  return archive.project_id === plan.project_id && archive.id === plan.artifact_id && archive.sha256 === plan.sha256 &&
+    !!archive.version && archive.version === plan.artifact_version && !!archive.arch && archive.arch === plan.artifact_arch &&
+    (archive.git_commit ?? '') === (plan.artifact_commit ?? '') && (archive.build_digest ?? '') === (plan.build_digest ?? '')
+}
 
 /** 接收 project（项目编号）和 rows（归档列表），归属和编号唯一时返回原数组，否则抛错。
  * 不过滤异常条目再默认选首项，以免用户无意中改用另一个版本。摘要在选中后独立核对。
@@ -148,4 +170,21 @@ export function deliveryImpact(plan: ReviewPlan, body: Record<string, unknown>) 
     else counts.unknown++
   }
   return { mismatch, groups, counts, hosts: new Set(plan.targets.map(target => target.host_id)).size }
+}
+
+/** 接收 id（实例编号）、version（页面所见配置版本）和 data（未知清单响应），返回未经改名的候选目录。
+ * 来源、版本或任一目录不可信时抛错，避免错误响应被当成空清单，也不通过修剪或去重改变回滚目标。
+ */
+export function checkedRollbackVersions(id: string, version: string, data: unknown): string[] {
+  const list = data as { deployment_id?: unknown; updated_at?: unknown; versions?: unknown } | null
+  if (!id || !version || list?.deployment_id !== id || list.updated_at !== version || !Array.isArray(list.versions)) {
+    throw new Error('回滚清单与实例不匹配')
+  }
+  const names = new Set<string>()
+  for (const name of list.versions) {
+    if (typeof name !== 'string' || !name || name !== name.trim() || name === '.' || name === '..' ||
+        /[\/\\\p{Cc}]/u.test(name) || names.has(name)) throw new Error('回滚清单包含无效或重复目录')
+    names.add(name)
+  }
+  return [...names]
 }

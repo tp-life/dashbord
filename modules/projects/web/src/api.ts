@@ -26,6 +26,8 @@ export interface GitSnapshot {
   head_author?: string
   head_at?: string
   dirty_since?: string
+  /** 当前项目、工作区和分支的本机摘要，旧宿主可能未提供。 */
+  risk_binding?: string
   error?: string
   checked_at: string
 }
@@ -1095,7 +1097,7 @@ export const scriptsApi = {
   locate: (project: string, run: string, editor: string, path: string, line: number) =>
     api(`${base(project)}/console/file`, { method: 'POST', body: JSON.stringify({ run, editor, path, line }) }),
   /** 接收 project（当前项目）与 runId（本机运行标识），返回本次停止请求的回执。归属不明时拒绝，不自动重发。 */
-  stop: (project: string, runId: string) => api(`/api/projects-hub/script-runs/${encodeURIComponent(runId)}/stop?project=${encodeURIComponent(project)}`, { method: 'POST' }),
+  stop: (project: string, runId: string) => api<{ ok: boolean }>(`/api/projects-hub/script-runs/${encodeURIComponent(runId)}/stop?project=${encodeURIComponent(project)}`, { method: 'POST' }),
 }
 
 export interface Opener {
@@ -1121,8 +1123,11 @@ export const openApi = {
   },
   /** 接收 signal（可选取消信号），返回宿主当前可用的图形程序列表，取消、断线或鉴权失效时拒绝请求。 */
   openers: (signal?: AbortSignal) => api<{ openers: Opener[]; display: boolean }>('/api/projects-hub/openers', { cache: 'no-store', signal }),
-  /** 接收项目、应用、相对路径及可选的本机绑定基线、行号、完整提交或比较侧内容摘要及 workspace（工作树摘要字符串），返回启动回执。路径变更或程序不可用时拒绝请求。 */
-  open: (id: string, opener: string, path?: string, expected_local_dir?: string, line?: number, head?: string, digest?: string, workspace?: string) => api(`${base(id)}/open`, { method: 'POST', body: JSON.stringify({ opener, path, expected_local_dir, line, head, digest, workspace }) }),
+  /** 接收 id、opener、path、expected_local_dir（项目、应用、相对路径及绑定字符串）、line（数值行号）、
+   * head、digest、workspace（提交、内容或工作树摘要字符串）和 signal（可选取消信号）。返回启动回执。
+   * 路径、授权或程序失效时拒绝。请求取消无法撤销已经交给系统的启动操作，不能自动重试。 */
+  open: (id: string, opener: string, path?: string, expected_local_dir?: string, line?: number, head?: string, digest?: string, workspace?: string, signal?: AbortSignal) =>
+    api(`${base(id)}/open`, { method: 'POST', signal, body: JSON.stringify({ opener, path, expected_local_dir, line, head, digest, workspace }) }),
 }
 
 /** 已确认的版本计划允许重新填入表单，不携带设备执行权限或完成标记。 */

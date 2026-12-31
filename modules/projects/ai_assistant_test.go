@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tp-life/workbench/syncer"
 )
@@ -103,8 +104,11 @@ func TestAssistantIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 模拟同一账号重新读到禁用后的项目窗口。恢复许可不能沿用最初的任务会话。
+	access := assistantAccess{project: p.ID, owner: owner, generation: st.aiRuns.generation(p.ID)}
+	window := access.session(version, time.Time{})
 	version.Policy = "review"
-	if _, err = st.setAIPolicy(t.Context(), p.ID, version); err != nil {
+	if _, err = st.setAIPolicy(t.Context(), p.ID, version, owner, &window); err != nil {
 		t.Fatal(err)
 	}
 	if got := aiPost(t, m, p.ID+"/ai/ask", in); got.Code != 409 || client.calls != 1 {
@@ -127,7 +131,7 @@ func TestProjectAIPolicyTransfer(t *testing.T) {
 	if err != nil || old == nil {
 		t.Fatal(err)
 	}
-	if _, err = left.setAIPolicy(ctx, p.ID, aiPolicySnapshot{Policy: "disabled", Updated: p.UpdatedAt}); err != nil {
+	if _, err = left.setAIPolicy(ctx, p.ID, aiPolicySnapshot{Policy: "disabled", Updated: p.UpdatedAt}, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	rec, err := a.ExportEntity(ctx, "project", p.ID, syncer.ExportOpts{})

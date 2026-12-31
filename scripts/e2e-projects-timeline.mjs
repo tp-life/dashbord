@@ -4,15 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { startChrome, startDashbord } from './lib/e2e-harness.mjs'
-import { emptyWorkspace, fingerprint, request, stop } from './lib/project-sampling.mjs'
-
-/** 无参数，返回当前处于早上八点的整点时区，无异常。只影响临时宿主，避免深夜运行时已经没有空档。
- * IANA 的 Etc/GMT 跟随 POSIX，正号表示西区。保持真实时钟，浏览器仍使用本机时区。 */
-function morning() {
-  const west = (new Date().getUTCHours() - 8 + 36) % 24 - 12
-  return west === 0 ? 'UTC' : 'Etc/GMT' + (west > 0 ? '+' : '') + west
-}
+import { emptyWorkspace, fingerprint, morning, request, stop } from './lib/project-sampling.mjs'
 
 /** 接收 api（临时宿主请求函数），返回项目、任务及操作路径。已有数据或创建失败时中止。 */
 async function prepare(api) {
@@ -27,7 +21,7 @@ async function prepare(api) {
     title: '改期样本', operation_id: randomUUID(), status: 'todo', remind_minutes: -1,
     work: { timing: { minutes: 30 } }, due_at: new Date(Date.now() + 48 * 3600_000).toISOString(),
   })
-  return { project, task, path, today: root + 'tasks/' + encodeURIComponent(task.id) + '/today' }
+  return { project, task, path, root, today: root + 'tasks/' + encodeURIComponent(task.id) + '/today' }
 }
 
 /** 无参数或返回值。安装窗口内的计数器，延迟指定请求的真实回执。所有写入仍由原页面发送，不能模拟成功。 */
@@ -46,7 +40,11 @@ function install() {
     const stage = body.confirm ? 'approval' : body.selected ? 'booking' : 'preview'
     if (response.ok && stage === p.delay) {
       // 先收齐响应，确保断网时后端已经处理完请求。让旧回执在恢复后才进入页面的处理函数。
-      await response.clone().arrayBuffer()
+      const copy = response.clone()
+      if (stage === 'booking') {
+        // 只留在测试窗口内，便于和已保存的实际时间比较。核对完成后随标签销毁，不写报告或同步数据。
+        p.receipt = await copy.json()
+      } else await copy.arrayBuffer()
       p.gate = Promise.withResolvers()
       await p.gate.promise
       p.delay = ''
@@ -72,6 +70,75 @@ function install() {
     select.dispatchEvent(new Event('change', { bubbles: true }))
     return true
   }
+}
+
+/** 接收 app（临时宿主）、data（项目样本）、tab（确认窗口）、peer（结束任务的窗口）、checks（布尔结果表）。
+ * 返回 Promise<void>。确认已落库但成功响应暂扣时，由另一窗口完成任务。核对异常立即抛错，写操作不自动重试。 */
+async function finishDuringBooking(app, data, tab, peer, checks) {
+  const { project, path, root } = data
+  /** 接收 name（步骤名）和 ok（布尔结果），无返回值。只记录检查结果，防止输出项目资料或操作号。 */
+  function record(name, ok) {
+    checks[name] = ok === true
+    if (!checks[name]) throw new Error(name)
+  }
+  /** 接收 title（测试标题），返回新任务。最早开始推迟一小时，确保慢速环境也只涉及尚未开始的占用。 */
+  async function create(title) {
+    return request(app.api, 'POST', path + 'tasks', {
+      operation_id: randomUUID(), title, status: 'todo', remind_minutes: -1,
+      work: { timing: { minutes: 30, earliest: new Date(Date.now() + 3600_000).toISOString() } },
+    })
+  }
+  const probe = await create('空档观察')
+  const task = await create('回执交错')
+  const target = root + 'tasks/' + encodeURIComponent(task.id)
+  const query = { project_id: project.id, expected_updated_at: task.updated_at }
+  /** 无参数，返回另一任务可安排的绝对时间段列表。只读项目公开预览，避免用原任务消失推断占用已释放。 */
+  async function available() {
+    const day = await request(app.api, 'POST', root + 'tasks/' + encodeURIComponent(probe.id) + '/today',
+      { project_id: project.id, expected_updated_at: probe.updated_at })
+    if (day.ref !== probe.id || !Array.isArray(day.free) || day.capacity < 30) throw new Error('空档预览不可用')
+    return day.free
+  }
+  const before = await available()
+  const entry = 'button[aria-label="加入今日 · 回执交错"]'
+  record('finishEntry', await tab.until('!!document.querySelector(' + JSON.stringify(entry) + ')', 8000))
+  await tab.eval('document.querySelector(' + JSON.stringify(entry) + ').click()')
+  record('finishSlot', await tab.until('timelineProbe.click("＋ ")', 5000))
+  record('finishSend', await tab.until('(timelineProbe.delay = "booking", timelineProbe.click("确认安排 30 分钟"))', 5000))
+  record('finishPending', await tab.until('!!timelineProbe.gate && timelineProbe.bookings === 1', 5000))
+  const receipt = await tab.eval('timelineProbe.receipt')
+  record('finishIdentity', receipt?.saved && receipt.ref === task.id && receipt.existing?.length === 1)
+  const start = Date.parse(receipt.existing[0].start)
+  const end = Date.parse(receipt.existing[0].end)
+  /** 接收 free（观察任务的空档数组），返回同一段时间是否完整可用。两个端点均按绝对时刻比较，不依赖显示时区。 */
+  function fits(free) {
+    return free.some(row => Date.parse(row.start) <= start && Date.parse(row.end) >= end)
+  }
+  record('finishOccupied', start > Date.now() && end - start === 1800_000 && fits(before) && !fits(await available()))
+  // 乙窗口不依赖甲窗口的本地状态，只提交已读取的任务版本。需要明确成功回执，不能把过期拒绝当作结束。
+  const input = { ...query, title: task.title, status: 'done', remind_minutes: -1 }
+  const done = await peer.eval('fetch(' + JSON.stringify(target) + ', {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(' +
+    JSON.stringify(input) + ')}).then(response => response.ok ? response.json() : null)')
+  record('finishDone', done?.id === task.id && done.status === 'done' && !!done.updated_at && done.updated_at !== task.updated_at)
+  // 后台核对可能与保存回执交错。只轮询只读预览，以同一时段重新开放为准，禁止重发确认或重复完成任务。
+  const deadline = performance.now() + 5000
+  let free = await available()
+  while (!fits(free) && performance.now() < deadline) {
+    await sleep(100)
+    free = await available()
+  }
+  record('finishReleased', fits(free))
+  record('finishWithdrawn', await tab.until('!document.querySelector(' + JSON.stringify(entry) + ') && !document.querySelector("[role=dialog]") && !!timelineProbe.gate', 5000))
+  await tab.eval('timelineProbe.gate.resolve()')
+  record('finishDelivered', await tab.until('!timelineProbe.gate && timelineProbe.bookings === 1', 3000))
+  const old = { ...query, operation: receipt.operation, selected: receipt.existing }
+  record('finishStale', (await app.api('POST', target + '/today', old)).status === 409)
+  const reopened = await request(app.api, 'PUT', target, { ...input, status: 'todo', expected_updated_at: done.updated_at })
+  const fresh = await request(app.api, 'POST', target + '/today', { ...query, expected_updated_at: reopened.updated_at })
+  record('finishReopened', reopened.id === task.id && reopened.status === 'todo' && fresh.ref === task.id &&
+    fresh.remaining === 30 && fresh.existing?.length === 0 && fits(fresh.free))
+  record('finishNoReplay', await tab.until('!!document.querySelector(' + JSON.stringify(entry) + ') && timelineProbe.bookings === 1 && ' +
+    '!document.querySelector("[role=dialog]") && !document.body.innerText.includes("已加入今日")', 5000))
 }
 
 /** 接收 app（临时宿主）、browser（浏览器）、data（样本）、checks（检查结果），返回完成信号。
@@ -170,6 +237,7 @@ async function run(app, browser, data, checks) {
     checks.preserved = before.existing.length === 1 && after.existing.length === 1 && after.remaining === 0 &&
       ['start', 'end'].every(key => Date.parse(before.existing[0][key]) === Date.parse(after.existing[0][key]))
     await check('noReplay', 'p.approvals === 1 && !p.bookings && !p.button("关闭并刷新")')
+    await finishDuringBooking(app, data, tab, peer, checks)
   } finally {
     await tab.close()
     await peer.close()
@@ -194,6 +262,7 @@ try {
   await Promise.all(children.reverse().map(stop))
   await rm(dir, { recursive: true, force: true, maxRetries: 3 })
 }
-const passed = checks.noReplay === true && Object.values(checks).every(Boolean)
-console.log(JSON.stringify({ version: 1, build, checks, passed }))
+const browserErrors = browser?.errors.length
+const passed = checks.noReplay === true && checks.finishNoReplay === true && browserErrors === 0 && Object.values(checks).every(Boolean)
+console.log(JSON.stringify({ version: 1, build, checks, browserErrors, passed }))
 if (!passed) process.exitCode = 1

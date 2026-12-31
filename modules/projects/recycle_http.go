@@ -22,9 +22,19 @@ func (m *Module) handleRecycleList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 分页读可能跨越账号切换或整机恢复。每页独立核对读取窗口，失效时不交付项目及任务标题。
+	owner := m.windowReader(r)
+	if owner == "" {
+		writeErr(w, http.StatusConflict, errors.New("回收站访问范围已变化"))
+		return
+	}
 	items, err := m.st.recycledPlan(r.Context(), chi.URLParam(r, "id"), after)
 	if err != nil {
 		writeErr(w, 500, errors.New("回收站读取失败，请检查数据版本后重试"))
+		return
+	}
+	if owner != m.windowReader(r) || r.Context().Err() != nil {
+		writeErr(w, http.StatusConflict, errors.New("请重新读取当前工作区的回收站"))
 		return
 	}
 	more := len(items) > 50

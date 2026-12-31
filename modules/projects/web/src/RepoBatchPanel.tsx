@@ -1,6 +1,7 @@
 /** 项目组及当前筛选共用多仓库操作。预览按项目展示，用户勾选后才派发，回执与本机批准始终只保存在当前页。 */
 import { useLayoutEffect, useRef, useState } from 'react'
-import { CAP, useCapability, useShell } from './runtime'
+import { CAP, useCapability, useLiveEvent, useShell } from './runtime'
+import { projectAccessDenied } from './projectPages'
 import { useResourceSuspension, useResourceWindow } from './useResourceVisibility'
 import { useExecutionScope } from './useExecutionScope'
 import { runGroupedQueue, type PullProgress } from './pullQueue'
@@ -25,13 +26,15 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
   const [phase, setPhase] = useState<'idle' | 'preview' | 'review' | 'writing' | 'report'>('idle')
   const [progress, setProgress] = useState<PullProgress>()
   const active = useRef<AbortController | null>(null)
-  const latest = useRef(visible)
+  // 预检期间保留整份范围，写入时只跟踪尚未派发的目标。离开范围后即使同一项目重新出现也不能恢复旧批准。
+  const remaining = useRef(new Map<string, RepoTarget>())
+  const querying = useRef(new Set<string>())
+  const generation = useRef(0)
   const page = useResourceWindow()
   const authorized = useExecutionScope('repo-batch', scripts.available)
   // 重新预览时暂存完整回执。取消、改选或撤权都不能丢失此前成功、失败与尚待核对的结果。
   const prior = useRef<RepoRow[]>([])
   const unavailable = blocked || !scripts.available
-  useLayoutEffect(() => { latest.current = unavailable ? [] : visible }, [visible, unavailable])
   useLayoutEffect(() => () => {
     active.current?.abort()
     active.current = null
@@ -42,15 +45,35 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
   function invalidate() {
     active.current?.abort()
     if (phase !== 'review' && phase !== 'preview') return
+    remaining.current.clear()
     active.current = null
     setProgress(undefined)
     setRows(prior.current)
     setPhase(prior.current.length ? 'report' : 'idle')
     setBusy(false)
   }
-  useResourceSuspension(invalidate)
+  /** 无参数、返回值或异常。权限变化时额外撤回补查许可，用户只取消排队时仍接收已启动项目的回执。 */
+  function revoke() {
+    generation.current++
+    invalidate()
+  }
+  useResourceSuspension(revoke)
+  useLiveEvent(event => {
+    if (event.type === 'features.changed' || event.type === 'reset') revoke()
+  })
   // 恢复联网可能没有先发出离线事件。每次窗口周期改变都释放旧批准，不能在新连接上继续派发。
-  useLayoutEffect(() => { invalidate() }, [scripts.available, page.visibility])
+  useLayoutEffect(() => { revoke() }, [scripts.available, page.visibility])
+  useLayoutEffect(() => {
+    if (!remaining.current.size) return
+    const scope = new Map(visible.map(target => [target.id, target]))
+    for (const [id, source] of remaining.current) {
+      const current = scope.get(id)
+      if (!unavailable && current && repoVisible(source, [current])) continue
+      // 确认前不能悄悄缩减用户看到的清单。确认后各仓库独立推进，某一项变化只跳过该项。
+      if (phase !== 'writing') { invalidate(); return }
+      remaining.current.delete(id)
+    }
+  }, [visible, unavailable, phase])
 
   /** 无参数，返回发起请求时的授权与窗口是否仍然有效，页面失效时禁止补查本机回执。 */
   function canQuery() {
@@ -61,6 +84,9 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
   async function preview(initial: RepoRow[], keep = false) {
     if (active.current || unavailable || !page.isCurrent() || !authorized() || !initial.length) return
     if (phase === 'report') prior.current = rows
+    if (phase !== 'review') remaining.current = new Map(initial.map(row => [row.source.id, row.source]))
+    // 换目标和失败重试都需要重新批准。即使项目版本和命令恰好相同，也不能复用旧报告里的票据。
+    const issued = new Set([...prior.current, ...rows].map(row => row.plan?.ticket))
     const ctl = new AbortController()
     active.current = ctl
     setBusy(true)
@@ -70,14 +96,31 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
     try {
       // 预览阶段尚无公共路径，以项目为单位限制并发。此阶段不启动任何 Git 写入或脚本。
       await runGroupedQueue(next.map(row => ({ group: row.source.id, name: row.source.name })), ctl.signal, async i => {
-        next[i] = await inspectRepo(action, next[i], ctl.signal)
-      }, setProgress)
+        next[i] = await inspectRepo(action, next[i], ctl)
+      }, progress => { if (active.current === ctl) setProgress(progress) })
       if (active.current !== ctl) return
       if (ctl.signal.aborted || !canQuery()) {
+        if (projectAccessDenied(ctl.signal.reason)) notify('项目或命令权限已变化，请恢复后重新预览', true)
+        remaining.current.clear()
         setRows(prior.current)
         setPhase(prior.current.length ? 'report' : 'idle')
         setBusy(false)
         return
+      }
+      // 同一轮两个目标收到相同票据时无法判断哪一项有效，必须一起阻止，不能按返回顺序选择其一。
+      const seen = new Set<string>()
+      for (const { plan } of next) {
+        if (!plan?.ticket) continue
+        if (seen.has(plan.ticket)) issued.add(plan.ticket)
+        seen.add(plan.ticket)
+      }
+      for (const row of next) {
+        const ticket = row.plan?.ticket
+        if (!ticket) continue
+        if (issued.has(ticket)) {
+          row.error = '预览票据重复，请重新预览'
+          row.selected = false
+        }
       }
       const changes = new Map(next.map(row => [row.source.id, row]))
       // 失败重试只展示本轮候选。切换某一行的命令选项时才合并同一份预览。
@@ -92,6 +135,7 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
   function close() {
     if (active.current) return
     const restore = phase === 'review' ? prior.current : []
+    remaining.current.clear()
     prior.current = []
     setRows(restore)
     setBusy(false)
@@ -109,12 +153,26 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
 
   /** 无参数，返回本轮执行结束通知。仅使用确认时冻结的目标，后续筛选变化不能扩大范围。同仓上一步未知时停止该仓后续步骤。 */
   async function execute() {
-    if (active.current || unavailable || !page.isCurrent() || !authorized() || stale || !chosen.length) return
+    if (active.current || unavailable || !page.isCurrent() || !authorized() || stale || !chosen.length ||
+      chosen.some(row => !remaining.current.has(row.source.id))) return
+    remaining.current = new Map(chosen.map(row => [row.source.id, row.source]))
     setRows(repoReportRows(prior.current.length ? prior.current : rows, chosen))
     prior.current = []
     const ctl = new AbortController()
     active.current = ctl
     setPhase('writing')
+    const started = generation.current
+    /** 无参数，返回本轮是否仍允许补查。恢复同一个开关后不能继续已经撤回的轮询。 */
+    function canPoll() {
+      return generation.current === started && active.current === ctl && canQuery()
+    }
+    /** 无参数和返回值。只停止本轮尚未派发的请求，迟到的拒绝不得清除后续预览。 */
+    function denied() {
+      if (active.current === ctl && generation.current === started) {
+        generation.current++
+        ctl.abort()
+      }
+    }
     const uncertain = new Set<string>()
     const dispatched = new Set<string>()
     // 未开始的项先标记为待派发，取消后统一转为跳过。已有回执的项目不参与更新。
@@ -125,7 +183,7 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
         const plan = row.plan!
         const id = row.source.id
         waiting.delete(id)
-        if (!authorized() || !page.isCurrent() || uncertain.has(plan.group) || !repoVisible(row.source, latest.current)) {
+        if (!remaining.current.delete(id) || !canPoll() || uncertain.has(plan.group)) {
           update(id, { result: { id, outcome: 'skipped', message: '项目已不在确认范围内，或同仓上一项待核对' } })
           return
         }
@@ -137,21 +195,24 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
         }
         dispatched.add(signature)
         update(id, { result: { id, outcome: 'running' } })
-        let result = await repoResult(plan, canQuery, action)
+        let result = await repoResult(plan, canPoll, action, denied)
         // 长命令或超时后只轮询原票据，直到终态。离开页面后放弃轮询，服务端保留当前回执。
-        while (result.outcome === 'running' && active.current === ctl && authorized() && page.isCurrent()) {
+        while (result.outcome === 'running' && canPoll()) {
           update(id, { result })
           await new Promise(resolve => setTimeout(resolve, 1500))
-          if (active.current === ctl && authorized() && page.isCurrent()) result = await repoResult(plan, canQuery)
+          if (canPoll()) result = await repoResult(plan, canPoll, undefined, denied)
         }
         if (result.outcome === 'unconfirmed' || result.outcome === 'running') uncertain.add(plan.group)
         if (active.current === ctl) update(id, { result })
       }, setProgress)
       if (active.current !== ctl) return
       for (const id of waiting) update(id, { result: { id, outcome: 'skipped', message: '已取消，未发送请求' } })
-      try { await reload() } catch { notify('已保留操作回执，列表刷新失败', true) }
+      if (canPoll()) {
+        try { await reload() } catch { notify('已保留操作回执，列表刷新失败', true) }
+      }
     } finally {
       if (active.current === ctl) {
+        remaining.current.clear()
         active.current = null
         setProgress(undefined)
         setBusy(false)
@@ -163,10 +224,17 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
   /** 输入 row（原回执行），返回查询完成通知。仅查询原票据，无法确认时继续保留待核对状态。 */
   async function refresh(row: RepoRow) {
     const plan = row.plan
-    if (!plan || !row.result || !authorized() || !page.isCurrent() || active.current) return
-    const result = await repoResult(plan, canQuery)
-    if (!authorized() || !page.isCurrent() || active.current) return
-    setRows(old => old.map(item => item.plan?.ticket === plan.ticket && item.result === row.result ? { ...item, result } : item))
+    if (!plan?.ticket || !row.result || !canQuery() || active.current || querying.current.has(plan.ticket)) return
+    // 同票据最多一个在途查询，防止较早的运行中回执抢先替换行对象，导致后续终态被忽略。
+    querying.current.add(plan.ticket)
+    const started = generation.current
+    try {
+      const result = await repoResult(plan, canQuery)
+      if (generation.current !== started || !canQuery() || active.current) return
+      setRows(old => old.map(item => item.plan?.ticket === plan.ticket && item.result === row.result ? { ...item, result } : item))
+    } finally {
+      querying.current.delete(plan.ticket)
+    }
   }
 
   const locked = phase === 'preview' || phase === 'writing'
@@ -189,7 +257,7 @@ export function RepoBatchPanel({ visible, blocked, scope, reload, setBusy }: Pro
         {progress.stopping ? '停止排队，等待在途结果' : phase === 'preview' ? '正在预检' : '正在执行'} · {progress.completed}/{progress.total} {progress.running.join('、')}
       </span>}
       {locked && <button type="button" className="ui-btn ui-btn-sm ml-auto" disabled={progress?.stopping}
-        onClick={() => active.current?.abort()}>{phase === 'preview' ? '取消读取' : '取消未开始项'}</button>}
+        onClick={invalidate}>{phase === 'preview' ? '取消读取' : '取消未开始项'}</button>}
       {phase === 'report' && !!retry.length && <button type="button" className="ui-btn ui-btn-sm" disabled={unavailable} onClick={() => void preview(retry, true)}>重新预览失败项 · {retry.length}</button>}
       {(phase === 'report' || phase === 'review') && <button type="button" className="ui-btn ui-btn-sm ml-auto" onClick={close}>关闭</button>}
     </div>

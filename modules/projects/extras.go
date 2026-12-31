@@ -102,6 +102,10 @@ func (m *Module) batchPullOne(ctx context.Context, t batchTarget, name string) b
 	}
 	defer release()
 	plan, err := m.inspectPull(ctx, p, t)
+	if errors.Is(err, errBatchRevoked) {
+		res.Error = errBatchRevoked.Error()
+		return res
+	}
 	if err != nil || plan.Proof != t.PullProof {
 		res.Error = errBatchChanged.Error()
 		return res
@@ -121,6 +125,11 @@ func (m *Module) batchPullOne(ctx context.Context, t batchTarget, name string) b
 	}
 	if err == nil {
 		err = m.fastForwardPull(ctx, p, t, plan, execCfg)
+	}
+	// 可能已经发出抓取或合入。失去执行权后不能再启动 Git 探测，保留本轮证明供核对，不进入重试。
+	if errors.Is(err, errBatchRevoked) || !m.batchAuthorized(plan.access) {
+		res.Outcome, res.Error = "unconfirmed", "操作期间权限已变化，请核对原仓库的跟踪引用与实际提交"
+		return res
 	}
 	// 快进可能先写入再因钩子或超时返回错误。仅在复查仍是原来的干净分支和提交时提供重新预览入口。
 	// 回执不直接暴露远端命令输出、凭据或本机目录。结果无法确认的仓库必须由用户单独核对。

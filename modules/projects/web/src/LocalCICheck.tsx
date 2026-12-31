@@ -89,14 +89,21 @@ function CheckSession({ project, purpose, history, change, scope, resume, rememb
     if (runID) return () => ctl.abort()
     setRows(undefined)
     setError('')
-    request<Script[]>(id, 'list', {}, ctl.signal).then(list => {
+    /** 无参数，异步读取当前窗口的短脚本列表。校验或读取失败仅提示当前窗口，不自动重试。 */
+    async function loadScripts() {
       if (ctl.signal.aborted) return
-      const available = checkScripts(list)
-      setRows(available)
-      setSelected(old => available.some(row => row.id === old) ? old : '')
-    }).catch(reason => {
-      if (!ctl.signal.aborted) setError(reason instanceof Error ? reason.message : '无法读取脚本')
-    })
+      try {
+        const list = await request<Script[]>(id, 'list', {}, ctl.signal)
+        if (ctl.signal.aborted) return
+        const available = checkScripts(list)
+        setRows(available)
+        setSelected(old => available.some(row => row.id === old) ? old : '')
+      } catch (reason) {
+        if (!ctl.signal.aborted) setError(reason instanceof Error ? reason.message : '无法读取脚本')
+      }
+    }
+    // 同一次渲染可能先挂载再清理旧会话。等同步清理结束再请求，避免被取消的列表仍占用服务端仓库锁。
+    queueMicrotask(loadScripts)
     return () => ctl.abort()
     // 运行号变化时沿用当前窗口的请求信号。列表只在首次进入、恢复或手动重读时加载，避免抢占预览的仓库锁。
   }, [id, retry, visibility])
@@ -193,7 +200,8 @@ function CheckSession({ project, purpose, history, change, scope, resume, rememb
         if (!signal.aborted) setError(reason instanceof Error ? reason.message : '检查状态未知，请查看控制台')
       }
     }
-    void poll()
+    // 恢复时也只让本次渲染最终保留的会话读取运行，旧会话在首个网络请求前即检查取消信号。
+    queueMicrotask(poll)
     return () => { ctl.abort(); clearTimeout(timer) }
   }, [id, runID, original, selected, purpose, history, change, retry, revision, visibility])
 

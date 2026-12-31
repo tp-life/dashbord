@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef } from 'react'
 import { useResourceSuspension } from './useResourceVisibility'
 
 export const gitRecoveryHints = {
+  tree: '请展开分支页的「本机工作树」，核对目录、端口和运行记录。',
   index: '请刷新仓库，在变更页核对已暂存和未暂存的差异。',
   discard: '请刷新仓库，在变更页打开「本机恢复列表」核对原件。',
   branch: '请核对当前分支和变更页的储藏列表，切换前可能已自动储藏。',

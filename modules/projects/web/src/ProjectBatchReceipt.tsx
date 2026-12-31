@@ -1,6 +1,6 @@
 /** 批量回执只保存在当前页面。仅对明确失败且仍处在可操作范围内的仓库展示重新预览入口。 */
 import { canApprove, type PullReview } from './pullQueue'
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import type { ProjectSummary } from './api'
 import { batchCounts, batchLabels, outcomeLabels, retryPulls, type BatchReport } from './batchTargets'
 import type { useProjectBatch } from './useProjectBatch'
@@ -14,8 +14,13 @@ export function ProjectBatchReceipt({ batch, visible, current, reload, disabled 
   current: () => ProjectSummary[]
   reload: () => Promise<void>
 }) {
-  // 撤权后隐藏带目录和分支信息的本机视图。普通归档回执不受执行权限影响。
-  if (!batch.canPull && (batch.review || batch.progress || batch.report?.action === 'pull_behind')) return null
+  // 只观察已提交的页面范围，渲染期间不能提前撤销正在使用的批准。归档没有快进目标，不受影响。
+  useLayoutEffect(() => { batch.observePull(visible) }, [batch, visible])
+  if (!batch.canPull && (batch.previewing || batch.review || batch.progress || batch.report?.action === 'pull_behind')) return null
+  if (batch.previewing) return <section aria-label="快进预检" className="ui-card flex items-center gap-3 p-3 text-[13px]">
+    <span role="status">正在核对工作树与上游…</span>
+    <button type="button" className="ui-btn ui-btn-sm ml-auto" onClick={batch.cancelPreview}>取消读取</button>
+  </section>
   if (batch.review) return <PullApproval review={batch.review} />
   if (batch.progress) {
     const { completed, total, running, stopping } = batch.progress

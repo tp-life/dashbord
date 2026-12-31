@@ -12,13 +12,15 @@ import { ReportPolish } from './ReportPolish'
 import { ReportEvidence, type Evidence } from './ReportEvidence'
 import { matchesNoteTree } from './knowledgePage'
 import { notesLink } from './notesLink'
+import { useResourceSuspension } from './useResourceVisibility'
+import { matchesReportWindow, type ReportWindow } from './reportWindow'
 import { operationId } from './taskRequests'
 
 const kinds = {
   day: '日报', week: '周报', month: '月报', iteration: '迭代报告',
   release: '版本报告', incident: '故障复盘', archive: '归档报告',
 }
-type Preview = { tree_scope?: string; source_revision?: string; risk_revision?: string; risk_review?: RiskReview; plan_links?: PlanSource[]; plan_revision?: string; title: string; body: string; root: string; local?: Evidence[]; script_window?: { from: string; to: string }; can_polish?: boolean; ci_revision?: string }
+type Preview = ReportWindow & { risk_revision?: string; risk_review?: RiskReview; plan_links?: PlanSource[]; plan_revision?: string; title: string; body: string; root: string; local?: Evidence[]; script_window?: { from: string; to: string }; can_polish?: boolean; ci_revision?: string }
 type Draft = { risk?: AdoptedRisk; next: string; reflection: string; details?: Record<string, string> }
 
 // 仅用户手写或逐条采纳的事实进入下列栏目。未填写时明确标记，不能从缓存和产物推断发布、恢复或回退结果。
@@ -57,13 +59,16 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
   const [preview, setPreview] = useState<Preview>()
   // 反思按报告范围隔离。切换日期或迭代后不能把上一份反思误存到新报告，切回来仍能继续编辑。
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
+  const draftOwner = useRef('')
   const [approved, setApproved] = useState(false)
   const [busy, setBusy] = useState(false)
   const sequence = useRef(0)
-  const operation = useRef('')
+  // 未确认回执只在本组件内保留操作号和版本，撤下预览后不额外缓存报告正文，也不参与同步或备份。
+  const operation = useRef<{ id: string; scope: string } | null>(null)
+  const navigation = useRef(0)
   const saving = useRef(false)
   const range = ['archive', 'release', 'incident'].includes(kind)
-  const draftKey = JSON.stringify([project, kind, zone, kind === 'iteration' ? iteration : day, range ? end : '', kind === 'release' ? [plan, base] : null])
+  const draftKey = JSON.stringify([preview?.draft_scope, project, kind, zone, kind === 'iteration' ? iteration : day, range ? end : '', kind === 'release' ? [plan, base] : null])
   const { next, reflection, risk, details = {} }: Draft = drafts[draftKey] || { next: '', reflection: '' }
   const fields = prompts[kind] || []
   const riskRange: RiskRange | undefined = kind === 'month' || kind === 'iteration' ? { project, kind, zone, day, iteration } : undefined
@@ -76,7 +81,7 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
 
   /** 接收 patch（本范围人工修改），无返回值或网络错误。任何修改都撤销旧确认与操作标识，避免不同正文共用回执。 */
   function editDraft(patch: Partial<Draft>) {
-    operation.current = ''
+    operation.current = null
     setApproved(false)
     setDrafts(previous => ({ ...previous, [draftKey]: { next, reflection, risk, details, ...patch } }))
   }
@@ -90,12 +95,17 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
   const body = preview ? preview.body + additions + '\n## 下一步\n\n' + (next.trim() || '待补充') +
     '\n\n## 人工反思\n\n' + (reflection.trim() || '待补充') + '\n' : ''
 
-  /** 无参数，无返回值。切换报告输入或来源版本时撤销旧的确认与在途读取，避免把旧报告发往新目录。 */
-  function invalidate() {
+  /** 无参数或返回值。撤下正文并撤销确认与在途读取，重新预览同一份报告时仍需核对未确认的保存。 */
+  function clearPreview() {
     sequence.current++
     setPreview(undefined)
     setApproved(false)
-    operation.current = ''
+  }
+
+  /** 无参数或返回值。切换输入、授权或收到明确的完成回执时结束原操作，下一份报告独立保存。 */
+  function invalidate() {
+    clearPreview()
+    operation.current = null
   }
 
   /** 无参数或返回值。权限或来源改变时释放核对页，保留用户在这份报告中已写的反思，下一次必须重新生成。 */
@@ -149,7 +159,7 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
   // 功能开关变化也会撤销资料访问。切换回来不得重用关闭前的标题或待确认操作。
   useEffect(() => {
     if (!notes) {
-      operation.current = ''
+      operation.current = null
       sequence.current++
       setApproved(false)
       setPreview(previous => previous && ({ ...previous, local: previous.local?.filter(item => item.source !== 'note') }))
@@ -158,8 +168,14 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
   // 卸载或切换项目时取消导航资格。普通笔记事件可能来自本次保存，仍可凭同一操作标识接收回执。
   useLayoutEffect(() => () => {
     sequence.current++
-    operation.current = ''
+    operation.current = null
   }, [project])
+  // 隐藏或离线时撤下正文及待确认资料。保留人工草稿与已经提交的操作号，不能自动再次发送保存请求。
+  useResourceSuspension(() => {
+    // 保存自身会发出笔记通知，不能用普通读取序号判断迟到的导航。仅页面中断会撤销这次跳转。
+    navigation.current++
+    clearPreview()
+  })
   useLiveEvent(event => {
     if (event.type === 'reset' || event.type === 'projects.changed' || event.type === 'features.changed') {
       invalidate()
@@ -182,23 +198,35 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
   })
 
   /** 接收 verifyOnly（是否只核对待保存正文），返回本次选择的报告 Promise。服务端重新计算左闭右开区间，读取错误由预览和保存入口分别处理。 */
-  function read(verifyOnly = false) {
-    return api<Preview>('/api/projects-hub/' + encodeURIComponent(project) + '/reports/preview', {
-      method: 'POST', timeoutMs: 25000, body: JSON.stringify({
-        kind, day, end, zone, verify_only: verifyOnly, verify_risks: verifyOnly && !!retained, iteration: kind === 'iteration' ? iteration : '',
-        plan: kind === 'release' ? plan : '', base: kind === 'release' ? base : '',
-      }),
+  async function read(verifyOnly = false) {
+    const input = {
+      kind, day, end, zone, verify_only: verifyOnly, verify_risks: verifyOnly && !!retained, iteration: kind === 'iteration' ? iteration : '',
+      plan: kind === 'release' ? plan : '', base: kind === 'release' ? base : '',
+    }
+    const result = await api<Preview>('/api/projects-hub/' + encodeURIComponent(project) + '/reports/preview', {
+      method: 'POST', cache: 'no-store', timeoutMs: 25000, body: JSON.stringify(input),
     })
+    if (!matchesReportWindow(result, project, input) || typeof result.body !== 'string' || typeof result.title !== 'string') {
+      throw new Error('报告与当前项目或期间不符')
+    }
+    return result
   }
 
   /** 无参数，返回加载完成状态。只有最后一个选择可以展示结果，错误不从旧页面恢复预览。 */
   async function previewReport() {
-    invalidate()
+    clearPreview()
     const current = sequence.current
     setBusy(true)
     try {
       const result = await read()
       if (sequence.current === current) {
+        // 同一身份切换报告范围后保留各自反思。旧端缺少独立窗口时，最多复用同一来源版本的草稿。
+        const owner = result.draft_scope || result.source_revision || ''
+        if (!owner || draftOwner.current !== owner) {
+          operation.current = null
+          setDrafts({})
+        }
+        draftOwner.current = owner
         // 旧服务可能随正文返回第一页资料。索引独立逐页核权，不能把旧标题留在预览状态里。
         setPreview({ ...result, local: result.local?.filter(item => item.source !== 'note') })
       }
@@ -215,7 +243,7 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
    * 旧服务缺少来源版本，允许阅读及普通本地下载，不能替用户确认同名任务或同文异源的报告。
    */
   function matchesPreview(latest: Preview) {
-    return !!preview?.source_revision && latest.source_revision === preview.source_revision &&
+    return !!preview?.source_revision && latest.draft_scope === preview.draft_scope && latest.source_revision === preview.source_revision &&
       latest.tree_scope === preview.tree_scope && latest.root === preview.root && latest.title === preview.title && latest.body === preview.body &&
       latest.plan_revision === preview.plan_revision
   }
@@ -257,6 +285,7 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
     saving.current = true
     let submitted = ''
     const current = sequence.current
+    const windowAtSave = navigation.current
     setBusy(true)
     try {
       const [latest, tree] = await Promise.all([read(true), projectsApi.noteTree(project)])
@@ -269,22 +298,25 @@ export function ProjectReport({ project, stats }: { project: string; stats?: Pro
         notify('项目资料已变化，请重新生成并确认', true)
         return
       }
-      operation.current ||= operationId()
-      submitted = operation.current
+      // 来源版本绑定规则正文与任务顺序，人工修改由 editDraft 另行清除操作。只有本次复读和目录
+      // 授权均通过，且身份、报告范围和目标完全相同时，才可向笔记所有者重交同一操作号。
+      const scope = JSON.stringify([draftKey, latest.source_revision, tree.scope, preview.root])
+      if (operation.current?.scope !== scope) operation.current = { id: operationId(), scope }
+      submitted = operation.current.id
       const saved = await notesLink.create({ id: submitted, parent_id: preview.root, title: preview.title, markdown: body })
-      if (submitted !== operation.current) return
+      if (submitted !== operation.current?.id) return
       // 创建本身也会引发笔记通知。写入已经确认后只复核导航资格，目录变化或暂时失联都不能自动重发正文。
-      const currentTree = await projectsApi.noteTree(project).catch(() => null)
-      if (submitted !== operation.current) return
+      const currentTree = windowAtSave === navigation.current ? await projectsApi.noteTree(project).catch(() => null) : null
+      if (submitted !== operation.current?.id) return
       invalidate()
-      if (!currentTree || !matchesNoteTree(currentTree, project, preview.root) ||
+      if (windowAtSave !== navigation.current || !currentTree || !matchesNoteTree(currentTree, project, preview.root) ||
           currentTree.status !== 'linked' || currentTree.scope !== tree.scope || document.hidden) {
         notify('报告已保存，请在原目录中查看')
         return
       }
       openLink({ module: 'notes', tab: saved.id })
     } catch {
-      if (submitted ? submitted === operation.current : current === sequence.current) notify('报告保存未确认，请先核对主笔记目录', true)
+      if (submitted ? submitted === operation.current?.id : current === sequence.current) notify('报告保存未确认，请先核对主笔记目录', true)
     } finally {
       saving.current = false
       setBusy(false)

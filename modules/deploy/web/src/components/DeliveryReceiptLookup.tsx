@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Search } from 'lucide-react'
 import { api, formatTime, Dialog, useLiveEvent, isLocalHost, type Deployment, type DeployTask } from '../runtime'
+import { sameTarget } from '../operationEvidence'
 import { batchReceiptView, receiptView, type BatchView, type ReceiptView } from '../receiptSteps'
 
 /** 接收 deployments（当前列表的实例数组），返回部署实例页的查询入口，无错误。仅在显式查询时读取，不把输入或查询记录写到浏览器。 */
@@ -20,15 +21,14 @@ export function DeliveryReceiptLookup({ deployments }: { deployments: Deployment
 /** 接收 deployments（实例数组）和 close（无参数的关闭回调），返回查询弹窗。网络或回执缺失均在本地提示，不提供重新执行入口。 */
 function LookupDialog({ deployments, close }: { deployments: Deployment[]; close: () => void }) {
   const [target, setTarget] = useState<Deployment>()
-  const remote = deployments.filter(item => !isLocalHost(item.host_id) && !item.host_missing)
+  const remote = deployments.filter(item => !isLocalHost(item.host_id) && !item.host_missing && !!item.route_key)
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [receipt, setReceipt] = useState<ReceiptView>()
   const [batches, setBatches] = useState<BatchView>()
   const pending = useRef<AbortController | null>(null)
-  const stale = !!target && !remote.some(item => item.id === target.id && item.updated_at === target.updated_at &&
-    item.host_id === target.host_id && item.host_address === target.host_address && item.project_id === target.project_id)
+  const stale = !!target && !remote.some(item => sameTarget(target, item))
 
   /** 无参数，无返回值。先撤销在途查询再清空结果，即使网络层已收到响应，也不能用旧结果覆盖新选项。 */
   function clearResult() {
@@ -41,7 +41,12 @@ function LookupDialog({ deployments, close }: { deployments: Deployment[]; close
   }
   // 弹窗卸载即放弃响应，不安排轮询。列表或授权改变后强制重新选定，防止相同实例号指向另一台机器。
   useEffect(() => () => pending.current?.abort(), [])
-  useEffect(() => { if (stale) clearResult() }, [stale])
+  useEffect(() => {
+    if (!stale) return
+    clearResult()
+    setTarget(undefined)
+    setMessage('所选目标发生变化，请重新选择查询位置。')
+  }, [stale])
   useLiveEvent(event => {
     if (['deploy.configuration.changed', 'deploy.environments.changed', 'hosts.changed', 'projects.changed', 'features.changed', 'reset'].includes(event.type)) {
       clearResult()
@@ -71,10 +76,10 @@ function LookupDialog({ deployments, close }: { deployments: Deployment[]; close
         const raw = await api<unknown>(
           '/api/deployments/' + encodeURIComponent(target.id) + '/target-receipt', {
             method: 'POST', cache: 'no-store', signal: request.signal, timeoutMs: 18000,
-            body: JSON.stringify({ request_id: id, project_id: target.project_id, host_id: target.host_id, host_address: target.host_address ?? '', updated_at: target.updated_at }),
+            body: JSON.stringify({ request_id: id, project_id: target.project_id, host_id: target.host_id, host_address: target.host_address ?? '', route_key: target.route_key, updated_at: target.updated_at }),
           })
         if (request.signal.aborted) return
-        const view = receiptView(raw, id, target.id)
+        const view = receiptView(raw, id, target.id, target)
         setReceipt(view)
         setMessage('目标机 · ' + view.status + '。仅说明该实例当次操作，请另行核对当前运行状态。')
         return

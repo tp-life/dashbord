@@ -57,12 +57,14 @@ test('运行页核对绑定和完整提交，保留大编号的精确原文', ()
 
 /** 无参数和返回值。旧宿主漏回显或预览指向同号的其他操作、来源或工作流时必须拒绝，否则断言失败。 */
 test('重试和手动触发仅接受当前选择的预览', () => {
-  const preview = { approval: 'ticket', source: 'repo', action: 'rerun', revision: run.revision,
+  const repository = 'https://forge.invalid/team/demo'
+  const preview = { approval: 'ticket', source: 'repo', repository, action: 'rerun', revision: run.revision,
     run_id: run.id, sha: run.head_sha, branch: run.head_branch, attempt: run.run_attempt }
-  assert.equal(matchesApproval(preview, 'repo', run, 'rerun'), true)
-  for (const change of [{ approval: ' ' }, { source: undefined }, { source: 'other' }, { revision: 'v2' },
+  assert.equal(matchesApproval(preview, 'repo', run, 'rerun', repository), true)
+  assert.equal(matchesApproval(preview, 'repo', run, 'rerun', undefined), false)
+  for (const change of [{ repository: undefined }, { repository: repository + '-other' }, { approval: ' ' }, { source: undefined }, { source: 'other' }, { revision: 'v2' },
     { action: 'cancel' }, { run_id: 8 }, { sha: '' }, { branch: 'test' }, { attempt: 1 }]) {
-    assert.equal(matchesApproval({ ...preview, ...change }, 'repo', run, 'rerun'), false)
+    assert.equal(matchesApproval({ ...preview, ...change }, 'repo', run, 'rerun', repository), false)
   }
   const input = { source: 'repo', workflow: 'ci.yml', ref: 'main', inputs: {} }
   const dispatch = { approval: 'ticket', source: 'repo', provider: 'github', repository: 'team/demo', workflow: 'ci.yml', ref: 'main' }

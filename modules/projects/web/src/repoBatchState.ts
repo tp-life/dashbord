@@ -30,7 +30,8 @@ export function repoReceiptMatches(plan: RepoPlan, result: RepoResult) {
 /** 接收 row（原有预览行），返回当前是否可选。失效、未完成预览或已有回执的目标不可再次派发，无异常。 */
 export function repoReady(row: RepoRow) {
   const plan = row.plan
-  return !!(!row.result && !row.error && plan?.ticket && repoPlanMatches(plan.action, row, plan) && plan.target && plan.group && plan.root && plan.command && !plan.reason)
+  return !!(!row.result && !row.error && typeof plan?.ticket === 'string' && plan.ticket.trim() &&
+    repoPlanMatches(plan.action, row, plan) && plan.target && plan.group && plan.root && plan.command && !plan.reason)
 }
 
 /** 接收 source（预览时的目标）和 current（当前可见项目），返回项目版本和路径是否仍一致，无错误。 */

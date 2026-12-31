@@ -144,6 +144,83 @@ func TestCIReadScope(t *testing.T) {
 	}
 }
 
+// TestCIRepositoryLinks 接收 t（*testing.T），无返回值。工作流和提交摘要分别经过实时查询和观察缓存，
+// 任何跨仓库链接、签名残留或账号切换后仍交付旧平台内容都会导致失败。仅用临时库，不连接真实平台。
+func TestCIRepositoryLinks(t *testing.T) {
+	const base = "https://forge.invalid"
+	const home = base + "/team/demo"
+	st, p := collabFixture(t, "", base)
+	account := GitAccountInput{Name: "构建", Provider: GitProviderGitHub, BaseURL: base, Token: "fixture-private"}
+	if _, err := st.UpdateGitAccount(p.GitAccountID, account); err != nil {
+		t.Fatal(err)
+	}
+	repo := "team/demo"
+	p, err := st.UpdateProjectMeta(p.ID, ProjectMeta{GithubRepo: &repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithStore(st)
+	router := chi.NewRouter()
+	m.Mount(router)
+	sha := strings.Repeat("c", 40)
+	rotate := false
+	// 接收 req（模拟 HTTP 请求），仅允许两个只读端点，返回平台 JSON 或中止测试。写入凭据与读取响应
+	// 在同一协程中依次执行，避免网络等待、并发写库或依赖不稳定的计时。
+	m.testTransport = rtFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.URL.Host != "forge.invalid" {
+			t.Fatal("访问了非预期平台")
+		}
+		if rotate {
+			account.Token += "-next"
+			if _, err := st.UpdateGitAccount(p.GitAccountID, account); err != nil {
+				t.Fatal(err)
+			}
+		}
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/team/demo/actions/workflows"):
+			return jsonResp(200, map[string]any{"workflows": []Workflow{
+				{ID: 1, HTMLURL: home + "-other/actions"},
+				{ID: 2, HTMLURL: home + "/actions/workflows/build.yml?token=private"},
+			}}), nil
+		case strings.HasSuffix(req.URL.Path, "/team/demo/actions/runs"):
+			return jsonResp(200, map[string]any{"workflow_runs": []WorkflowRun{{
+				ID: 7, HeadSHA: sha, Status: "completed", Conclusion: "success", HTMLURL: home + "/%2e%2e/other/actions",
+			}}}), nil
+		}
+		t.Fatal("非预期平台读取", req.URL.Path)
+		return nil, nil
+	})
+	// 接收 endpoint（路由末段）、status（预期状态码）和 dst（解码目标），无返回值，状态或结构不符则失败。
+	read := func(endpoint string, status int, dst any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/projects-hub/"+p.ID+"/ci/"+endpoint, nil))
+		if w.Code != status || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") ||
+			strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), "other") ||
+			dst != nil && json.Unmarshal(w.Body.Bytes(), dst) != nil {
+			t.Fatal("平台响应不符合要求", endpoint, w.Code)
+		}
+	}
+	var page struct{ Workflows []Workflow }
+	read("workflows", 200, &page)
+	if len(page.Workflows) != 2 || page.Workflows[0].HTMLURL != home || page.Workflows[1].HTMLURL != home+"/actions/workflows/build.yml" {
+		t.Fatal("未将工作流链接限定到项目仓库")
+	}
+	var states map[string]CommitCI
+	read("commits", 200, &states)
+	if states[sha].URL != home {
+		t.Fatal("提交摘要未使用受限链接")
+	}
+	rotate = true
+	read("workflows", 409, nil)
+	m.invalidateCIAccount(p.GitAccountID)
+	states = nil
+	read("commits", 200, &states)
+	if len(states) != 0 {
+		t.Fatal("凭据变化后仍交付旧提交状态")
+	}
+}
+
 // TestCIEvidence 接收测试上下文 t，无返回值。未知结论被当作通过、输出含凭据、截断后展示半行或跨仓库导航时失败。
 func TestCIEvidence(t *testing.T) {
 	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)

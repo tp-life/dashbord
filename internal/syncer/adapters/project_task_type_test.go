@@ -11,7 +11,7 @@ import (
 )
 
 // TestProjectTaskTypeSync 接收 t（*testing.T，管理三台隔离设备），无返回值。
-// 离线分类与正文互相覆盖、回退通用失效、重复上传、整机恢复或回收传播错误均终止用例。
+// 离线分类与正文互相覆盖、结束时刻精度丢失、回退通用失效、重复上传、整机恢复或回收传播错误均终止用例。
 func TestProjectTaskTypeSync(t *testing.T) {
 	be := syncer.NewMemoryBackend()
 	a, b := newViewDevice(t, be, "A", true), newViewDevice(t, be, "B", true)
@@ -34,13 +34,16 @@ func TestProjectTaskTypeSync(t *testing.T) {
 	if _, err = a.projects.UpdateTask(task.ID, *task); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = b.projects.UpdateTask(task.ID, *other); err != nil {
-		t.Fatal(err)
+	// 使用实际提交返回的版本作为比较依据，确保接收端和备份都没有将同秒内的结束时刻提前。
+	completed, err := b.projects.UpdateTask(task.ID, *other)
+	if err != nil || completed.DoneAt == nil {
+		t.Fatal("本地完成记录缺失", err)
 	}
 	syncViewDevices(t, a, b, a, b)
 	for _, d := range []*listViewDevice{a, b} {
 		current, err := d.projects.GetTask(task.ID)
-		if err != nil || current.TaskType != "bug" || current.Title != other.Title || current.Status != projects.TaskDone || current.DoneAt == nil {
+		if err != nil || current.TaskType != "bug" || current.Title != other.Title || current.Status != projects.TaskDone ||
+			current.DoneAt == nil || !current.DoneAt.Equal(*completed.DoneAt) {
 			t.Fatal("独立字段没有收敛", err)
 		}
 	}
@@ -57,8 +60,9 @@ func TestProjectTaskTypeSync(t *testing.T) {
 	if _, err = c.engine.RestoreDeviceBackup(t.Context(), backup["key"].(string), []string{store.SyncModProjects}); err != nil {
 		t.Fatal(err)
 	}
-	if restored, err := c.projects.GetTask(task.ID); err != nil || restored.TaskType != "bug" || restored.Title != other.Title {
-		t.Fatal("整机恢复丢失任务分类", err)
+	if restored, err := c.projects.GetTask(task.ID); err != nil || restored.TaskType != "bug" || restored.Title != other.Title ||
+		restored.DoneAt == nil || !restored.DoneAt.Equal(*completed.DoneAt) {
+		t.Fatal("整机恢复丢失任务分类或结束时刻", err)
 	}
 	// 显式改回通用时便携正文不再带类型，接收端仍须依据字段版本承认这次用户操作。
 	current, err := b.projects.GetTask(task.ID)
