@@ -16,6 +16,7 @@ import (
 
 	"dashbord/internal/apphost"
 	"dashbord/internal/store"
+	"dashbord/internal/webui"
 	"dashbord/modules/deploy"
 	"dashbord/modules/deploy/deployer"
 	deploymodel "dashbord/modules/deploy/model"
@@ -44,6 +45,8 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 	eng := &deployer.Engine{Store: recs, ArtifactsDir: filepath.Join(dir, "artifacts")}
 	router := apphost.New(st, b, projects.NewWithStore(st.ProjectsStore()), deploy.NewServer(recs, eng)).Router()
 
+	// doReq 以本机地址访问宿主。method、target、body 均为 string，分别表示方法、路径和可选的 JSON 请求体。
+	// 返回 *httptest.ResponseRecorder，由各步骤检查错误响应。无效的方法或路径会使 httptest.NewRequest 触发 panic。
 	doReq := func(method, target, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
 		req.Host = "127.0.0.1:9527"
@@ -55,13 +58,16 @@ func TestAPIWorkflowAndSecretRedaction(t *testing.T) {
 		return rec
 	}
 
-	// 1. Embedded SPA HTML served (or a clear hint when the frontend has not been built yet)
+	// 发布流程先测试再构建前端。只接受内嵌资源处理器自身返回的缺包响应，
+	// 避免绑定内核的提示文案，也避免把首页路由丢失产生的普通 404 当成成功。
 	rec := doReq(http.MethodGet, "/", "")
-	switch {
-	case rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "Dashbord"):
-	case rec.Code == http.StatusNotFound && strings.Contains(rec.Body.String(), "Frontend not built"):
-		t.Log("frontend not built; skipping embedded SPA assertion")
-	default:
+	if rec.Code == http.StatusNotFound {
+		want := httptest.NewRecorder()
+		webui.Handler().ServeHTTP(want, httptest.NewRequest(http.MethodGet, "/", nil))
+		if want.Code != http.StatusNotFound || !bytes.Equal(rec.Body.Bytes(), want.Body.Bytes()) {
+			t.Fatalf("GET /: unexpected 404 body=%q, embedded handler status=%d", rec.Body.String(), want.Code)
+		}
+	} else if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Dashbord") {
 		t.Fatalf("GET /: status=%d body=%q", rec.Code, rec.Body.String())
 	}
 
